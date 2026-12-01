@@ -1,0 +1,238 @@
+import axios from "axios";
+import dotenv from "dotenv";
+
+dotenv.config();
+
+export interface SendCouponSmsParams {
+  mobile: string;
+  customerName: string;
+  couponCode: string;
+  shopName: string;
+  downloadUrl: string;
+}
+
+export interface SmsSendResult {
+  success: boolean;
+  requestId?: string;
+  responseCode?: string;
+  error?: string;
+}
+
+/**
+ * MSGClub SMS Service
+ * DLT-approved MSGClub Gateway for Dhanlakshmi Mahaevents.
+ *
+ * Primary Approved DLT Template: Dhan-BJ-English-Service (5 Variables)
+ * - Sender ID: DLMEVB
+ * - Template ID: 1177179195827408749 (or configured via MSGCLUB_TMID)
+ * - Category: Service Implicit / Self
+ * - Approved DLT Template Text:
+ *   Dear {#var#} , Registration Successful! Coupon: {#var#} Mobile: {#var#} Shop: {#var#} Event Date: 16-12-2026 Coupon: {#var#} - Dhanlakshmi Mahaevents
+ *
+ * Variable mapping (exact 5-variable positional order):
+ * 1. {#var#} -> Customer Name
+ * 2. {#var#} -> Coupon Code
+ * 3. {#var#} -> Customer Mobile
+ * 4. {#var#} -> Shop Name
+ * 5. {#var#} -> Coupon Download URL (e.g. https://bjdhanlakshmimahaevents.in/dl?{couponCode})
+ *
+ * Backward-compatible templates supported via ENV (MSGCLUB_TMID):
+ * - 1177179128649926611 (Dhan-BJ-New, Marathi)
+ * - 1177178668797932687 (Dhan-BJ, Marathi)
+ */
+export async function sendCouponSms(params: SendCouponSmsParams): Promise<SmsSendResult> {
+  try {
+    const MSGCLUB_AUTH_KEY = process.env.MSGCLUB_AUTH_KEY || "";
+    const MSGCLUB_SENDER_ID = process.env.MSGCLUB_SENDER_ID || "DLMEVB";
+    const MSGCLUB_ROUTE_ID = process.env.MSGCLUB_ROUTE_ID || "1";
+    const rawTmid = process.env.MSGCLUB_TMID;
+    const MSGCLUB_TMID = (rawTmid && rawTmid.trim()) ? rawTmid.trim() : "1177179195827408749";
+    const tmidSource = rawTmid && rawTmid.trim() ? "ENV (MSGCLUB_TMID)" : "DEFAULT_FALLBACK";
+    const MSGCLUB_ENTITY_ID = process.env.MSGCLUB_ENTITY_ID || "";
+    const MSGCLUB_TEMPLATE_ID = process.env.MSGCLUB_TEMPLATE_ID || "";
+    const endpoint = process.env.MSGCLUB_ENDPOINT || "http://msg.msgclub.net/rest/services/sendSMS/sendGroupSms";
+
+    // Safe diagnostic logging: log template resolution only (never log auth keys or secrets)
+    console.log(`[SMS][MSGCLUB][DIAGNOSTIC] selected templateId: ${MSGCLUB_TMID} (source: ${tmidSource})`);
+
+    if (!MSGCLUB_AUTH_KEY) {
+      console.warn("[MSGClub SMS] MSGCLUB_AUTH_KEY not configured. Skipping SMS dispatch.");
+      return { success: false, error: "MSGClub credentials missing" };
+    }
+
+    // 1. Sanitize variables
+    const cleanName = (params.customerName || "").trim();
+    const cleanCode = (params.couponCode || "").trim();
+    // Normalize mobile: strip spaces, non-digits, leading +91 or 91 if 12 digits
+    let cleanMobile = (params.mobile || "").replace(/\D/g, "");
+    if (cleanMobile.length === 12 && cleanMobile.startsWith("91")) {
+      cleanMobile = cleanMobile.slice(2);
+    }
+    const cleanShop = (params.shopName || "").trim();
+    const cleanUrl = (params.downloadUrl || "").trim();
+
+    if (!cleanMobile || cleanMobile.length !== 10) {
+      console.warn("[MSGClub SMS] Invalid 10-digit recipient mobile number:", cleanMobile ? `***${cleanMobile.slice(-4)}` : "empty");
+      return { success: false, error: "Invalid mobile number" };
+    }
+
+    // 2. Resolve template display name, message text, and content type
+    let templateDisplayName: string;
+    let formattedMessage: string;
+    let smsContentType = process.env.MSGCLUB_SMS_CONTENT_TYPE || "english";
+
+    if (MSGCLUB_TMID === "1177179128649926611") {
+      templateDisplayName = "Dhan-BJ-New";
+      formattedMessage = `प्रिय ${cleanName}, नोंदणी यशस्वी! कूपन: ${cleanCode} मोबाईल: ${cleanMobile} दुकान: ${cleanShop} कार्यक्रम: 16-12-2026 कूपन डाउनलोड: ${cleanUrl} - Dhanlakshmi Mahaevents`;
+      smsContentType = process.env.MSGCLUB_SMS_CONTENT_TYPE || "unicode";
+    } else if (MSGCLUB_TMID === "1177178668797932687") {
+      templateDisplayName = "Dhan-BJ";
+      formattedMessage = `प्रिय ${cleanName}, नोंदणी यशस्वी! कूपन: ${cleanCode} मोबाईल: ${cleanMobile} दुकान: ${cleanShop} कार्यक्रम: 16-12-2026 कूपन डाउनलोड: ${cleanUrl} - Dhanlakshmi Mahaevents`;
+      smsContentType = process.env.MSGCLUB_SMS_CONTENT_TYPE || "unicode";
+    } else if (process.env.MSGCLUB_MESSAGE_TEMPLATE) {
+      templateDisplayName = "Custom-Template";
+      formattedMessage = process.env.MSGCLUB_MESSAGE_TEMPLATE
+        .replace(/\{#var1#\}|\{#name#\}/gi, cleanName)
+        .replace(/\{#var2#\}|\{#coupon#\}/gi, cleanCode)
+        .replace(/\{#var3#\}|\{#mobile#\}/gi, cleanMobile)
+        .replace(/\{#var4#\}|\{#shop#\}/gi, cleanShop)
+        .replace(/\{#var5#\}|\{#url#\}|\{#download#\}/gi, cleanUrl);
+      smsContentType = process.env.MSGCLUB_SMS_CONTENT_TYPE || "english";
+    } else {
+      // Primary Approved English Template (5 variables):
+      // Exact telecom approved DLT string:
+      // "Dear {#var#} , Registration Successful! Coupon: {#var#} Mobile: {#var#} Shop: {#var#} Event Date: 16-12-2026 Coupon: {#var#} - Dhanlakshmi Mahaevents"
+      // Variable 5 is the coupon download URL for the customer
+      templateDisplayName = "Dhan-BJ-English-Service";
+      formattedMessage = `Dear ${cleanName} , Registration Successful! Coupon: ${cleanCode} Mobile: ${cleanMobile} Shop: ${cleanShop} Event Date: 16-12-2026 Coupon: ${cleanUrl} - Dhanlakshmi Mahaevents`;
+      smsContentType = process.env.MSGCLUB_SMS_CONTENT_TYPE || "english";
+    }
+
+    const maskedMobile = cleanMobile.length >= 4 ? `******${cleanMobile.slice(-4)}` : "******";
+
+    console.log("[SMS][MSGCLUB] START");
+    console.log(`[SMS][MSGCLUB] recipient: ${maskedMobile}`);
+    console.log(`[SMS][MSGCLUB] coupon: ${cleanCode}`);
+    console.log(`[SMS][MSGCLUB] template: ${templateDisplayName} (${MSGCLUB_TMID})`);
+    console.log(`[SMS][MSGCLUB] sender: ${MSGCLUB_SENDER_ID}`);
+    console.log("[SMS][MSGCLUB] variables (5 total):");
+    console.log(`  1. customerName: ${cleanName}`);
+    console.log(`  2. couponCode: ${cleanCode}`);
+    console.log(`  3. mobile: ${maskedMobile}`);
+    console.log(`  4. shopName: ${cleanShop}`);
+    console.log(`  5. downloadUrl: ${cleanUrl}`);
+    console.log("[SMS][MSGCLUB] request started");
+
+    // 3. Build query parameters safely (Axios automatically handles proper URL encoding)
+    const queryParams: Record<string, string> = {
+      AUTH_KEY: MSGCLUB_AUTH_KEY,
+      message: formattedMessage,
+      senderId: MSGCLUB_SENDER_ID,
+      routeId: MSGCLUB_ROUTE_ID,
+      mobileNos: cleanMobile,
+      smsContentType: smsContentType
+    };
+
+    if (MSGCLUB_TMID) {
+      queryParams.tmid = MSGCLUB_TMID;
+    }
+    if (MSGCLUB_ENTITY_ID) {
+      queryParams.entityid = MSGCLUB_ENTITY_ID;
+    }
+    if (MSGCLUB_TEMPLATE_ID) {
+      queryParams.templateid = MSGCLUB_TEMPLATE_ID;
+    }
+
+    // 4. Dispatch HTTP GET request with 10s timeout
+    const response = await axios.get(endpoint, {
+      params: queryParams,
+      timeout: 10000,
+      validateStatus: () => true // Allow non-2xx status to be handled cleanly
+    });
+
+    const data = response.data;
+    const responseCode = data?.responseCode ? String(data.responseCode) : "";
+    const responseText = data?.response ? String(data.response) : "";
+    const isSuccess = response.status === 200 && responseCode === "3001";
+
+    console.log(`[SMS][MSGCLUB] HTTP status: ${response.status}`);
+    console.log(`[SMS][MSGCLUB] responseCode: ${responseCode}`);
+    console.log(`[SMS][MSGCLUB] requestId: ${responseText}`);
+    console.log(`[SMS][MSGCLUB] result: ${isSuccess ? "SUCCESS" : "FAILED"}`);
+    console.log("[SMS][MSGCLUB] END");
+
+    // Code 3001 indicates success (response contains RequestId)
+    try {
+      const fs = await import("fs");
+      const path = await import("path");
+      const safeParams = { ...queryParams };
+      delete safeParams.AUTH_KEY;
+      const scratchDir = path.resolve(process.cwd(), "scratch");
+      if (!fs.existsSync(scratchDir)) fs.mkdirSync(scratchDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(scratchDir, "last_sms_dispatch.json"),
+        JSON.stringify(
+          {
+            timestamp: new Date().toISOString(),
+            recipient: maskedMobile,
+            couponCode: cleanCode,
+            selectedTemplateId: MSGCLUB_TMID,
+            templateSource: tmidSource,
+            templateDisplayName,
+            queryParams: safeParams,
+            responseStatus: response.status,
+            responseCode,
+            requestId: responseText,
+            success: isSuccess
+          },
+          null,
+          2
+        )
+      );
+    } catch {
+      // Diagnostic writing is non-blocking
+    }
+
+    if (isSuccess) {
+      return {
+        success: true,
+        requestId: responseText,
+        responseCode
+      };
+    } else {
+      return {
+        success: false,
+        responseCode,
+        error: responseText || `HTTP Status ${response.status}`
+      };
+    }
+  } catch (error: any) {
+    console.error("[SMS][MSGCLUB] HTTP error / exception:", error.message);
+    console.log("[SMS][MSGCLUB] result: FAILED");
+    console.log("[SMS][MSGCLUB] END");
+    try {
+      const fs = await import("fs");
+      const path = await import("path");
+      const scratchDir = path.resolve(process.cwd(), "scratch");
+      if (!fs.existsSync(scratchDir)) fs.mkdirSync(scratchDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(scratchDir, "last_sms_dispatch.json"),
+        JSON.stringify(
+          {
+            timestamp: new Date().toISOString(),
+            success: false,
+            error: error.message
+          },
+          null,
+          2
+        )
+      );
+    } catch {
+      // Diagnostic writing is non-blocking
+    }
+    return {
+      success: false,
+      error: error.message
+    };
+  }
+}

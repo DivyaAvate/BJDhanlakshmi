@@ -1,0 +1,48 @@
+# Dependencies & Build Outputs
+node_modules/
+build/
+dist/
+src/dist/
+coverage/
+
+# OS & Logs
+.DS_Store
+Thumbs.db
+*.log
+npm-debug.log*
+
+# Environment & Secrets (Keep .env.example template only)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*id_rsa*
+
+# Customer & Production Database Dumps / Backups
+backups/
+latest_dhanalkshmi_db.sql
+u934134476_*.sql
+*.dump.sql
+
+# Deployment Packages, Archives & Staging Extracts
+*.zip
+deployment/
+
+# Runtime User Uploads (Customer Coupons, Payment Proofs, QR Codes)
+uploads/*
+!uploads/.gitkeep
+!uploads/qr_codes/
+uploads/qr_codes/*
+!uploads/qr_codes/.gitkeep
+persistent_uploads/
+
+# Temporary, Scratch & Test Output Artifacts
+scratch/
+downloads_test/
+verification_results*.json
+release_meta_*.json
+
+# Local Release Bundler Scripts Containing Credential Sanitization Patterns
+scripts/create_*zip*.cjs
+scripts/package_*.cjs

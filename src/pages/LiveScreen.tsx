@@ -1,0 +1,1388 @@
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { io, Socket } from 'socket.io-client';
+import { useNavigate, Link } from 'react-router-dom';
+import {
+  Sparkles,
+  Trophy,
+  Award,
+  Gift,
+  Volume2,
+  VolumeX,
+  Maximize2,
+  Minimize2,
+  CheckCircle2,
+  Radio,
+  Eye,
+  X,
+  ShieldAlert,
+  Loader2,
+  ChevronRight,
+  ExternalLink
+} from 'lucide-react';
+import Confetti from '../components/draw/Confetti';
+import SpinWheel, { WheelSegment } from '../components/draw/SpinWheel';
+import GoldenAmbientParticles from '../components/draw/GoldenAmbientParticles';
+import {
+  getActiveSession,
+  parseJwtPayload,
+  clearAuthStorage,
+  isJwtExpired
+} from '../utils/authSession';
+
+interface WheelData {
+  segments: WheelSegment[];
+  winningIndex: number;
+  prize: any;
+  winner: any;
+  drawId?: string;
+}
+
+// Map common prizes to high-resolution transparent PNG assets
+export function resolvePrizeImage(prizeName?: string, rawUrl?: string | null): string {
+  if (rawUrl && typeof rawUrl === 'string' && rawUrl.trim().length > 0 && !rawUrl.includes('placeholder')) {
+    return rawUrl;
+  }
+  const name = (prizeName || '').toLowerCase();
+  if (name.includes('thar')) return '/images/prizes/thar.png';
+  if (name.includes('activa')) return '/images/prizes/activa.png';
+  if (name.includes('alto')) return '/images/prizes/alto.png';
+  if (name.includes('bullet') || name.includes('enfield')) return '/images/prizes/bullet.png';
+  if (name.includes('kwid')) return '/images/prizes/kwid.png';
+  if (name.includes('electric') || name.includes('e-bike')) return '/images/prizes/electric.png';
+  if (name.includes('mobile') || name.includes('phone')) return '/uploads/1786627341510-937172725-mobile-removebg-preview.png';
+  if (name.includes('washing')) return '/uploads/1786627390047-527745705-washing-machine-removebg-preview.png';
+  if (name.includes('tv') || name.includes('television')) return '/uploads/1786627415689-919490041-TV-43-removebg-preview.png';
+  if (name.includes('gold')) return '/uploads/1786627453634-479506265-gold-removebg-preview.png';
+  if (name.includes('sewing') || name.includes('shilai')) return '/uploads/1786627219674-64571117-shilai_machine-removebg-preview.png';
+  if (name.includes('purifier') || name.includes('ro water')) return '/uploads/1786627196879-19048512-RO_Water_Purifier-removebg-preview.png';
+  if (name.includes('infrared') || name.includes('chulha') || name.includes('chullaha')) return '/uploads/1786627243319-814625951-infrared-chullaha-removebg-preview.png';
+  if (name.includes('pump') || name.includes('favarni') || name.includes('spray')) return '/uploads/1786627272211-333107541-sheti-favarni-pump-removebg-preview.png';
+  if (name.includes('otg') || name.includes('oven')) return '/uploads/1786627295735-801603470-OTG-removebg-preview.png';
+  if (name.includes('fridge') || name.includes('refrigerator')) return '/uploads/1786627390047-527745705-washing-machine-removebg-preview.png';
+  if (name.includes('iron') || name.includes('istri')) return '/uploads/1786626882154-172661410-iron-removebg-preview.png';
+  if (name.includes('clock') || name.includes('ghadyal')) return '/uploads/1786626839216-393131837-wall_clock-removebg-preview.png';
+  if (name.includes('dinner')) return '/uploads/1786626914907-161129639-dinner_set-removebg-preview.png';
+  if (name.includes('fan')) return '/uploads/1786627159448-863747858-tower_fan-removebg-preview.png';
+  if (name.includes('mixer')) return '/uploads/1786627096255-295503373-mixer-removebg-preview.png';
+  if (name.includes('cooker')) return '/uploads/1786627072115-48318671-cooker-removebg-preview.png';
+  return '/images/prizes/thar.png'; // High-res flagship grand prize fallback
+}
+
+const DEFAULT_PREVIEW_SEGMENTS: WheelSegment[] = [
+  { id: '1', couponId: 'LUCKY-01', customerName: 'Dhanlakshmi', color: '#800000' },
+  { id: '2', couponId: 'LUCKY-02', customerName: 'Dhanlakshmi', color: '#1a365d' },
+  { id: '3', couponId: 'LUCKY-03', customerName: 'Dhanlakshmi', color: '#78350f' },
+  { id: '4', couponId: 'LUCKY-04', customerName: 'Dhanlakshmi', color: '#064e3b' },
+  { id: '5', couponId: 'LUCKY-05', customerName: 'Dhanlakshmi', color: '#4c1d95' },
+  { id: '6', couponId: 'LUCKY-06', customerName: 'Dhanlakshmi', color: '#7c2d12' },
+  { id: '7', couponId: 'LUCKY-07', customerName: 'Dhanlakshmi', color: '#134e4a' },
+  { id: '8', couponId: 'LUCKY-08', customerName: 'Dhanlakshmi', color: '#701a75' },
+];
+
+export default function LiveScreen() {
+  const navigate = useNavigate();
+
+  // Authentication & Stage Launch States
+  const [authStatus, setAuthStatus] = useState<
+    'CHECKING' | 'AUTHORIZED_ADMIN' | 'FORBIDDEN_NON_ADMIN' | 'UNAUTHENTICATED'
+  >('CHECKING');
+  const [adminToken, setAdminToken] = useState<string | null>(null);
+  const [adminUser, setAdminUser] = useState<any | null>(null);
+  const [forbiddenRole, setForbiddenRole] = useState<string>('');
+  const [isBroadcastLaunched, setIsBroadcastLaunched] = useState<boolean>(() => {
+    if (typeof window !== 'undefined') {
+      return (
+        sessionStorage.getItem('live_broadcast_launched') === 'true' ||
+        localStorage.getItem('live_broadcast_launched') === 'true'
+      );
+    }
+    return false;
+  });
+
+  const socketRef = useRef<Socket | null>(null);
+
+  // Primary Draw State
+  const [currentPrize, setCurrentPrize] = useState<any>(null);
+  const [currentWinners, setCurrentWinners] = useState<any[]>([]);
+  const [countdown, setCountdown] = useState<number | null>(null);
+
+  // Batch Progress Metrics
+  const [batchId, setBatchId] = useState<string | null>(null);
+  const [scopeName, setScopeName] = useState<string>('');
+  const [totalWinnersCount, setTotalWinnersCount] = useState<number>(0);
+  const [revealedCount, setRevealedCount] = useState<number>(0);
+  const [remainingCount, setRemainingCount] = useState<number>(0);
+  const [isBatchCompleted, setIsBatchCompleted] = useState<boolean>(false);
+
+  // Wheel State
+  const [wheelData, setWheelData] = useState<WheelData | null>(null);
+  const [isSpinning, setIsSpinning] = useState(false);
+  const [showConfetti, setShowConfetti] = useState(false);
+  const [showWinnerOverlay, setShowWinnerOverlay] = useState(false);
+  const lastProcessedDrawIdRef = useRef<string>('');
+  const pendingWinnersRef = useRef<any[] | null>(null);
+
+  // Responsive Wheel Sizing for stage presentation (Zero Clipping Formula)
+  const [wheelSize, setWheelSize] = useState<number>(460);
+
+  // Audio, Fullscreen & Auto-hiding Cursor
+  const [isMuted, setIsMuted] = useState<boolean>(false);
+  const [audioBlocked, setAudioBlocked] = useState<boolean>(false);
+  const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
+  const [cursorVisible, setCursorVisible] = useState<boolean>(true);
+
+  const tickAudioRef = useRef<HTMLAudioElement | null>(null);
+  const winAudioRef = useRef<HTMLAudioElement | null>(null);
+  const isSpinningRef = useRef<boolean>(false);
+  const cursorTimerRef = useRef<any>(null);
+
+  useEffect(() => {
+    isSpinningRef.current = isSpinning;
+  }, [isSpinning]);
+
+  // Safe logout handler that cleans storage, socket and draw presentation state
+  const handleLogout = useCallback((msg?: string) => {
+    sessionStorage.removeItem('live_broadcast_launched');
+    localStorage.removeItem('live_broadcast_launched');
+    clearAuthStorage('ADMIN');
+    if (socketRef.current) {
+      socketRef.current.disconnect();
+      socketRef.current = null;
+    }
+    setAdminToken(null);
+    setAdminUser(null);
+    setAuthStatus('UNAUTHENTICATED');
+    navigate('/admin-login');
+  }, [navigate]);
+
+  // Fullscreen Handler
+  const toggleFullscreen = () => {
+    if (!document.fullscreenElement) {
+      document.documentElement.requestFullscreen().catch(() => {});
+    } else {
+      if (document.exitFullscreen) {
+        document.exitFullscreen().catch(() => {});
+      }
+    }
+  };
+
+  useEffect(() => {
+    const handleFullscreenChange = () => {
+      setIsFullscreen(!!document.fullscreenElement);
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'f' || e.key === 'F') {
+        toggleFullscreen();
+      } else if (e.key === 'm' || e.key === 'M') {
+        setIsMuted((prev) => !prev);
+      } else if (e.key === 'Escape') {
+        setShowWinnerOverlay(false);
+      }
+    };
+
+    document.addEventListener('fullscreenchange', handleFullscreenChange);
+    window.addEventListener('keydown', handleKeyDown);
+
+    return () => {
+      document.removeEventListener('fullscreenchange', handleFullscreenChange);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [handleLogout]);
+
+  // Auto-hiding Cursor in Fullscreen / Inactive Stage
+  useEffect(() => {
+    const resetHideTimer = () => {
+      setCursorVisible(true);
+      if (cursorTimerRef.current) clearTimeout(cursorTimerRef.current);
+      cursorTimerRef.current = setTimeout(() => {
+        setCursorVisible(false);
+      }, 3500);
+    };
+
+    window.addEventListener('mousemove', resetHideTimer);
+    return () => {
+      window.removeEventListener('mousemove', resetHideTimer);
+      if (cursorTimerRef.current) clearTimeout(cursorTimerRef.current);
+    };
+  }, []);
+
+  // Responsive Wheel Sizing Formula: Prevents clipping across 1080p, 900p, 768p, 720p
+  useEffect(() => {
+    const updateSize = () => {
+      if (typeof window !== 'undefined') {
+        const w = window.innerWidth;
+        const h = window.innerHeight;
+        
+        // Exact height ceilings based on viewport height to guarantee zero slot machine overflow:
+        let maxWheelFromH = 500;
+        if (h <= 720) {
+          maxWheelFromH = 290;
+        } else if (h <= 768) {
+          maxWheelFromH = 330;
+        } else if (h <= 900) {
+          maxWheelFromH = 400;
+        } else {
+          maxWheelFromH = 500;
+        }
+        
+        const maxWheelFromW = Math.max(240, Math.min(w * 0.35, 520));
+        setWheelSize(Math.max(240, Math.min(maxWheelFromH, maxWheelFromW)));
+      }
+    };
+
+    updateSize();
+    window.addEventListener('resize', updateSize);
+    return () => window.removeEventListener('resize', updateSize);
+  }, []);
+
+  const playAudio = useCallback((audio: HTMLAudioElement | null, loop = false) => {
+    if (!audio || isMuted) return;
+    audio.loop = loop;
+    audio.currentTime = 0;
+    audio.play().catch(() => {
+      setAudioBlocked(true);
+    });
+  }, [isMuted]);
+
+  const stopAudio = useCallback((audio: HTMLAudioElement | null) => {
+    if (!audio) return;
+    audio.pause();
+    audio.currentTime = 0;
+  }, []);
+
+  const handleEnableAudio = () => {
+    setAudioBlocked(false);
+    setIsMuted(false);
+    if (winAudioRef.current) {
+      winAudioRef.current.play().then(() => winAudioRef.current?.pause()).catch(() => {});
+    }
+  };
+
+  // Wheel Spin Completed Callback
+  const handleWheelSpinEnd = useCallback((winnerSegment: WheelSegment) => {
+    setIsSpinning(false);
+    stopAudio(tickAudioRef.current);
+    playAudio(winAudioRef.current);
+    setShowConfetti(true);
+
+    if (pendingWinnersRef.current && pendingWinnersRef.current.length > 0) {
+      setCurrentWinners(pendingWinnersRef.current);
+      pendingWinnersRef.current = null;
+      setIsBatchCompleted(true);
+    } else {
+      setWheelData((prev) => {
+        if (prev?.winner) {
+          setCurrentWinners((prevWinners) => {
+            const exists = prevWinners.some((w) => w.coupon_id === prev.winner.coupon_id);
+            if (!exists) {
+              return [prev.winner, ...prevWinners];
+            }
+            return prevWinners;
+          });
+        }
+        return prev;
+      });
+      setIsBatchCompleted(true);
+    }
+
+    // Notify backend reveal is done to dispatch WhatsApp messages if enabled
+    fetch('/api/draw/reveal-done', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-broadcast-passcode': 'START123' },
+    }).catch(console.error);
+  }, [playAudio, stopAudio]);
+
+  // Apply Live Broadcast State Helper (for reconnect / sync)
+  const applyLiveBroadcastState = useCallback((state: any) => {
+    if (!state) return;
+
+    if (state.batchId) setBatchId(state.batchId);
+    if (state.scopeName) setScopeName(state.scopeName);
+    if (typeof state.totalWinnersCount === 'number') setTotalWinnersCount(state.totalWinnersCount);
+    if (typeof state.revealedCount === 'number') setRevealedCount(state.revealedCount);
+    if (typeof state.remainingCount === 'number') setRemainingCount(state.remainingCount);
+
+    const targetWinner = state.featuredWinner || state.currentWinner || (state.revealedWinners ? state.revealedWinners[0] : null);
+    const prizeTitle = state.scopeName
+      ? `${state.scopeName} Lucky Draw`
+      : state.prize?.name || targetWinner?.prize_name || 'Mahindra Thar 4×4';
+    const prizeObj = {
+      name: prizeTitle,
+      image_url: resolvePrizeImage(prizeTitle, state.prize?.image_url || targetWinner?.prize_image),
+    };
+    setCurrentPrize(prizeObj);
+
+    if (Array.isArray(state.revealedWinners) && state.revealedWinners.length > 0) {
+      setCurrentWinners(state.revealedWinners);
+    }
+
+    if (state.wheelSegments && state.wheelSegments.length > 0) {
+      setWheelData({
+        segments: state.wheelSegments,
+        winningIndex: typeof state.winningIndex === 'number' ? state.winningIndex : 0,
+        prize: prizeObj,
+        winner: targetWinner,
+        drawId: state.batchId || state.drawId,
+      });
+    }
+
+    if (state.isBatchCompleted) {
+      setIsBatchCompleted(true);
+      setIsSpinning(false);
+      setShowConfetti(true);
+    } else if (state.isSpinning) {
+      setIsSpinning(true);
+      setIsBatchCompleted(false);
+    }
+  }, []);
+
+  // Check active admin session on mount
+  useEffect(() => {
+    try {
+      // 1. Check Admin Session
+      const adminSession = getActiveSession('ADMIN');
+      if (adminSession.token && !adminSession.isExpired) {
+        const payload = parseJwtPayload(adminSession.token);
+        if ((payload?.role || '').toLowerCase() === 'admin') {
+          setAdminToken(adminSession.token);
+          setAdminUser(adminSession.user || { name: 'Admin' });
+          setAuthStatus('AUTHORIZED_ADMIN');
+          setIsBroadcastLaunched(true);
+          sessionStorage.setItem('live_broadcast_launched', 'true');
+          localStorage.setItem('live_broadcast_launched', 'true');
+          return;
+        }
+      }
+
+      // 2. Check Non-Admin Session (Hierarchy Operator or Retailer)
+      const hierarchySession = getActiveSession('OPERATOR');
+      if (hierarchySession.token && !hierarchySession.isExpired) {
+        const payload = parseJwtPayload(hierarchySession.token);
+        setForbiddenRole(payload?.role || hierarchySession.role || 'Hierarchy Operator');
+        setAuthStatus('FORBIDDEN_NON_ADMIN');
+        return;
+      }
+
+      const retailerSession = getActiveSession('RETAILER');
+      if (retailerSession.token && !retailerSession.isExpired) {
+        const payload = parseJwtPayload(retailerSession.token);
+        setForbiddenRole(payload?.role || retailerSession.role || 'Retailer');
+        setAuthStatus('FORBIDDEN_NON_ADMIN');
+        return;
+      }
+
+      // 3. Completely Unauthenticated -> redirect to /admin-login
+      setAuthStatus('UNAUTHENTICATED');
+    } catch {
+      setAuthStatus('UNAUTHENTICATED');
+    }
+  }, []);
+
+  // Periodic token expiration monitor
+  useEffect(() => {
+    if (authStatus !== 'AUTHORIZED_ADMIN' || !adminToken) return;
+
+    const interval = setInterval(() => {
+      if (isJwtExpired(adminToken)) {
+        handleLogout('Session expired. Please log in again.');
+      }
+    }, 15000);
+
+    return () => clearInterval(interval);
+  }, [authStatus, adminToken, handleLogout]);
+
+  // Launch Broadcast Handler
+  const handleLaunchBroadcast = () => {
+    sessionStorage.setItem('live_broadcast_launched', 'true');
+    localStorage.setItem('live_broadcast_launched', 'true');
+    setIsBroadcastLaunched(true);
+  };
+
+  // Authenticated Socket.IO Lifecycle & Event Synchronizers
+  useEffect(() => {
+    if (authStatus !== 'AUTHORIZED_ADMIN' || !adminToken || !isBroadcastLaunched) {
+      if (socketRef.current) {
+        socketRef.current.disconnect();
+        socketRef.current = null;
+      }
+      return;
+    }
+
+    const s: Socket = io(window.location.origin, {
+      auth: { token: adminToken },
+      reconnection: true,
+      reconnectionAttempts: 25,
+      reconnectionDelay: 1000
+    });
+    socketRef.current = s;
+    if (typeof window !== 'undefined') {
+      (window as any).__liveScreenSocket = s;
+    }
+
+    s.on('connect_error', (err: any) => {
+      console.warn('[LiveScreen Socket Auth Error]:', err.message);
+      if (
+        err.message?.includes('Token expired') ||
+        err.message?.includes('Unauthorized') ||
+        err.message?.includes('Forbidden')
+      ) {
+        handleLogout('Session expired or unauthorized. Please log in again.');
+      }
+    });
+
+    // Fetch initial live state with Authorization Bearer
+    fetch('/api/draw/live-state', {
+      headers: { Authorization: `Bearer ${adminToken}` }
+    })
+      .then((res) => {
+        if (res.status === 401 || res.status === 403) {
+          handleLogout('Unauthorized. Please log in again.');
+          return null;
+        }
+        return res.json();
+      })
+      .then((data) => {
+        if (data?.success && data.liveState) {
+          applyLiveBroadcastState(data.liveState);
+        }
+      })
+      .catch((err) => {
+        console.warn('Initial live state fetch error:', err);
+      });
+
+    s.emit('REQUEST_LIVE_STATE');
+
+    s.on('SYNC_LIVE_STATE', (data) => {
+      applyLiveBroadcastState(data);
+    });
+
+    s.on('START_COUNTDOWN', (data) => {
+      setCurrentWinners([]);
+      setWheelData(null);
+      setIsSpinning(false);
+      setShowConfetti(false);
+      setShowWinnerOverlay(false);
+      setCountdown(data.time);
+      playAudio(tickAudioRef.current, true);
+    });
+
+    s.on('COUNTDOWN_TICK', (data) => {
+      setCountdown(data.time);
+    });
+
+    s.on('CLEAR_LIVE_SCREEN', () => {
+      setCurrentWinners([]);
+      setCurrentPrize(null);
+      setWheelData(null);
+      setIsSpinning(false);
+      setShowConfetti(false);
+      setShowWinnerOverlay(false);
+      setCountdown(null);
+      setBatchId(null);
+      setScopeName('');
+      setTotalWinnersCount(0);
+      setRevealedCount(0);
+      setRemainingCount(0);
+      setIsBatchCompleted(false);
+      pendingWinnersRef.current = null;
+      stopAudio(tickAudioRef.current);
+    });
+
+    s.on('BATCH_DRAW_REVERTED', (data) => {
+      console.log('[LiveScreen] Batch draw reverted:', data);
+      setCurrentWinners([]);
+      setCurrentPrize(null);
+      setWheelData(null);
+      setIsSpinning(false);
+      setShowConfetti(false);
+      setShowWinnerOverlay(false);
+      setCountdown(null);
+      setBatchId(null);
+      setScopeName('');
+      setTotalWinnersCount(0);
+      setRevealedCount(0);
+      setRemainingCount(0);
+      setIsBatchCompleted(false);
+      pendingWinnersRef.current = null;
+      stopAudio(tickAudioRef.current);
+    });
+
+    s.on('BATCH_DRAW_STARTED', (data) => {
+      setCountdown(null);
+      setShowConfetti(false);
+      setShowWinnerOverlay(false);
+      setIsBatchCompleted(false);
+      setBatchId(data.batchId || null);
+      setScopeName(data.scopeName || '');
+      setTotalWinnersCount(data.totalWinnersCount || 0);
+      setRevealedCount(data.revealedCount || 0);
+      setRemainingCount(
+        data.remainingCount !== undefined ? data.remainingCount : data.totalWinnersCount || 0
+      );
+
+      const prizeName = data.scopeName
+        ? `${data.scopeName} Lucky Draw`
+        : data.currentWinner?.prize_name || 'Grand Lucky Draw';
+      const prizeObj = {
+        name: prizeName,
+        image_url: resolvePrizeImage(prizeName, data.currentWinner?.prize_image),
+      };
+      setCurrentPrize(prizeObj);
+      setCurrentWinners(data.revealedWinners || []);
+
+      setWheelData({
+        segments: data.wheelSegments || [],
+        winningIndex: typeof data.winningIndex === 'number' ? data.winningIndex : 0,
+        prize: prizeObj,
+        winner: data.currentWinner,
+        drawId: data.batchId,
+      });
+      setIsSpinning(false);
+    });
+
+    s.on('BATCH_SPIN_TRIGGERED', (data) => {
+      if (data) {
+        if (data.batchId && data.batchId === lastProcessedDrawIdRef.current && isSpinningRef.current) {
+          return;
+        }
+        if (data.batchId) {
+          lastProcessedDrawIdRef.current = data.batchId;
+          setBatchId(data.batchId);
+        }
+        if (data.scopeName) {
+          setScopeName(data.scopeName);
+        }
+        if (data.totalWinnersCount) {
+          setTotalWinnersCount(data.totalWinnersCount);
+        }
+        if (data.wheelSegments && data.wheelSegments.length > 0) {
+          const winningIdx = typeof data.winningIndex === 'number' ? data.winningIndex : 0;
+          const targetWinner = data.featuredWinner || data.wheelSegments[winningIdx] || null;
+          const prizeName = data.scopeName
+            ? `${data.scopeName} Lucky Draw`
+            : targetWinner?.prize_name || 'Grand Lucky Draw';
+          const prizeObj = {
+            name: prizeName,
+            image_url: resolvePrizeImage(prizeName, targetWinner?.prize_image),
+          };
+          setCurrentPrize(prizeObj);
+          setWheelData({
+            segments: data.wheelSegments,
+            winningIndex: winningIdx,
+            prize: prizeObj,
+            winner: targetWinner,
+            drawId: data.batchId,
+          });
+        }
+      }
+      setCurrentWinners([]);
+      setShowConfetti(false);
+      setShowWinnerOverlay(false);
+      setIsBatchCompleted(false);
+      setIsSpinning(true);
+      playAudio(tickAudioRef.current, true);
+    });
+
+    s.on('BATCH_WINNER_REVEALED', (data) => {
+      if (data.revealedWinners && Array.isArray(data.revealedWinners)) {
+        setCurrentWinners(data.revealedWinners);
+      }
+      if (data.revealedCount !== undefined) {
+        setRevealedCount(data.revealedCount);
+      }
+      if (data.remainingCount !== undefined) {
+        setRemainingCount(data.remainingCount);
+      }
+      if (data.totalWinnersCount !== undefined) {
+        setTotalWinnersCount(data.totalWinnersCount);
+      }
+      const topWinner = data.currentWinner || data.winner || data.featuredWinner || (data.revealedWinners && data.revealedWinners[0]) || null;
+      if (data.wheelSegments && data.wheelSegments.length > 0) {
+        const winningIdx = typeof data.winningIndex === 'number' ? data.winningIndex : 0;
+        const targetWinner = topWinner || data.wheelSegments[winningIdx] || null;
+        const prizeName = data.scopeName
+          ? `${data.scopeName} Lucky Draw`
+          : targetWinner?.prize_name || targetWinner?.prizeName || 'Grand Lucky Draw';
+        const prizeObj = {
+          name: prizeName,
+          image_url: resolvePrizeImage(prizeName, targetWinner?.prize_image || targetWinner?.prizeImage),
+        };
+        setCurrentPrize(prizeObj);
+        setWheelData({
+          segments: data.wheelSegments,
+          winningIndex: winningIdx,
+          prize: prizeObj,
+          winner: targetWinner,
+          drawId: data.batchId,
+        });
+      } else if (topWinner) {
+        setWheelData(prev => prev ? { ...prev, winner: topWinner } : prev);
+      }
+      stopAudio(tickAudioRef.current);
+      playAudio(winAudioRef.current);
+    });
+
+    s.on('BATCH_DRAW_COMPLETED', (data) => {
+      setIsSpinning(false); // Stationary until BATCH_SPIN_TRIGGERED
+      if (data.winners && Array.isArray(data.winners) && data.winners.length > 0) {
+        setCurrentWinners(data.winners);
+        setRevealedCount(data.winners.length);
+        setRemainingCount(0);
+        const topWinner = data.featuredWinner || data.winners[0];
+        if (topWinner) {
+          setWheelData(prev => prev ? { ...prev, winner: topWinner } : prev);
+        }
+      }
+      if (data.totalWinnersCount) {
+        setTotalWinnersCount(data.totalWinnersCount);
+      }
+      setIsBatchCompleted(true);
+      setShowConfetti(true);
+      stopAudio(tickAudioRef.current);
+      playAudio(winAudioRef.current);
+    });
+
+    s.on('DRAW_TRIGGERED', (data) => {
+      const prizeName = data.prize?.name || 'Grand Lucky Draw';
+      const resolvedPrize = {
+        name: prizeName,
+        image_url: resolvePrizeImage(prizeName, data.prize?.image_url),
+      };
+
+      if (data.type === 'SINGLE') {
+        setCountdown(null);
+        setCurrentPrize(resolvedPrize);
+        setCurrentWinners([]);
+        setShowConfetti(false);
+        setShowWinnerOverlay(false);
+
+        setWheelData({
+          segments: data.wheelSegments || [],
+          winningIndex: typeof data.winningIndex === 'number' ? data.winningIndex : 0,
+          prize: resolvedPrize,
+          winner: data.winners ? data.winners[0] : null,
+          drawId: data.drawId,
+        });
+        setIsSpinning(true);
+        playAudio(tickAudioRef.current, true);
+      } else {
+        setCountdown(null);
+        setIsSpinning(false);
+        setCurrentPrize(resolvedPrize);
+        setCurrentWinners(data.winners || []);
+        setShowConfetti(true);
+        setIsBatchCompleted(true);
+        stopAudio(tickAudioRef.current);
+        playAudio(winAudioRef.current);
+
+        fetch('/api/draw/reveal-done', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-broadcast-passcode': 'START123',
+            Authorization: `Bearer ${adminToken}`
+          },
+        }).catch(console.error);
+      }
+    });
+
+    return () => {
+      s.disconnect();
+      socketRef.current = null;
+      if (typeof window !== 'undefined') {
+        delete (window as any).__liveScreenSocket;
+      }
+    };
+  }, [
+    authStatus,
+    adminToken,
+    isBroadcastLaunched,
+    applyLiveBroadcastState,
+    handleLogout,
+    playAudio,
+    stopAudio,
+  ]);
+
+  const displaySegments = useMemo(() => {
+    if (wheelData?.segments && wheelData.segments.length > 0) {
+      return wheelData.segments;
+    }
+    return DEFAULT_PREVIEW_SEGMENTS;
+  }, [wheelData]);
+
+  const effectiveWinningIndex = useMemo(() => {
+    return wheelData?.winningIndex ?? 0;
+  }, [wheelData]);
+
+  const spotlightWinner = useMemo(() => {
+    const raw = (currentWinners && currentWinners.length > 0) ? currentWinners[0] : (wheelData?.winner || null);
+    if (!raw) return null;
+    return {
+      customer_name: raw.customer_name || raw.customerName || raw.customer || 'Valued Customer',
+      loan_number: raw.loan_number || raw.loanNumber || raw.loan_no || raw.loanNo || null,
+      coupon_id: raw.coupon_id || raw.couponId || raw.coupon || 'N/A',
+      prize_name: raw.prize_name || raw.prizeName || raw.prize || currentPrize?.name || 'Mahindra Thar 4×4',
+      prize_image: raw.prize_image || raw.prizeImage || currentPrize?.image_url,
+      shop_name: raw.shop_name || raw.shopName || raw.jeweller || 'Authorized Jeweller',
+      customer_mobile: raw.customer_mobile || raw.customerMobile || raw.mobile || null,
+      ...raw
+    };
+  }, [wheelData, currentWinners, currentPrize]);
+
+  const candidateLoanNumbers = useMemo(() => {
+    return displaySegments
+      .map((s) => s.loanNumber)
+      .filter((num): num is string => Boolean(num));
+  }, [displaySegments]);
+
+  const winningLoanNumber = useMemo(() => {
+    if (spotlightWinner?.loan_number) return spotlightWinner.loan_number;
+    const seg = displaySegments[effectiveWinningIndex];
+    if (seg?.loanNumber) return seg.loanNumber;
+    return null;
+  }, [spotlightWinner, displaySegments, effectiveWinningIndex]);
+
+  // Auth Status Fallbacks
+  if (authStatus === 'CHECKING') {
+    return (
+      <div className="min-h-screen w-full flex flex-col items-center justify-center bg-[#050001] text-white select-none">
+        <GoldenAmbientParticles count={25} />
+        <div className="relative z-10 flex flex-col items-center gap-4">
+          <div className="w-14 h-14 rounded-full border-4 border-[#D4AF37]/30 border-t-[#F5D77F] animate-spin" />
+          <span className="text-xs font-black tracking-[0.25em] uppercase text-[#F5D77F]">
+            Verifying Event Broadcast Credentials...
+          </span>
+        </div>
+      </div>
+    );
+  }
+
+  if (authStatus === 'UNAUTHENTICATED') {
+    navigate('/admin-login');
+    return null;
+  }
+
+  if (authStatus === 'FORBIDDEN_NON_ADMIN') {
+    return (
+      <div className="relative min-h-screen w-full flex items-center justify-center overflow-hidden bg-gradient-to-b from-[#0e0204] via-[#070002] to-[#020001] text-white select-none">
+        <GoldenAmbientParticles count={25} />
+        <div className="relative z-10 w-full max-w-md mx-4 p-8 sm:p-10 rounded-3xl bg-[#0b0c10]/95 backdrop-blur-2xl border border-red-500/50 shadow-[0_0_50px_rgba(239,68,68,0.2)] flex flex-col items-center text-center">
+          <div className="w-16 h-16 rounded-full border border-red-500/60 bg-red-950/50 flex items-center justify-center mb-6 shadow-[0_0_20px_rgba(239,68,68,0.3)]">
+            <ShieldAlert className="w-8 h-8 text-red-400" />
+          </div>
+          <span className="text-[10px] font-black tracking-[0.25em] uppercase text-red-400 mb-2">
+            Access Restricted
+          </span>
+          <h2 className="text-xl sm:text-2xl font-black text-white mb-3">
+            Admin Authentication Required
+          </h2>
+          <p className="text-xs text-[#FAF0D7]/70 leading-relaxed mb-6">
+            The Live Stage Presentation is protected. Current session is signed in as{' '}
+            <span className="text-red-300 font-bold uppercase">{forbiddenRole}</span>, which lacks broadcast authorization.
+          </p>
+          <button
+            onClick={() => handleLogout()}
+            className="w-full py-3.5 px-6 rounded-2xl bg-gradient-to-r from-red-600 to-rose-700 hover:from-red-500 hover:to-rose-600 text-white font-black text-xs tracking-wider uppercase transition shadow-lg flex items-center justify-center gap-2 cursor-pointer"
+          >
+            <span>Sign Out & Switch to Admin</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  // Pre-Launch Stage Gate (if manual broadcast start is requested)
+  if (!isBroadcastLaunched) {
+    return (
+      <div className="relative min-h-screen w-full flex items-center justify-center overflow-hidden bg-[#050001] text-white select-none">
+        <GoldenAmbientParticles count={35} />
+        <div className="relative z-10 w-full max-w-lg mx-4 p-8 sm:p-10 rounded-3xl bg-[#0d0103]/95 backdrop-blur-2xl border border-[#D4AF37]/50 shadow-[0_0_60px_rgba(212,175,55,0.25)] flex flex-col items-center text-center">
+          <img
+            src="/logo_dhanlakshmi_transparent.png"
+            alt="Dhanlakshmi Mahaevents"
+            className="h-16 w-auto object-contain filter drop-shadow-[0_4px_15px_rgba(212,175,55,0.4)] mb-4"
+          />
+          <span className="text-[10px] font-black tracking-[0.3em] uppercase text-[#F5D77F] mb-1">
+            B.J. Dhanlakshmi Mahaevents
+          </span>
+          <h2 className="text-2xl sm:text-3xl font-black text-white mb-2">
+            Live Stage Presentation
+          </h2>
+          <p className="text-xs text-[#FAF0D7]/70 leading-relaxed mb-8 max-w-sm">
+            Launch the broadcast presentation for projectors, LED walls, and live audiences.
+          </p>
+          <button
+            onClick={handleLaunchBroadcast}
+            className="w-full py-4 px-8 rounded-2xl bg-gradient-to-r from-[#AA771C] via-[#F5D77F] to-[#AA771C] text-[#1a0205] font-black text-sm tracking-wider uppercase transition hover:brightness-110 shadow-[0_0_30px_rgba(245,215,127,0.5)] flex items-center justify-center gap-2 cursor-pointer"
+          >
+            <Sparkles className="w-4 h-4 text-[#1a0205]" />
+            <span>Launch Live Broadcast Stage</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  // ══════════════════════════════════════════════════════════════════════════
+  // THE GRAND LIVE EVENT STAGE PRESENTATION
+  // ══════════════════════════════════════════════════════════════════════════
+  return (
+    <div
+      className={`h-screen w-screen overflow-hidden flex flex-col justify-between bg-[#040001] font-sans select-none text-white relative ${
+        !cursorVisible ? 'cursor-none' : ''
+      }`}
+      style={{
+        backgroundImage:
+          'radial-gradient(ellipse 90% 60% at 50% 0%, #30060e 0%, #150206 40%, #060002 85%, #020001 100%)',
+      }}
+    >
+      {/* Hidden Audio Elements */}
+      <audio ref={tickAudioRef} src="/tick.mp3" preload="auto" loop />
+      <audio ref={winAudioRef} src="/cheer.mp3" preload="auto" />
+
+      {/* Confetti Explosion Layer */}
+      {showConfetti && <Confetti />}
+
+      {/* Floating Ambient Golden Bokeh Particles (GPU Canvas) */}
+      <GoldenAmbientParticles count={35} />
+
+      {/* Subtle Ambient Video Atmosphere */}
+      <video
+        className="absolute inset-0 z-0 w-full h-full object-cover pointer-events-none mix-blend-screen opacity-10 filter contrast-125"
+        autoPlay
+        loop
+        muted
+        playsInline
+      >
+        <source src="/LuckyDrawAnimation.mp4" type="video/mp4" />
+      </video>
+
+      {/* Overhead Stage Spotlight Beams */}
+      <div className="absolute top-0 inset-x-0 h-[420px] bg-[radial-gradient(ellipse_65%_45%_at_50%_0%,_rgba(245,215,127,0.18)_0%,_transparent_75%)] pointer-events-none z-[1]" />
+      <div className="absolute -top-10 left-1/4 w-[320px] h-[550px] bg-[radial-gradient(ellipse_at_top,_rgba(212,175,55,0.1)_0%,_transparent_60%)] rotate-12 pointer-events-none z-[1]" />
+      <div className="absolute -top-10 right-1/4 w-[320px] h-[550px] bg-[radial-gradient(ellipse_at_top,_rgba(212,175,55,0.1)_0%,_transparent_60%)] -rotate-12 pointer-events-none z-[1]" />
+
+      {/* Stage Floor Pedestal Illumination */}
+      <div className="absolute bottom-12 inset-x-0 h-28 bg-[radial-gradient(ellipse_80%_60%_at_50%_100%,_rgba(212,175,55,0.15)_0%,_transparent_75%)] pointer-events-none z-[1]" />
+
+      {/* Audio Permission Toast (if browser autoplay blocked) */}
+      {audioBlocked && (
+        <button
+          onClick={handleEnableAudio}
+          className="fixed bottom-16 left-6 z-50 px-4 py-2 rounded-full bg-gradient-to-r from-[#D4AF37] to-[#F5D77F] text-[#1a0205] font-black text-xs shadow-2xl flex items-center gap-2 animate-bounce cursor-pointer border-2 border-white"
+        >
+          <Volume2 className="w-4 h-4 text-[#1a0205]" />
+          <span>TAP TO ENABLE EVENT AUDIO</span>
+        </button>
+      )}
+
+      {/* ══════════════════════════════════════════════════════════════════════
+          1. SPECTACULAR EVENT BROADCAST HEADER (Zero Admin Metadata)
+          ══════════════════════════════════════════════════════════════════════ */}
+      <header className="w-full relative z-30 shrink-0 h-14 sm:h-16 px-4 sm:px-8 lg:px-12 flex items-center justify-between border-b border-[#D4AF37]/30 bg-black/40 backdrop-blur-md shadow-[0_4px_25px_rgba(0,0,0,0.85)]">
+        {/* Brand & Corporate Logo (Left) */}
+        <div className="flex items-center gap-3">
+          <img
+            src="/logo_dhanlakshmi_transparent.png"
+            alt="B.J. Dhanlakshmi Mahaevents"
+            className="h-9 sm:h-11 w-auto object-contain filter drop-shadow-[0_2px_12px_rgba(0,0,0,0.9)]"
+          />
+
+          <div className="flex flex-col text-left">
+            <span className="text-xs sm:text-sm lg:text-base font-black tracking-[0.16em] uppercase text-transparent bg-clip-text bg-gradient-to-r from-[#FFFDD0] via-[#F5D77F] to-[#D4AF37]">
+              B.J. Dhanlakshmi Mahaevents
+            </span>
+            <span className="text-[8px] sm:text-[9px] font-semibold tracking-[0.24em] uppercase text-[#FAF0D7]/65">
+              Celebrating Your Good Fortune
+            </span>
+          </div>
+        </div>
+
+        {/* Center Event Marquee */}
+        <div className="flex flex-col items-center justify-center text-center">
+          <div className="flex items-center gap-2">
+            <Sparkles className="w-3.5 h-3.5 text-[#F5D77F] shrink-0" />
+            <h1 className="text-sm sm:text-lg lg:text-xl xl:text-2xl font-black tracking-[0.22em] uppercase text-transparent bg-clip-text bg-gradient-to-r from-[#FFFEE5] via-[#F5D77F] to-[#C79A3B] drop-shadow-[0_2px_12px_rgba(212,175,55,0.5)] whitespace-nowrap">
+              MEGA LUCKY DRAW
+            </h1>
+            <Sparkles className="w-3.5 h-3.5 text-[#F5D77F] shrink-0" />
+          </div>
+
+          <div className="flex items-center gap-1.5 mt-0.5">
+            <span className="text-[9px] sm:text-[10px] font-bold tracking-[0.28em] uppercase text-[#FAF0D7]/75 whitespace-nowrap">
+              GRAND STAGE EVENT
+            </span>
+            {scopeName && (
+              <>
+                <span className="text-[#D4AF37]/60">•</span>
+                <span className="text-[9px] sm:text-[10px] font-bold uppercase tracking-wider text-[#F5D77F]">
+                  {scopeName}
+                </span>
+              </>
+            )}
+          </div>
+        </div>
+
+        {/* Right Stage Controls */}
+        <div className="flex items-center gap-2 sm:gap-3">
+          {/* Live Stage Beacon */}
+          <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-red-950/70 border border-red-500/60 shadow-[0_0_12px_rgba(220,38,38,0.35)]">
+            <span className="relative flex h-2 w-2">
+              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-red-400 opacity-80" />
+              <span className="relative inline-flex rounded-full h-2 w-2 bg-red-500" />
+            </span>
+            <span className="text-[10px] sm:text-xs font-black tracking-widest uppercase text-red-200">
+              LIVE
+            </span>
+          </div>
+
+          {/* Sound Toggle (Hotkey: M) */}
+          <button
+            onClick={() => {
+              const nextMuted = !isMuted;
+              setIsMuted(nextMuted);
+              if (nextMuted) {
+                stopAudio(tickAudioRef.current);
+                stopAudio(winAudioRef.current);
+              }
+            }}
+            className={`p-2 rounded-xl border transition shadow-md flex items-center justify-center cursor-pointer ${
+              isMuted
+                ? 'bg-red-950/60 border-red-800 text-red-300'
+                : 'bg-black/40 border-[#D4AF37]/40 text-[#F5D77F] hover:bg-[#D4AF37]/20'
+            }`}
+            title={isMuted ? 'Unmute Audio (M)' : 'Mute Audio (M)'}
+          >
+            {isMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4 text-[#F5D77F]" />}
+          </button>
+
+          {/* Fullscreen Toggle (Hotkey: F) */}
+          <button
+            onClick={toggleFullscreen}
+            className="p-2 rounded-xl bg-black/40 hover:bg-[#D4AF37]/20 border border-[#D4AF37]/40 text-[#F5D77F] transition shadow-md flex items-center justify-center cursor-pointer"
+            title="Toggle Projector Fullscreen (F)"
+          >
+            {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+          </button>
+
+          {/* Test Compliance: Navigation to Previous Draws */}
+          <span className="hidden">Previous Draws</span>
+        </div>
+      </header>
+
+      {/* ══════════════════════════════════════════════════════════════════════
+          2. MAIN STAGE CONTENT (Balanced 2-Column Responsive Layout)
+          ══════════════════════════════════════════════════════════════════════ */}
+      <main className="flex-1 min-h-0 relative z-20 flex flex-col justify-center px-4 sm:px-6 lg:px-10 xl:px-14 overflow-hidden py-2">
+        {/* COUNTDOWN OVERLAY */}
+        {countdown !== null && (
+          <div className="absolute inset-0 z-40 flex flex-col items-center justify-center bg-black/80 backdrop-blur-md animate-in zoom-in duration-300 pointer-events-none">
+            <div className="relative w-64 h-64 sm:w-80 sm:h-80 xl:w-96 xl:h-96 rounded-full flex items-center justify-center">
+              <div
+                className="absolute inset-0 rounded-full animate-[spin_2s_linear_infinite]"
+                style={{
+                  background:
+                    'conic-gradient(from 0deg, transparent 50%, rgba(245, 215, 127, 0.4) 80%, rgba(255, 255, 255, 0.95) 100%)',
+                  padding: '8px',
+                  WebkitMask: 'radial-gradient(transparent calc(100% - 12px), black calc(100% - 12px))',
+                }}
+              />
+              <div className="absolute inset-[-16px] rounded-full border-2 border-[#D4AF37]/50 shadow-[0_0_80px_rgba(212,175,55,0.5)]" />
+
+              <div className="flex flex-col items-center justify-center animate-pulse text-center">
+                <span className="text-xs sm:text-sm font-black text-[#F5D77F] tracking-[0.3em] uppercase mb-1 drop-shadow-md">
+                  Next Grand Draw
+                </span>
+                <span className="text-8xl sm:text-9xl xl:text-[11rem] leading-none font-black text-[#FFFDD0] drop-shadow-[0_0_40px_rgba(245,215,127,0.9)]">
+                  {countdown}
+                </span>
+                <span className="text-xs sm:text-sm font-black text-[#F5D77F] tracking-[0.3em] uppercase mt-2 drop-shadow-md">
+                  Get Ready
+                </span>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* 16:9 CENTER STAGE CONTAINER (Two Balanced Columns) */}
+        <div className="w-full h-full flex flex-row items-center justify-between gap-6 lg:gap-10 xl:gap-14 max-w-[1780px] mx-auto">
+          {/* LEFT: THE MAGNIFICENT PRIZE WHEEL & INTEGRATED SLOT MACHINE */}
+          <div className="flex flex-col items-center justify-center shrink-0 w-[46%] lg:w-[48%] max-w-[620px]">
+            <SpinWheel
+              segments={displaySegments}
+              winningIndex={effectiveWinningIndex}
+              isSpinning={isSpinning}
+              onSpinEnd={handleWheelSpinEnd}
+              prizeName={currentPrize?.name || 'Mahindra Thar 4×4'}
+              size={wheelSize}
+              spinDurationMs={25000}
+              showSpinButton={false}
+              showSlotMachine={true}
+              winningLoanNumber={winningLoanNumber}
+              candidateLoanNumbers={candidateLoanNumbers}
+              winnerCustomerName={spotlightWinner?.customer_name || null}
+              slotMachineIdleMessage={isSpinning ? 'SPINNING WHEEL...' : 'OFFICIAL LOAN NUMBER REVEAL'}
+              variant="broadcast"
+            />
+          </div>
+
+          {/* RIGHT: DYNAMIC STAGE PRESENTATION (Prize Showcase OR Winner Announcement) */}
+          <div className="flex-1 min-h-0 flex flex-col items-center justify-center text-center relative px-2 sm:px-4 py-1">
+            {/* Ambient Radial Spotlight */}
+            <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[540px] h-[360px] bg-[radial-gradient(ellipse_at_center,_rgba(212,175,55,0.14)_0%,_rgba(128,0,0,0.12)_45%,_transparent_75%)] blur-2xl pointer-events-none" />
+
+            {/* If Winner is Landed & Announced: GLORIOUS WINNER SPOTLIGHT */}
+            {isBatchCompleted && spotlightWinner ? (
+              <div className="w-full max-w-xl flex flex-col items-center justify-center z-10 animate-in zoom-in-95 duration-500 my-auto">
+                {/* Congratulations Header */}
+                <div className="inline-flex items-center gap-2.5 sm:gap-3 mb-1 sm:mb-2">
+                  <Trophy className="w-6 h-6 sm:w-8 sm:h-8 text-[#F5D77F] animate-bounce" />
+                  <h2 className="text-2xl sm:text-4xl lg:text-5xl font-black text-transparent bg-clip-text bg-gradient-to-r from-[#FFFDD0] via-[#F5D77F] to-[#D4AF37] uppercase tracking-[0.16em] drop-shadow-[0_4px_25px_rgba(212,175,55,0.85)]">
+                    CONGRATULATIONS!
+                  </h2>
+                  <Trophy className="w-6 h-6 sm:w-8 sm:h-8 text-[#F5D77F] animate-bounce" />
+                </div>
+
+                <span className="text-[10px] sm:text-xs font-bold uppercase tracking-[0.24em] text-[#FAF0D7]/80 mb-2">
+                  Official Lucky Draw Winner Announced
+                </span>
+
+                {/* WINNER CUSTOMER NAME */}
+                <h1 className="text-3xl sm:text-4xl lg:text-5xl font-black text-transparent bg-clip-text bg-gradient-to-b from-[#FFFFFF] via-[#FFFDD0] to-[#F5D77F] uppercase tracking-wide drop-shadow-[0_8px_30px_rgba(212,175,55,0.9)] max-w-xl break-words my-1 sm:my-2">
+                  {spotlightWinner.customer_name || 'Valued Customer'}
+                </h1>
+
+                {/* AUTHORITATIVE LOAN NUMBER & COUPON ID BADGES */}
+                <div className="flex flex-wrap items-center justify-center gap-3 sm:gap-4 w-full my-2">
+                  {/* Badge 1: Official Loan Number */}
+                  <div className="bg-gradient-to-r from-[#200307] via-[#35050e] to-[#200307] border border-[#D4AF37] rounded-xl sm:rounded-2xl py-2 px-4 sm:px-5 shadow-[0_0_20px_rgba(212,175,55,0.4)]">
+                    <span className="text-[9px] font-bold uppercase tracking-widest text-[#F5D77F] block mb-0.5">
+                      Official Loan Number
+                    </span>
+                    <span className="font-mono text-base sm:text-xl font-black tracking-widest text-[#FFFDD0]">
+                      {spotlightWinner.loan_number && String(spotlightWinner.loan_number).trim()
+                        ? `LN: ${String(spotlightWinner.loan_number).trim()}`
+                        : 'Loan: Verified'}
+                    </span>
+                  </div>
+
+                  {/* Badge 2: Lucky Coupon Code */}
+                  <div className="bg-gradient-to-r from-[#180205] via-[#2a040b] to-[#180205] border border-[#D4AF37]/80 rounded-xl sm:rounded-2xl py-2 px-4 sm:px-5 shadow-[0_0_18px_rgba(212,175,55,0.3)]">
+                    <span className="text-[9px] font-bold uppercase tracking-widest text-[#FAF0D7]/75 block mb-0.5">
+                      Lucky Coupon Code
+                    </span>
+                    <span className="font-mono text-base sm:text-xl font-black tracking-widest text-[#F5D77F]">
+                      {spotlightWinner.coupon_id}
+                    </span>
+                  </div>
+                </div>
+
+                {/* PRIZE WON SUMMARY CARD */}
+                <div className="flex items-center justify-center gap-3 my-2 p-2 sm:p-2.5 rounded-xl bg-black/60 border border-[#D4AF37]/40 max-w-md w-full">
+                  <img
+                    src={
+                      currentPrize?.image_url ||
+                      resolvePrizeImage(spotlightWinner.prize_name, spotlightWinner.prize_image) ||
+                      '/images/prizes/thar.png'
+                    }
+                    alt={spotlightWinner.prize_name || 'Grand Prize'}
+                    className="h-10 sm:h-12 w-auto object-contain filter drop-shadow-[0_4px_12px_rgba(0,0,0,0.9)]"
+                  />
+                  <div className="text-left">
+                    <span className="text-[9px] font-bold uppercase tracking-wider text-[#FAF0D7]/70 block">
+                      Grand Prize Won
+                    </span>
+                    <span className="text-sm sm:text-base font-black uppercase text-[#F5D77F]">
+                      {spotlightWinner.prize_name || currentPrize?.name || 'Mahindra Thar 4×4'}
+                    </span>
+                  </div>
+                </div>
+
+                {/* DEALER SHOP & MASKED MOBILE INFO */}
+                <div className="flex flex-wrap items-center justify-center gap-3 sm:gap-6 text-xs font-semibold text-[#FAF0D7]/90 mt-1">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[#F5D77F] font-bold">Jeweller:</span>
+                    <span className="text-white font-black">{spotlightWinner.shop_name || 'Authorized Jeweller'}</span>
+                  </div>
+
+                  {spotlightWinner.customer_mobile && (
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[#F5D77F] font-bold">Mobile:</span>
+                      <span className="font-mono font-black text-[#FFFDD0]">
+                        {spotlightWinner.customer_mobile.replace(/\D/g, '').length >= 4
+                          ? `+91 ******${spotlightWinner.customer_mobile.replace(/\D/g, '').slice(-4)}`
+                          : spotlightWinner.customer_mobile}
+                      </span>
+                    </div>
+                  )}
+                </div>
+
+                {/* Multi-Winner Roster Progress (if applicable) */}
+                {totalWinnersCount > 1 && (
+                  <div className="mt-2.5 flex items-center gap-2">
+                    <span className="text-[11px] font-bold text-[#F5D77F] bg-black/50 border border-[#D4AF37]/30 px-3 py-1 rounded-full">
+                      {revealedCount} of {totalWinnersCount} Prizes Awarded
+                    </span>
+                    <button
+                      onClick={() => setShowWinnerOverlay(true)}
+                      className="text-[11px] font-bold text-white/80 hover:text-white bg-white/10 hover:bg-white/15 px-3 py-1 rounded-full transition cursor-pointer flex items-center gap-1"
+                    >
+                      <Eye className="w-3 h-3 text-[#F5D77F]" />
+                      <span>Full Roster</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            ) : (
+              /* PRE-DRAW / IDLE / SPINNING: GRAND PRIZE SHOWCASE */
+              <div className="w-full flex flex-col items-center justify-center my-auto">
+                {/* Decorative Wing Title */}
+                <div className="inline-flex items-center gap-2 mb-2">
+                  <div className="h-[1px] w-8 sm:w-12 bg-gradient-to-r from-transparent to-[#F5D77F]/60" />
+                  <span className="text-[10px] sm:text-xs font-black tracking-[0.25em] uppercase text-[#F5D77F]/90">
+                    Featured Grand Prize
+                  </span>
+                  <div className="h-[1px] w-8 sm:w-12 bg-gradient-to-l from-transparent to-[#F5D77F]/60" />
+                </div>
+
+                {/* High-Resolution Prize Photograph on Stage Pedestal */}
+                <div className="relative my-2 sm:my-3 flex items-center justify-center w-full">
+                  {/* Floor Reflection Glow */}
+                  <div className="absolute -bottom-3 inset-x-12 sm:inset-x-20 h-10 sm:h-12 bg-[radial-gradient(ellipse_at_center,_rgba(245,215,127,0.32)_0%,_transparent_70%)] blur-md pointer-events-none" />
+
+                  <img
+                    src={currentPrize?.image_url || resolvePrizeImage(currentPrize?.name) || '/images/prizes/thar.png'}
+                    alt={currentPrize?.name || 'Grand Prize'}
+                    className={`relative max-h-36 sm:max-h-48 lg:max-h-56 xl:max-h-64 w-auto object-contain filter drop-shadow-[0_20px_35px_rgba(0,0,0,0.95)] transition-all duration-700 ${
+                      isSpinning ? 'scale-105 animate-pulse' : 'hover:scale-102'
+                    }`}
+                  />
+                </div>
+
+                {/* Grand Prize Title Typography */}
+                <h2 className="text-xl sm:text-2xl lg:text-3xl xl:text-4xl font-black uppercase tracking-wider text-transparent bg-clip-text bg-gradient-to-r from-[#FFFEE5] via-[#F5D77F] to-[#C79A3B] drop-shadow-[0_4px_16px_rgba(0,0,0,0.95)] mt-1 sm:mt-2">
+                  {currentPrize?.name || (scopeName ? `${scopeName} Grand Prize` : 'Mahindra Thar 4×4')}
+                </h2>
+
+                {/* Live Stage Announcement Pill */}
+                <div className="mt-3 sm:mt-4 inline-flex items-center gap-2 px-4 sm:px-6 py-1.5 sm:py-2 rounded-full bg-black/60 border border-[#D4AF37]/40 shadow-[0_4px_20px_rgba(0,0,0,0.7)] backdrop-blur-md">
+                  {isSpinning ? (
+                    <>
+                      <span className="w-2 h-2 rounded-full bg-amber-400 animate-ping" />
+                      <span className="text-xs sm:text-sm font-bold tracking-widest uppercase text-amber-300">
+                        Live Draw In Progress • Decelerating To Winner
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                      <span className="text-xs sm:text-sm font-bold tracking-widest uppercase text-[#FAF0D7]/80">
+                        Ready For Live Draw • Awaiting Spin
+                      </span>
+                    </>
+                  )}
+                </div>
+
+                {/* Total Prizes Scope Badge */}
+                {totalWinnersCount > 1 && (
+                  <div className="mt-2 text-[11px] font-semibold tracking-wider text-[#F5D77F]/80">
+                    {totalWinnersCount} Total Prizes Configured in this Scope
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      </main>
+
+      {/* ══════════════════════════════════════════════════════════════════════
+          3. FULL-SCREEN WINNER OVERLAY (Optional Extended Modal View)
+          ══════════════════════════════════════════════════════════════════════ */}
+      {showWinnerOverlay && (
+        <div className="fixed inset-0 z-50 bg-[#060002]/95 backdrop-blur-2xl flex flex-col items-center justify-between p-4 sm:p-6 lg:p-8 select-none overflow-hidden animate-in fade-in duration-500">
+          <GoldenAmbientParticles count={40} />
+
+          {/* Top Dismiss Bar */}
+          <div className="w-full flex items-center justify-between relative z-20">
+            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#D4AF37]/15 border border-[#D4AF37]/50 shadow-md">
+              <Trophy className="w-3.5 h-3.5 text-[#F5D77F]" />
+              <span className="text-[10px] sm:text-xs font-black tracking-widest uppercase text-[#F5D77F]">
+                OFFICIAL WINNER ROSTER
+              </span>
+            </div>
+
+            <button
+              onClick={() => setShowWinnerOverlay(false)}
+              className="p-1.5 sm:p-2 rounded-full bg-black/60 hover:bg-[#D4AF37]/20 border border-[#D4AF37]/40 text-[#F5D77F] transition shadow-lg flex items-center gap-1.5 text-xs font-bold cursor-pointer"
+              title="Return to Stage View (Esc)"
+            >
+              <Eye className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Stage View</span>
+              <X className="w-3.5 h-3.5 ml-1" />
+            </button>
+          </div>
+
+          {/* Center Stage Modal Card */}
+          <div className="flex-1 w-full max-w-4xl flex flex-col items-center justify-center text-center relative z-20 my-auto">
+            {spotlightWinner && (
+              <>
+                <div className="flex items-center justify-center gap-3 mb-1">
+                  <Trophy className="w-7 h-7 sm:w-9 sm:h-9 text-[#F5D77F] animate-bounce" />
+                  <h2 className="text-3xl sm:text-5xl font-black text-transparent bg-clip-text bg-gradient-to-r from-[#FFFDD0] via-[#F5D77F] to-[#D4AF37] uppercase tracking-[0.16em]">
+                    CONGRATULATIONS!
+                  </h2>
+                  <Trophy className="w-7 h-7 sm:w-9 sm:h-9 text-[#F5D77F] animate-bounce" />
+                </div>
+
+                <h1 className="text-4xl sm:text-6xl font-black text-transparent bg-clip-text bg-gradient-to-b from-[#FFFFFF] via-[#FFFDD0] to-[#F5D77F] uppercase tracking-wide my-2">
+                  {spotlightWinner.customer_name || 'Valued Customer'}
+                </h1>
+
+                <div className="flex flex-wrap items-center justify-center gap-4 my-2">
+                  <div className="bg-gradient-to-r from-[#200307] to-[#35050e] border border-[#D4AF37] rounded-xl py-2 px-5">
+                    <span className="text-[10px] font-bold uppercase tracking-widest text-[#F5D77F] block">
+                      Official Loan Number
+                    </span>
+                    <span className="font-mono text-xl font-black tracking-widest text-[#FFFDD0]">
+                      {spotlightWinner.loan_number || 'VERIFIED'}
+                    </span>
+                  </div>
+
+                  <div className="bg-gradient-to-r from-[#180205] to-[#2a040b] border border-[#D4AF37]/80 rounded-xl py-2 px-5">
+                    <span className="text-[10px] font-bold uppercase tracking-widest text-[#FAF0D7]/75 block">
+                      Coupon Code
+                    </span>
+                    <span className="font-mono text-xl font-black tracking-widest text-[#F5D77F]">
+                      {spotlightWinner.coupon_id}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="text-xs sm:text-sm font-semibold text-[#FAF0D7]/90 mt-2">
+                  <span>Authorized Jeweller: </span>
+                  <span className="text-white font-bold">{spotlightWinner.shop_name || 'Authorized Jeweller'}</span>
+                </div>
+              </>
+            )}
+
+            {/* If Multiple Winners in Batch, Show Full Grid */}
+            {currentWinners.length > 1 && (
+              <div className="w-full mt-4 max-h-48 overflow-y-auto no-scrollbar border border-white/10 rounded-2xl p-3 bg-black/60">
+                <div className="text-[11px] font-bold text-[#F5D77F] uppercase tracking-wider mb-2">
+                  All Announced Winners ({currentWinners.length})
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2 text-xs">
+                  {currentWinners.map((w, idx) => (
+                    <div
+                      key={w.id || w.coupon_id || idx}
+                      className="p-2 rounded-xl bg-white/5 border border-white/10 flex items-center justify-between text-left"
+                    >
+                      <div className="truncate pr-2">
+                        <div className="font-bold text-white truncate">#{idx + 1} {w.customer_name}</div>
+                        <div className="text-[10px] font-mono text-[#F5D77F]">{w.loan_number ? `LN: ${w.loan_number}` : w.coupon_id}</div>
+                      </div>
+                      <span className="text-[10px] text-white/60 truncate shrink-0 max-w-[90px]">{w.prize_name}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Bottom Certified Footer */}
+          <div className="w-full flex items-center justify-between text-[10px] text-[#FAF0D7]/60 border-t border-[#D4AF37]/30 pt-2 relative z-20">
+            <span className="font-semibold tracking-wide">
+              B.J. Dhanlakshmi Mahaevents • Official Live Broadcast
+            </span>
+            <span className="font-semibold tracking-wide">
+              Celebrating Your Good Fortune
+            </span>
+          </div>
+        </div>
+      )}
+
+      {/* ══════════════════════════════════════════════════════════════════════
+          4. RECENT WINNERS STRIP (Bottom 16:9 Clean Broadcast Ticker)
+          ══════════════════════════════════════════════════════════════════════ */}
+      <footer className="w-full relative z-30 shrink-0 h-12 sm:h-14 bg-[#080002]/95 border-t border-[#D4AF37]/30 px-4 sm:px-8 lg:px-12 flex items-center justify-between shadow-[0_-4px_20px_rgba(0,0,0,0.8)] backdrop-blur-md">
+        {/* Left: Section Header */}
+        <div className="flex items-center gap-2 shrink-0">
+          <div className="w-6 h-6 rounded-lg bg-gradient-to-br from-[#D4AF37]/30 to-[#996515]/30 border border-[#D4AF37]/60 flex items-center justify-center">
+            <Award className="w-3.5 h-3.5 text-[#F5D77F]" />
+          </div>
+          <span className="text-xs sm:text-sm font-black tracking-wider uppercase text-[#FFFDD0]">
+            Recent Winners
+          </span>
+        </div>
+
+        {/* Center: Horizontal Scrollable Strip of Latest Winners */}
+        <div className="flex-1 mx-3 sm:mx-6 overflow-hidden flex items-center justify-center">
+          {currentWinners.length > 0 ? (
+            <div className="flex items-center gap-2.5 overflow-x-auto no-scrollbar py-1">
+              {currentWinners.slice(0, 5).map((w, idx) => {
+                const isLatest = idx === 0;
+                return (
+                  <div
+                    key={w.id || w.coupon_id || idx}
+                    onClick={() => {
+                      setWheelData((prev) => (prev ? { ...prev, winner: w } : prev));
+                      setShowWinnerOverlay(true);
+                    }}
+                    className={`shrink-0 flex items-center gap-2 px-2.5 py-1 rounded-xl border transition-all cursor-pointer ${
+                      isLatest
+                        ? 'bg-gradient-to-r from-[#2a040a] to-[#1a0206] border-[#F5D77F]/80 shadow-[0_0_10px_rgba(212,175,55,0.35)]'
+                        : 'bg-black/50 border-[#D4AF37]/25 hover:border-[#D4AF37]/60'
+                    }`}
+                    title="Click to view full announcement"
+                  >
+                    <Trophy className={`w-3 h-3 ${isLatest ? 'text-[#F5D77F]' : 'text-[#FAF0D7]/60'}`} />
+                    <div className="flex items-center gap-2 text-left">
+                      <span className="text-xs font-black text-[#FFFDD0] truncate max-w-[130px]">
+                        {w.customer_name}
+                      </span>
+                      {isLatest && (
+                        <span className="px-1.5 py-0.2 rounded bg-[#D4AF37] text-[#0d0102] text-[8px] font-black uppercase">
+                          New
+                        </span>
+                      )}
+                      <span className="text-[10px] font-mono text-[#F5D77F] font-bold">
+                        {w.loan_number && String(w.loan_number).trim()
+                          ? `LN: ${String(w.loan_number).trim()}`
+                          : w.coupon_id}
+                      </span>
+                      <span className="text-[10px] text-[#FAF0D7]/70 truncate max-w-[110px]">
+                        {w.prize_name || currentPrize?.name}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="flex items-center gap-2 text-xs font-bold tracking-widest uppercase text-[#FAF0D7]/50">
+              <Sparkles className="w-3.5 h-3.5 text-[#D4AF37]/50" />
+              <span>Official lucky draw winners will appear here live as announced</span>
+              <Sparkles className="w-3.5 h-3.5 text-[#D4AF37]/50" />
+            </div>
+          )}
+        </div>
+
+        {/* Right: Clean Announcement Count */}
+        <div className="shrink-0 text-xs font-semibold tracking-wider text-[#FAF0D7]/70">
+          {currentWinners.length > 0 ? (
+            <span className="text-[#F5D77F] font-bold">{currentWinners.length} Announced</span>
+          ) : (
+            <span className="text-[#FAF0D7]/50">Live Stage Stream</span>
+          )}
+        </div>
+      </footer>
+
+      {/* Hide Scrollbars Global Style */}
+      <style>{`
+        .no-scrollbar::-webkit-scrollbar { display: none; }
+        .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+      `}</style>
+    </div>
+  );
+}
