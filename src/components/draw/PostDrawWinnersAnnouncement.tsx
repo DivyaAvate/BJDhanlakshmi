@@ -5,7 +5,6 @@ import {
   Crown,
   Sparkles,
   Award,
-  MapPin,
   Store,
   Ticket,
   Search,
@@ -475,16 +474,14 @@ export default function PostDrawWinnersAnnouncement({
                 <div className="flex flex-wrap items-center justify-center md:justify-start gap-2 pt-1">
                   <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold font-mono">
                     <span>Loan No:</span>
-                    <span>
+                    <span
+                      className="truncate max-w-[220px]"
+                      title={grandPrizeWinner.loan_number ? String(grandPrizeWinner.loan_number).trim() : undefined}
+                    >
                       {grandPrizeWinner.loan_number && String(grandPrizeWinner.loan_number).trim()
                         ? String(grandPrizeWinner.loan_number).trim()
                         : 'Not Available'}
                     </span>
-                  </div>
-
-                  <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-slate-100 border border-slate-200 text-slate-700 text-xs font-medium">
-                    <MapPin className="w-3.5 h-3.5 text-[#1557B0]" />
-                    <span>{grandPrizeWinner.location_name || grandPrizeWinner.retailer_city || scopeName}</span>
                   </div>
 
                   {grandPrizeWinner.shop_name && (
@@ -977,7 +974,6 @@ export function WinnerCard({
   const isGrandPrize = winner.prize_tier === 1;
   const hasLoan = Boolean(winner.loan_number && String(winner.loan_number).trim());
   const loanDisplay = hasLoan ? String(winner.loan_number).trim() : 'Not Available';
-  const locDisplay = winner.location_name || winner.retailer_city || scopeName;
 
   return (
     <div
@@ -1082,26 +1078,13 @@ export function WinnerCard({
           <div className="flex items-center justify-between gap-2 min-w-0">
             <span className="text-slate-500 font-semibold text-[11px]">Loan No:</span>
             <span
+              title={hasLoan ? loanDisplay : undefined}
               className={`font-mono text-xs font-bold px-2 py-0.5 rounded border truncate text-right ${hasLoan
                   ? 'text-emerald-800 bg-emerald-50 border-emerald-200'
                   : 'text-slate-500 bg-slate-100 border-slate-200'
                 }`}
             >
               {loanDisplay}
-            </span>
-          </div>
-
-          {/* Location Row */}
-          <div className="flex items-center justify-between gap-2 min-w-0">
-            <span className="text-slate-500 font-semibold text-[11px] flex items-center gap-1 shrink-0">
-              <MapPin className="w-3 h-3 text-[#1557B0]" />
-              <span>Location:</span>
-            </span>
-            <span
-              className="font-bold text-slate-800 truncate text-right max-w-[150px]"
-              title={locDisplay}
-            >
-              {locDisplay}
             </span>
           </div>
 

@@ -9,6 +9,7 @@ import {
   ChevronRight,
   ArrowRight,
   MapPin,
+  FileText,
   AlertCircle,
   Volume2,
   VolumeX,
@@ -144,6 +145,12 @@ const getPendingForLevel = (wf: WorkflowStatus | null, level: DrawLevel): any[] 
 
 const getIdForLevelItem = (item: any, level: DrawLevel): number =>
   Number(level === 'BSM' ? item?.location_id : item?.scope_id);
+
+/** The winner's drawn loan number (winners.loan_number), trimmed; '' when absent. */
+const getWinnerLoanNumber = (w: any): string => {
+  const v = w?.loan_number ?? w?.loanNumber;
+  return v === null || v === undefined ? '' : String(v).trim();
+};
 
 const getNameForLevelItem = (item: any, level: DrawLevel): string =>
   level === 'BSM' ? item?.location_name || 'Location' : item?.scope_name || 'Scope';
@@ -1021,10 +1028,13 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                       {w.customer_name || 'Dhanlakshmi Customer'}
                     </h2>
 
-                    <div className="flex items-center gap-1.5 text-xs sm:text-sm text-slate-300 font-medium min-w-0">
-                      <MapPin className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                      <span className="truncate">
-                        {w.location_name || activeScope?.scopeName || 'Location'}
+                    <div
+                      className="flex items-center gap-1.5 text-xs sm:text-sm text-slate-300 font-medium min-w-0"
+                      data-testid="winner-card-loan"
+                    >
+                      <FileText className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                      <span className="truncate" title={getWinnerLoanNumber(w) || undefined}>
+                        Loan No: {getWinnerLoanNumber(w) || 'Not Available'}
                       </span>
                     </div>
                   </div>

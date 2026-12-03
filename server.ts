@@ -2229,8 +2229,31 @@ async function startServer() {
   });
 
   // 5b-2. Synchronize Batch Completion / Winner Reveal to Live Stage
-  app.post("/api/draw/batch/completed", authenticateDrawWorkflowToken, (req, res) => {
+  app.post("/api/draw/batch/completed", authenticateDrawWorkflowToken, async (req, res) => {
     const { batchId, scopeName, scopeId, totalWinnersCount, winners, featuredWinner, wheelSegments, winningIndex } = req.body;
+    // Winner cards show the drawn loan number: fill any missing loan_number from winners.loan_number
+    const needsLoan = (w: any) => w && !(w.loan_number && String(w.loan_number).trim());
+    if (batchId && ((Array.isArray(winners) && winners.some(needsLoan)) || needsLoan(featuredWinner))) {
+      try {
+        const [rows]: any = await pool.query(
+          'SELECT id, coupon_id, customer_id, loan_number FROM winners WHERE batch_id = ?',
+          [String(batchId)]
+        );
+        const fill = (w: any) => {
+          if (!needsLoan(w)) return w;
+          const m = (rows || []).find((r: any) =>
+            (w.id && Number(r.id) === Number(w.id)) ||
+            (w.coupon_id && r.coupon_id === w.coupon_id) ||
+            (w.customer_id && Number(r.customer_id) === Number(w.customer_id))
+          );
+          return m?.loan_number ? { ...w, loan_number: m.loan_number } : w;
+        };
+        if (Array.isArray(winners)) winners.splice(0, winners.length, ...winners.map(fill));
+        if (featuredWinner) Object.assign(featuredWinner, fill(featuredWinner));
+      } catch (err: any) {
+        console.error("POST /api/draw/batch/completed loan_number lookup failed:", err?.message || err);
+      }
+    }
     const resolvedWinners = maskPhonesDeep(winners || (featuredWinner ? [featuredWinner] : []));
     const maskedFeatured = featuredWinner ? maskPhonesDeep(featuredWinner) : (resolvedWinners[0] || null);
     if (activeLiveBroadcastState) {
