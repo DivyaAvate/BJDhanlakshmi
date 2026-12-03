@@ -142,26 +142,25 @@ async function runTests() {
     testRetailerId = retRes.insertId;
 
     // 3. Seed customers with distinct loan number profiles:
-    // 3. Seed customers with distinct loan number profiles:
-    // - 21 customers with unique loan numbers (LN-TEST-1001 to LN-TEST-1021), each having ~11 coupons
+    // - 26 customers with unique loan numbers (LN-TEST-1001 to LN-TEST-1026), each having multiple coupons
     // - 3 customers with NULL loan numbers in customers table (should be excluded)
     // - 1 customer with a loan number that has ALREADY won a previous draw (LN-PRIOR-WINNER-77)
     const custValues = [];
-    for (let i = 1; i <= 21; i++) {
+    for (let i = 1; i <= 26; i++) {
       custValues.push([`Customer Valid ${i}`, `97555000${String(i).padStart(2, '0')}`, `LN-TEST-${1000 + i}`, false]);
     }
     // Customers without loan numbers (NULL in customers table)
-    custValues.push(['Customer Null Loan 1', '9755500022', null, false]);
-    custValues.push(['Customer Null Loan 2', '9755500023', null, false]);
-    custValues.push(['Customer Null Loan 3', '9755500024', null, false]);
+    custValues.push(['Customer Null Loan 1', '9755500027', null, false]);
+    custValues.push(['Customer Null Loan 2', '9755500028', null, false]);
+    custValues.push(['Customer Null Loan 3', '9755500029', null, false]);
     // Customer with prior winning loan number
-    custValues.push(['Customer Prior Winner', '9755500025', 'LN-PRIOR-WINNER-77', false]);
+    custValues.push(['Customer Prior Winner', '9755500030', 'LN-PRIOR-WINNER-77', false]);
 
     await dbConn.query('INSERT INTO customers (name, mobile, loan_number, is_disqualified) VALUES ?', [custValues]);
     const [insertedCusts] = await dbConn.query(
       'SELECT id, name, mobile, loan_number FROM customers WHERE mobile LIKE "97555000%" ORDER BY id ASC'
     );
-    const priorWinnerCust = insertedCusts.find(c => c.mobile === '9755500025');
+    const priorWinnerCust = insertedCusts.find(c => c.mobile === '9755500030');
 
     // Seed prior winner coupon in coupons table first to satisfy FK constraint
     await dbConn.query(
@@ -183,12 +182,12 @@ async function runTests() {
     }
     await dbConn.query('INSERT INTO coupons (id, retailer_id, location_id, status) VALUES ?', [couponValues]);
 
-    // Assign customer_coupons (multi-coupon distribution where each customer gets ~10-12 coupons)
+    // Assign customer_coupons (multi-coupon distribution where each customer gets ~8-9 coupons)
     const ccValues = [];
     for (let i = 1; i <= 260; i++) {
       const cust = insertedCusts[(i - 1) % insertedCusts.length];
-      // For customer 23, put empty string in customer_coupons to test empty string edge case
-      const ccLoan = cust.mobile === '9755500023' ? '' : cust.loan_number;
+      // For customer 28, put empty string in customer_coupons to test empty string edge case
+      const ccLoan = cust.mobile === '9755500028' ? '' : cust.loan_number;
       ccValues.push([cust.id, `CPN-LNTEST-${String(i).padStart(4, '0')}`, ccLoan]);
     }
     await dbConn.query('INSERT INTO customer_coupons (customer_id, coupon_id, loan_number) VALUES ?', [ccValues]);
@@ -197,17 +196,17 @@ async function runTests() {
       'Setup',
       'Database Seeded with Multi-Coupon Customers & Edge-Case Loan Numbers',
       true,
-      'Seeded 260 coupons, 21 valid multi-coupon customers, null/empty loan numbers, and prior winner'
+      'Seeded 260 coupons, 26 valid multi-coupon customers, null/empty loan numbers, and prior winner'
     );
 
     // --------------------------------------------------------------------------
     // TEST 1: Scope Eligibility & Unique Loan Number Counting
     // --------------------------------------------------------------------------
     // Expected unique eligible loan numbers:
-    // - 21 unique valid loan numbers (each has ~11 coupons, deduplicated into 1 candidate)
+    // - 26 unique valid loan numbers (each has multiple coupons, deduplicated into 1 candidate)
     // - Null / empty / whitespace loan numbers EXCLUDED
     // - Prior winner (LN-PRIOR-WINNER-77) EXCLUDED
-    // Total eligible unique loan numbers = 21.
+    // Total eligible unique loan numbers = 26.
     const previewRes = await httpRequest({
       path: `/api/draw/preview-scope?drawLevel=BSM&zsmId=${zsmId}&scopeId=${testLocId}`,
       method: 'GET',
@@ -226,8 +225,8 @@ async function runTests() {
     recordTest(
       'Suite 1: Eligibility',
       'Unique Eligible Loan Numbers counted accurately (Excludes null/empty and prior winners)',
-      preview.eligible_unique_customers === 21,
-      `Count: ${preview.eligible_unique_customers} (Expected: 21 unique loan numbers)`
+      preview.eligible_unique_customers === 26,
+      `Count: ${preview.eligible_unique_customers} (Expected: 26 unique loan numbers)`
     );
 
     recordTest(
@@ -265,7 +264,7 @@ async function runTests() {
     recordTest(
       'Suite 1: Eligibility',
       'Customers with multiple coupons are deduplicated into exactly 1 candidate ticket per loan number',
-      !hasDuplicates && sampleParticipants.length === 21,
+      !hasDuplicates && sampleParticipants.length === 26,
       `Candidates: ${sampleParticipants.length}, Unique loan numbers: ${Object.keys(loanCounts).length}`
     );
 
@@ -288,12 +287,12 @@ async function runTests() {
       `Batch ID: ${batchId}`
     );
 
-    // Total winners awarded should be min(configured gifts, 21 unique loan numbers) = 21
+    // Total winners awarded should match the 25 gifts for the 250+ tier (out of 26 unique loans)
     recordTest(
       'Suite 2: Batch Creation',
-      'Total winners awarded matches available unique eligible loan numbers (21 winners for 21 unique loan numbers)',
-      createData.total_winners_count === 21,
-      `Total winners: ${createData.total_winners_count} (Cap: 21)`
+      'Total winners awarded matches configured tier gifts (25 winners from 26 unique loan numbers)',
+      createData.total_winners_count === 25,
+      `Total winners: ${createData.total_winners_count} (Configured: 25)`
     );
 
     // Check first winner has valid non-empty loan number
@@ -328,8 +327,8 @@ async function runTests() {
 
     recordTest(
       'Suite 3: Persistence',
-      'All 21 winners persisted in database with dedicated loan_number column',
-      dbWinners.length === 21 && dbWinners.every(w => Boolean(w.loan_number && String(w.loan_number).trim())),
+      'All 25 winners persisted in database with dedicated loan_number column',
+      dbWinners.length === 25 && dbWinners.every(w => Boolean(w.loan_number && String(w.loan_number).trim())),
       `Persisted count: ${dbWinners.length}`
     );
 
@@ -392,7 +391,7 @@ async function runTests() {
     recordTest(
       'Suite 5: Winner API',
       'GET /api/admin/winners returns enriched fields (loan_number, draw_level, location_name)',
-      foundOurBatchWinners.length === 21 && foundOurBatchWinners.every(w => Boolean(w.loan_number && w.draw_level && w.location_name)),
+      foundOurBatchWinners.length === 25 && foundOurBatchWinners.every(w => Boolean(w.loan_number && w.draw_level && w.location_name)),
       `Returned: ${foundOurBatchWinners.length} winners with loan_number: ${foundOurBatchWinners[0]?.loan_number}, draw_level: ${foundOurBatchWinners[0]?.draw_level}`
     );
 
@@ -438,7 +437,7 @@ async function runTests() {
       `Remaining: ${remainingWinners[0].count}`
     );
 
-    // After revert, preview should show the 21 unique loan numbers eligible again!
+    // After revert, preview should show the 26 unique loan numbers eligible again!
     const postRevertPreview = await httpRequest({
       path: `/api/draw/preview-scope?drawLevel=BSM&zsmId=${zsmId}&scopeId=${testLocId}`,
       method: 'GET',
@@ -447,8 +446,8 @@ async function runTests() {
     const postPreview = postRevertPreview.data?.preview || postRevertPreview.data;
     recordTest(
       'Suite 6: Revert',
-      'Loan numbers restored to eligible state after revert (21 eligible loan numbers available again)',
-      postPreview?.eligible_unique_customers === 21,
+      'Loan numbers restored to eligible state after revert (26 eligible loan numbers available again)',
+      postPreview?.eligible_unique_customers === 26,
       `Eligible after revert: ${postPreview?.eligible_unique_customers}`
     );
 

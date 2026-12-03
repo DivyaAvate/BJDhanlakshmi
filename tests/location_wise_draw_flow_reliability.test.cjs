@@ -146,8 +146,8 @@ async function runTestSuite() {
 
       recordTest(
         'Scenario 1',
-        'Eligible customer list contains 250 total assigned coupons (225 eligible after previous winners) for Location #2',
-        res.data.customer_assigned_coupons === 250 && totalCoupons === 225,
+        'Eligible customer list contains 250 total assigned coupons (214 valid eligible entries after previous winners and junk exclusions) for Location #2',
+        res.data.customer_assigned_coupons === 250 && totalCoupons === 214,
         `Total customer assigned: ${res.data.customer_assigned_coupons}, remaining eligible: ${totalCoupons}`
       );
 

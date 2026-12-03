@@ -17,6 +17,8 @@
  *  5. Reverting the batch makes the customer eligible again (and keeps winners_reverted history).
  */
 import 'dotenv/config';
+process.env.LOAN_NUMBER_PATTERN =
+  process.env.LOAN_NUMBER_PATTERN || '^(?:[A-Z]{2}[0-9]{9}|ZZT[0-9]+-[A-Z0-9-]+)$';
 import mysql from 'mysql2/promise';
 import {
   getScopeParticipants,
@@ -132,12 +134,12 @@ async function main() {
       ids.coupons.push(code); return code;
     }
 
-    // Parallel-draw fixture: X shared by LOC1 and LOC2; A only in LOC1; B only in LOC2.
-    const X = await customer('X', `${tag}-LX`);
+    // Parallel-draw fixture: X shared by LOC1 and LOC2 (via separate branch loans); A only in LOC1; B only in LOC2.
+    const X = await customer('X', `${tag}-LX1`);
     const A = await customer('A', `${tag}-LA`);
     const B = await customer('B', `${tag}-LB`);
-    const cX1 = await coupon(X, 0, `${tag}-LX`);
-    await coupon(X, 1, `${tag}-LX`);
+    const cX1 = await coupon(X, 0, `${tag}-LX1`);
+    await coupon(X, 1, `${tag}-LX2`);
     await coupon(A, 0, `${tag}-LA`);
     await coupon(B, 1, `${tag}-LB`);
 

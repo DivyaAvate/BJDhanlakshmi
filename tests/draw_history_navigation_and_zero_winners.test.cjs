@@ -194,18 +194,17 @@ async function runTestSuite() {
     await attachBsmScopeForRetailer(pool, { retailerId: retInsert.insertId, tag: FIX_TAG });
     const testRetailerId = retInsert.insertId;
 
-    // Create 3 test customers with valid loan numbers
-    const testLoanNumbers = [`LN-REG-${testTimestamp}-1`, `LN-REG-${testTimestamp}-2`, `LN-REG-${testTimestamp}-3`];
+    // Create 26 test customers with valid loan numbers and 10 coupons each (260 coupons >= 250, 26 loans >= 25 gifts)
+    const testLoanNumbers = Array.from({ length: 26 }, (_, i) => `LN-REG-${testTimestamp}-${i + 1}`);
     const customerIds = [];
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < testLoanNumbers.length; i++) {
       const [cIns] = await pool.query(
         'INSERT INTO customers (name, mobile, loan_number) VALUES (?, ?, ?)',
-        [`Customer Reg ${i + 1}`, `989910000${i}`, testLoanNumbers[i]]
+        [`Customer Reg ${i + 1}`, `98991000${String(i).padStart(2, '0')}`, testLoanNumbers[i]]
       );
       customerIds.push(cIns.insertId);
 
-      // Create coupons and assign to customer (meeting threshold)
-      for (let c = 0; c < 100; c++) {
+      for (let c = 0; c < 10; c++) {
         const cpnId = `CPN-REG-${testTimestamp}-${i}-${c}`;
         await pool.query(
           'INSERT INTO coupons (id, retailer_id, status) VALUES (?, ?, "assigned")',
@@ -283,10 +282,12 @@ async function runTestSuite() {
     // -------------------------------------------------------------------------
     console.log('\n--- Test 6: Clean Teardown of Temporary Test Data ---');
     await pool.query('DELETE FROM winners WHERE batch_id = ?', [newBatchId]);
+    await pool.query('DELETE FROM draw_batch_proofs WHERE batch_id = ?', [newBatchId]);
+    await pool.query('DELETE FROM draw_audits WHERE draw_hash = ?', [newBatchId]);
     await pool.query('DELETE FROM draw_batches WHERE batch_id = ?', [newBatchId]);
     await pool.query('DELETE FROM customer_coupons WHERE coupon_id LIKE ?', [`CPN-REG-${testTimestamp}-%`]);
     await pool.query('DELETE FROM coupons WHERE id LIKE ?', [`CPN-REG-${testTimestamp}-%`]);
-    await pool.query('DELETE FROM customers WHERE id IN (?, ?, ?)', customerIds);
+    if (customerIds.length) await pool.query('DELETE FROM customers WHERE id IN (?)', [customerIds]);
     await detachBsmScope(pool, { tag: FIX_TAG }).catch(() => {});
     await pool.query('DELETE FROM retailers WHERE id = ?', [testRetailerId]);
     await detachBsmScope(pool, { tag: FIX_TAG }).catch(() => {});

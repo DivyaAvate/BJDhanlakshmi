@@ -20,6 +20,8 @@ const http = require('http');
 const ROOT = path.join(__dirname, '..');
 const LOG_DIR = path.join(ROOT, 'scratch', 'test_logs');
 const PORT = 5002;
+// Allow legacy synthetic test loan IDs while keeping numeric/short junk excluded.
+const TEST_LOAN_PATTERN = '^(?:[A-Z]{2}[0-9]{9}|LN-[A-Z0-9_.-]+|ZZT[0-9]+-[A-Z0-9-]+|AUD[0-9_A-Z]+)$';
 const REQUIRED_DB = 'dhanlakshmi_local_test';
 const SUITE_TIMEOUT_MS = 240000;
 
@@ -28,7 +30,11 @@ const TSX_SUITES = new Set(['zsm_diamond_inventory_isolation.test.cjs', 'zsm_thr
 /** Suites whose checks include legacy draw routes (/api/draw/preview etc.). */
 const LEGACY_SUITES = new Set(['verify_manual_spin_25s_animation.test.cjs']);
 /** TypeScript integration suites (npm run test:draw-integrity); they need no HTTP server. */
-const TS_SUITES = ['tests/one_win_per_customer.test.ts', 'tests/winner_notifications_gate.test.ts'];
+const TS_SUITES = [
+  'tests/one_win_per_customer.test.ts',
+  'tests/winner_notifications_gate.test.ts',
+  'tests/draw_hardening_rules.test.ts',
+];
 
 function readEnvDbUrl() {
   require('dotenv').config({ path: path.join(ROOT, '.env') });
@@ -68,6 +74,7 @@ async function startServer(legacy) {
     NOTIFICATIONS_DISABLED: 'true',
     WINNER_NOTIFICATIONS_ENABLED: 'false',
     LEGACY_DRAW_ENABLED: legacy ? 'true' : 'false',
+    LOAN_NUMBER_PATTERN: process.env.LOAN_NUMBER_PATTERN || TEST_LOAN_PATTERN,
   };
   const tsxCli = path.join(ROOT, 'node_modules', 'tsx', 'dist', 'cli.mjs');
   const child = spawn(process.execPath, [tsxCli, 'server.ts'], { cwd: ROOT, env, stdio: ['ignore', out, out] });
@@ -107,7 +114,12 @@ function runSuite(file, runner) {
   const started = Date.now();
   const r = spawnSync(process.execPath, args, {
     cwd: ROOT,
-    env: { ...process.env, NOTIFICATIONS_DISABLED: 'true', WINNER_NOTIFICATIONS_ENABLED: 'false' },
+    env: {
+      ...process.env,
+      NOTIFICATIONS_DISABLED: 'true',
+      WINNER_NOTIFICATIONS_ENABLED: 'false',
+      LOAN_NUMBER_PATTERN: process.env.LOAN_NUMBER_PATTERN || TEST_LOAN_PATTERN,
+    },
     encoding: 'utf8',
     timeout: SUITE_TIMEOUT_MS,
     maxBuffer: 1 << 26,
