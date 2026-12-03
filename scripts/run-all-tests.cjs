@@ -48,10 +48,16 @@ function readEnvDbUrl() {
 
 function portInUse(port) {
   return new Promise((resolve) => {
-    const s = net.createServer();
-    s.once('error', () => resolve(true));
-    s.once('listening', () => s.close(() => resolve(false)));
-    s.listen(port, '127.0.0.1');
+    const c = net.createConnection({ port, host: '127.0.0.1' }, () => {
+      c.destroy();
+      resolve(true);
+    });
+    c.once('error', () => {
+      const s = net.createServer();
+      s.once('error', () => resolve(true));
+      s.once('listening', () => s.close(() => resolve(false)));
+      s.listen(port, '0.0.0.0');
+    });
   });
 }
 

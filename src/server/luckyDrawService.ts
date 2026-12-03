@@ -3596,7 +3596,7 @@ export async function getScopePrizes(
     prizeCatalogMap.set(p.id, p);
   }
 
-  // 1b. If effectiveZsmId is provided and zsm_prize_inventory exists, enrich with ZSM-specific allocations
+  // 1b. Strict ZSM-specific prize inventory (never fall back to global prizes stock when ZSM is specified)
   if (effectiveZsmId) {
     try {
       const [zsmInvRows]: any = await pool.query(
@@ -3604,14 +3604,25 @@ export async function getScopePrizes(
          FROM zsm_prize_inventory WHERE zsm_id = ?`,
         [effectiveZsmId]
       );
-      for (const zi of (zsmInvRows || [])) {
-        const existing = prizeCatalogMap.get(zi.prize_id);
-        if (existing) {
-          prizeCatalogMap.set(zi.prize_id, {
+      const zsmInvMap = new Map<number, any>();
+      for (const zi of (zsmInvRows || [])) zsmInvMap.set(Number(zi.prize_id), zi);
+      for (const [pid, existing] of prizeCatalogMap.entries()) {
+        const zi = zsmInvMap.get(pid);
+        if (zi) {
+          prizeCatalogMap.set(pid, {
             ...existing,
             total_quantity: Number(zi.allocated_quantity || 0),
             drawn_quantity: Number(zi.drawn_quantity || 0),
-            remaining_quantity: Math.max(0, Number(zi.remaining_quantity || 0))
+            remaining_quantity: Math.max(0, Number(zi.remaining_quantity || 0)),
+            missing_allocation: false,
+          });
+        } else {
+          prizeCatalogMap.set(pid, {
+            ...existing,
+            total_quantity: 0,
+            drawn_quantity: 0,
+            remaining_quantity: 0,
+            missing_allocation: true,
           });
         }
       }
@@ -3733,6 +3744,7 @@ export async function getScopePrizes(
               available_quantity: Number(cat?.remaining_quantity || 0),
               remaining_quantity: Number(cat?.remaining_quantity || 0),
               total_quantity: Number(cat?.total_quantity || 0),
+              missing_allocation: Boolean(cat?.missing_allocation),
               draw_order: g.draw_order || cat?.draw_order || idx + 1
             };
           })
@@ -3789,6 +3801,7 @@ export async function getScopePrizes(
           available_quantity: Number(cat?.remaining_quantity || 0),
           remaining_quantity: Number(cat?.remaining_quantity || 0),
           total_quantity: Number(cat?.total_quantity || 0),
+          missing_allocation: Boolean(cat?.missing_allocation),
           draw_order: g.draw_order || cat?.draw_order || idx + 1
         };
       });

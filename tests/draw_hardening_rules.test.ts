@@ -35,6 +35,7 @@ import {
   getDrawDataIssues,
   previewDrawScope,
   getScopeParticipants,
+  getScopePrizes,
   createDrawBatch,
   executeCompleteDrawBatch,
   completeBatchAllWinners,
@@ -305,7 +306,21 @@ async function main() {
       JSON.stringify(issues.summary)
     );
 
-    // 4. Run BSM Loc1 via createDrawBatch + completeBatchAllWinners (verify snapshot, ref coupon, proof MATCH & MISMATCH)
+    // 4. Verify missing ZSM allocation is surfaced cleanly (no global fallback) & blocks draw without creating a batch
+    await pool.query('DELETE FROM zsm_prize_inventory WHERE zsm_id = ? AND prize_id = ?', [zsm.id, prizes.BSM]);
+    const noAllocPrizes = await getScopePrizes(pool, 'BSM', zsm.id, locs[0].id);
+    const noAllocRow = noAllocPrizes.prizes?.find((p: any) => p.prize_id === prizes.BSM);
+    check(
+      'getScopePrizes returns 0 / missing_allocation=true when ZSM inventory row is missing (no global fallback)',
+      Boolean(noAllocRow) && noAllocRow.remaining_quantity === 0 && noAllocRow.missing_allocation === true,
+      JSON.stringify(noAllocRow)
+    );
+    let noAllocErr = '';
+    try { await createDrawBatch(pool, { drawLevel: 'BSM', zsmId: zsm.id, scopeId: locs[0].id, adminUserId: 1 }); } catch (e: any) { noAllocErr = e.message; }
+    check('createDrawBatch blocks with clear allocation error when ZSM inventory missing', /No inventory allocated/i.test(noAllocErr), noAllocErr);
+    await pool.query('INSERT INTO zsm_prize_inventory (zsm_id, prize_id, allocated_quantity, drawn_quantity) VALUES (?, ?, 50, 0)', [zsm.id, prizes.BSM]);
+
+    // 4b. Run BSM Loc1 via createDrawBatch + completeBatchAllWinners (verify snapshot, ref coupon, proof MATCH & MISMATCH)
     const created = await createDrawBatch(pool, { drawLevel: 'BSM', zsmId: zsm.id, scopeId: locs[0].id, adminUserId: 1 });
     ids.batches.push(created.batch_id);
     await completeBatchAllWinners(pool, created.batch_id);

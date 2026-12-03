@@ -204,8 +204,9 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
   const [showConfetti, setShowConfetti] = useState<boolean>(false);
   const [actionLoading, setActionLoading] = useState<boolean>(false);
 
-  // Duplicate-execution / double-click mutex
+  // Duplicate-execution / double-click mutexes
   const drawExecutionLockRef = useRef<boolean>(false);
+  const startBatchLockRef = useRef<boolean>(false);
 
   // Audio & Fullscreen
   const [isMuted, setIsMuted] = useState<boolean>(false);
@@ -428,7 +429,12 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
     targetScopeId: number,
     workflowSnapshot?: WorkflowStatus | null
   ) => {
-    if (!operator || !targetScopeId) return;
+    if (!operator || !targetScopeId) {
+      setErrorMessage('Please select an eligible location or scope before starting the draw.');
+      return;
+    }
+    if (startBatchLockRef.current || startingBatch) return;
+    startBatchLockRef.current = true;
     setStartingBatch(true);
     setErrorMessage('');
     drawExecutionLockRef.current = false;
@@ -524,19 +530,24 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
       setShowLocationPopup(false);
       setStage(isDone ? 'WINNERS_SCREEN' : 'WHEEL_READY');
     } catch (err: any) {
-      setErrorMessage(err.message || 'Unable to initialize location draw.');
+      setErrorMessage(err?.message || 'Unable to initialize location draw.');
       if (String(err?.message || '').includes('Progression Blocked')) {
         await fetchStatus(true, true);
       }
     } finally {
+      startBatchLockRef.current = false;
       setStartingBatch(false);
     }
   };
 
   // --- START SELECTED LOCATION / SCOPE FROM POPUP ---
   const handleStartSelectedDraw = async () => {
-    if (!selectedScopeId) return;
-    await initializeScopeDraw(activeLevel, selectedScopeId);
+    const targetId = selectedScopeId || (selectedItem ? getIdForLevelItem(selectedItem, activeLevel) : null);
+    if (!targetId) {
+      setErrorMessage('Please select an eligible pending location or scope to start the draw.');
+      return;
+    }
+    await initializeScopeDraw(activeLevel, targetId);
   };
 
   // --- ONE-CLICK DRAW: SPIN WHEEL & PREPARE TO DECLARE ALL ALLOCATED GIFTS ---
@@ -797,7 +808,10 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
           {!isSpinning && !isFinalizingDraw && stage === 'WHEEL_READY' && (
             <button
               type="button"
-              onClick={() => setShowLocationPopup(true)}
+              onClick={() => {
+                setErrorMessage('');
+                setShowLocationPopup(true);
+              }}
               className="px-3 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
             >
               <MapPin className="w-3.5 h-3.5" />
@@ -1210,7 +1224,10 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                       </label>
                       <select
                         value={selectedScopeId || getIdForLevelItem(pendingItems[0], activeLevel)}
-                        onChange={(e) => setSelectedScopeId(Number(e.target.value))}
+                        onChange={(e) => {
+                          setSelectedScopeId(Number(e.target.value));
+                          setErrorMessage('');
+                        }}
                         className="w-full bg-[#0a121e] border-2 border-amber-500/40 focus:border-amber-400 rounded-2xl px-4 py-3 text-white font-bold text-sm sm:text-base focus:outline-none cursor-pointer"
                       >
                         {dropdownItems.map((item) => {
@@ -1244,19 +1261,58 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                         </div>
 
                         {popupPrizesPreview.length > 0 && (
-                          <div className="flex flex-wrap gap-1.5 pt-2 border-t border-slate-800/80">
-                            {popupPrizesPreview.slice(0, 8).map((p: any, i: number) => (
-                              <span
-                                key={i}
-                                className="px-2 py-0.5 rounded-lg bg-slate-900 border border-slate-800 text-[11px] text-amber-200"
-                              >
-                                {p.name} x{p.quantity || p.total_quantity || 1}
-                              </span>
-                            ))}
-                            {popupPrizesPreview.length > 8 && (
-                              <span className="px-2 py-0.5 text-[11px] text-slate-400">
-                                +{popupPrizesPreview.length - 8} more prizes
-                              </span>
+                          <div className="space-y-2 pt-2 border-t border-slate-800/80">
+                            <div className="flex flex-wrap gap-1.5">
+                              {popupPrizesPreview.slice(0, 8).map((p: any, i: number) => {
+                                const rem = Number(p.remaining_quantity ?? p.available_quantity ?? 0);
+                                const needQty = Number(p.quantity || 1);
+                                const isShort = Boolean(p.missing_allocation) || rem < needQty;
+                                return (
+                                  <span
+                                    key={i}
+                                    className={`px-2 py-0.5 rounded-lg border text-[11px] ${
+                                      isShort
+                                        ? 'bg-red-950/60 border-red-500/40 text-red-200'
+                                        : 'bg-slate-900 border-slate-800 text-amber-200'
+                                    }`}
+                                  >
+                                    {p.name} x{needQty}
+                                    {isShort ? ` (${rem} left)` : ''}
+                                  </span>
+                                );
+                              })}
+                              {popupPrizesPreview.length > 8 && (
+                                <span className="px-2 py-0.5 text-[11px] text-slate-400">
+                                  +{popupPrizesPreview.length - 8} more prizes
+                                </span>
+                              )}
+                            </div>
+                            {popupPrizesPreview.some(
+                              (p: any) =>
+                                Boolean(p.missing_allocation) ||
+                                Number(p.remaining_quantity ?? p.available_quantity ?? 0) < Number(p.quantity || 1)
+                            ) && (
+                              <div className="p-2.5 bg-red-950/50 border border-red-500/40 rounded-xl text-red-200 text-xs flex items-start gap-2">
+                                <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                                <span>
+                                  Missing/insufficient ZSM prize allocation for{' '}
+                                  {popupPrizesPreview
+                                    .filter(
+                                      (p: any) =>
+                                        Boolean(p.missing_allocation) ||
+                                        Number(p.remaining_quantity ?? p.available_quantity ?? 0) <
+                                          Number(p.quantity || 1)
+                                    )
+                                    .map(
+                                      (p: any) =>
+                                        `${p.name} (need ${Number(p.quantity || 1)}, allocated ${Number(
+                                          p.remaining_quantity ?? p.available_quantity ?? 0
+                                        )})`
+                                    )
+                                    .join(', ')}
+                                  . Import approved allocations in zsm_prize_inventory before starting.
+                                </span>
+                              </div>
                             )}
                           </div>
                         )}
@@ -1269,6 +1325,25 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                             </span>
                           </div>
                         )}
+                      </div>
+                    )}
+
+                    {errorMessage && (
+                      <div
+                        role="alert"
+                        className="p-3 bg-red-950/90 border border-red-500/60 rounded-xl text-red-200 text-xs sm:text-sm flex items-start justify-between gap-2"
+                      >
+                        <div className="flex items-start gap-2">
+                          <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                          <span>{errorMessage}</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setErrorMessage('')}
+                          className="text-red-300 hover:text-white cursor-pointer shrink-0"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
                       </div>
                     )}
 
