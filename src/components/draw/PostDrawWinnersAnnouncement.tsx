@@ -22,9 +22,11 @@ import {
   ExternalLink,
   ShieldCheck,
   History,
-  AlertCircle
+  AlertCircle,
+  Download
 } from 'lucide-react';
 import Confetti from './Confetti';
+import { exportToExcel, buildExportFilename } from '../../utils/excelExport';
 
 export interface WinnerItem {
   id?: number;
@@ -61,6 +63,8 @@ export interface PostDrawWinnersAnnouncementProps {
   onBackToHistory?: () => void;
   completedAt?: string;
   isLatestCompleted?: boolean;
+  candidatesHash?: string | null;
+  winnersHash?: string | null;
 }
 
 export default function PostDrawWinnersAnnouncement({
@@ -78,6 +82,8 @@ export default function PostDrawWinnersAnnouncement({
   onBackToHistory,
   completedAt,
   isLatestCompleted = false,
+  candidatesHash = null,
+  winnersHash = null,
 }: PostDrawWinnersAnnouncementProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [viewMode, setViewMode] = useState<'CARDS' | 'GROUPED' | 'TABLE'>('CARDS');
@@ -170,6 +176,48 @@ export default function PostDrawWinnersAnnouncement({
     window.print();
   };
 
+  const handleExportExcel = async () => {
+    if (!winners || winners.length === 0) return;
+    try {
+      const filename = buildExportFilename('Draw_Batch_Winners', batchId || scopeName);
+      const rows = winners.map((w, idx) => [
+        w.reveal_order || idx + 1,
+        w.customer_name || '—',
+        w.customer_mobile || '—',
+        w.loan_number || '—',
+        w.coupon_id || '—',
+        w.prize_name || '—',
+        w.shop_name || '—',
+        w.location_name || scopeName || '—',
+        batchId || '—',
+        candidatesHash || '—',
+        winnersHash || '—',
+      ]);
+      await exportToExcel({
+        filename,
+        sheetName: 'Batch Winners',
+        title: `B.J. DHANLAKSHMI MAHAEVENTS — OFFICIAL WINNERS (${scopeName})`,
+        subtitle: `Batch ID: ${batchId} | Level: ${drawLevel} | Candidates SHA-256: ${candidatesHash || '—'} | Winners SHA-256: ${winnersHash || '—'}`,
+        columns: [
+          { header: '#', width: 8, align: 'center' },
+          { header: 'Winner Name', width: 24 },
+          { header: 'Mobile', width: 15, align: 'center' },
+          { header: 'Loan Number', width: 18, align: 'center' },
+          { header: 'Coupon ID', width: 20, align: 'center' },
+          { header: 'Prize Won', width: 22 },
+          { header: 'Retailer / Shop', width: 24 },
+          { header: 'Location / Scope', width: 20 },
+          { header: 'Batch ID', width: 28, align: 'center' },
+          { header: 'Candidates Hash (SHA-256)', width: 42 },
+          { header: 'Winners Hash (SHA-256)', width: 42 },
+        ],
+        rows,
+      });
+    } catch (err: any) {
+      alert(err?.message || 'Failed to export batch winners');
+    }
+  };
+
   return (
     <>
       <div className="space-y-6 animate-in fade-in duration-500 print:hidden">
@@ -220,6 +268,16 @@ export default function PostDrawWinnersAnnouncement({
                 <span>Previous Draws</span>
               </button>
             )}
+
+            <button
+              onClick={handleExportExcel}
+              disabled={winners.length === 0}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-emerald-600/25 hover:bg-emerald-600/35 text-emerald-100 rounded-xl text-xs font-semibold backdrop-blur-xs border border-emerald-400/35 transition-all cursor-pointer shadow-xs hover:scale-[1.02] disabled:opacity-40"
+              title="Export Winners Roster to Excel (includes Batch ID & SHA-256 Proof Hashes)"
+            >
+              <Download className="w-3.5 h-3.5 text-emerald-300" />
+              <span>Export Excel</span>
+            </button>
 
             <button
               onClick={handlePrint}
@@ -813,6 +871,12 @@ export default function PostDrawWinnersAnnouncement({
               </strong>
             </div>
           </div>
+          {(candidatesHash || winnersHash) && (
+            <div className="mt-3 pt-2 border-t border-slate-200 text-[10px] font-mono text-slate-600 space-y-0.5 break-all">
+              {candidatesHash && <div><strong>Candidates SHA-256:</strong> {candidatesHash}</div>}
+              {winnersHash && <div><strong>Winners SHA-256:</strong> {winnersHash}</div>}
+            </div>
+          )}
         </div>
 
         {/* Winners Table */}

@@ -46,6 +46,9 @@ export interface WinnerRecord {
   location_name?: string;
   zsm_name?: string;
   zsm_full_name?: string;
+  candidates_hash?: string | null;
+  winners_hash?: string | null;
+  algorithm_version?: string | null;
 }
 
 export const AdminWinnersListing: React.FC = () => {
@@ -211,6 +214,9 @@ export const AdminWinnersListing: React.FC = () => {
         w.tier === 1 ? 'Tier 1 (Grand)' : w.tier === 2 ? 'Tier 2 (Major)' : 'Tier 3 (Consolation)',
         w.coupon_id || '—',
         w.shop_name || '—',
+        w.batch_id || '—',
+        w.candidates_hash || '—',
+        w.winners_hash || '—',
         w.won_at ? formatISTDateTime(w.won_at) : '—'
       ]);
 
@@ -230,6 +236,9 @@ export const AdminWinnersListing: React.FC = () => {
           { header: 'Prize Tier', width: 18, align: 'center' },
           { header: 'Winning Coupon', width: 16, align: 'center' },
           { header: 'Retailer / Shop', width: 26 },
+          { header: 'Batch ID', width: 28, align: 'center' },
+          { header: 'Candidates Hash (SHA-256)', width: 42 },
+          { header: 'Winners Hash (SHA-256)', width: 42 },
           { header: 'Draw Timestamp (IST)', width: 24, align: 'center' }
         ],
         rows

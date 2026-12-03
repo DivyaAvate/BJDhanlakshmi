@@ -17,6 +17,7 @@ import {
   Layers,
   GitFork,
   UserCheck,
+  RotateCcw,
 } from 'lucide-react';
 import { DashboardLayout } from '../dashboard/DashboardLayout';
 import { NavItem, UserProfile } from '../dashboard/types';
@@ -142,6 +143,11 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
       name: 'Lucky Draw',
       path: '/admin/draws',
       icon: Award,
+    },
+    {
+      name: 'Draw Revert / Reset',
+      path: '/admin/draw-revert',
+      icon: RotateCcw,
     },
     {
       name: t('adminDashboard.navGallery', 'Gallery'),

@@ -124,8 +124,8 @@ export async function authenticateWorkflowOperator(
 }
 
 /**
- * Returns the complete workflow progression status for the hierarchy.
- * Tracks BSM -> ASM -> RSM -> ZSM state sequentially.
+ * Returns the complete sequential workflow progression status across BSM -> ASM -> RSM -> ZSM
+ * using authoritative getDrawScopes and database bsm_locations assignments.
  */
 export async function getWorkflowStatus(
   pool: Pool,
@@ -136,191 +136,87 @@ export async function getWorkflowStatus(
   }
 ) {
   const zsmId = Number(params.zsmId || 472);
-  const operatorId = params.operatorId ? Number(params.operatorId) : null;
-  const role = params.role || 'ADMIN';
 
-  // --- 1. BSM LEVEL STATUS ---
-  // Query locations. If operator is BSM, restrict to operator's assigned bsm_locations.
-  // If Admin or ZSM/RSM/ASM, show all locations for this ZSM or relevant subtree.
-  let bsmLocationQuery = `
-    SELECT 
-      l.id AS location_id,
-      l.location_name,
-      l.display_order,
-      l.zsm_id,
-      bl.bsm_id,
-      bu.full_name AS bsm_name,
-      bu.phone AS bsm_phone,
-      COUNT(DISTINCT CASE WHEN c.id IS NOT NULL THEN cc.coupon_id ELSE NULL END) AS customer_assigned_coupons,
-      COUNT(DISTINCT c.id) AS total_customers
-    FROM locations l
-    LEFT JOIN bsm_locations bl ON bl.location_id = l.id
-    LEFT JOIN hierarchy_users bu ON bl.bsm_id = bu.id
-    LEFT JOIN retailers r ON r.location_id = l.id AND r.role = 'Retailer' AND r.payment_status = 'Paid' AND r.is_disqualified = FALSE
-    LEFT JOIN customer_coupons cc ON cc.retailer_id = r.id
-    LEFT JOIN customers c ON cc.customer_id = c.id AND c.is_disqualified = FALSE
-    WHERE l.zsm_id = ?
-  `;
-  const bsmQueryParams: any[] = [zsmId];
+  // Fetch authoritative scopes across all 4 sequential levels + unmapped retailer warning counts
+  const [bsmScopes, asmScopesRaw, rsmScopesRaw, zsmScopesRaw, unmappedInfo] = await Promise.all([
+    getDrawScopes(pool, 'BSM', zsmId),
+    getDrawScopes(pool, 'ASM', zsmId),
+    getDrawScopes(pool, 'RSM', zsmId),
+    getDrawScopes(pool, 'ZSM', zsmId),
+    getUnmappedRetailers(pool, zsmId)
+  ]);
 
-  if (role === 'BSM' && operatorId) {
-    bsmLocationQuery += ` AND l.id IN (SELECT location_id FROM bsm_locations WHERE bsm_id = ?)`;
-    bsmQueryParams.push(operatorId);
-  }
-
-  bsmLocationQuery += ` GROUP BY l.id, l.location_name, l.display_order, l.zsm_id, bl.bsm_id, bu.full_name, bu.phone ORDER BY l.display_order ASC, l.location_name ASC`;
-
-  const [locRows]: any = await pool.query(bsmLocationQuery, bsmQueryParams);
-
-  // Fetch BSM completed batches
-  const [bsmBatches]: any = await pool.query(
-    `SELECT batch_id, scope_id, scope_name, total_winners_count, status, completed_at, created_at
-     FROM draw_batches
-     WHERE zsm_id = ? AND draw_level = 'BSM' AND status = 'COMPLETED'`,
-    [zsmId]
+  // Enrich BSM locations with BSM assignment from bsm_locations
+  const [bsmAssignRows]: any = await pool.query(
+    `SELECT bl.location_id, bl.bsm_id, u.full_name AS bsm_name, u.name AS bsm_code
+     FROM bsm_locations bl
+     JOIN hierarchy_users u ON bl.bsm_id = u.id`
   );
-  const completedBsmBatchMap = new Map<number, any>();
-  for (const b of bsmBatches) {
-    if (b.scope_id && !completedBsmBatchMap.has(b.scope_id)) {
-      completedBsmBatchMap.set(b.scope_id, b);
+  const bsmAssignMap = new Map<number, { bsm_id: number; bsm_name: string }>();
+  for (const row of bsmAssignRows || []) {
+    if (!bsmAssignMap.has(row.location_id)) {
+      bsmAssignMap.set(row.location_id, {
+        bsm_id: Number(row.bsm_id),
+        bsm_name: row.bsm_name || row.bsm_code || 'BSM'
+      });
     }
   }
 
-  const bsmRules = await getZsmDrawRules(pool, zsmId, 'BSM');
-
-  const bsmLocations = [];
-  let bsmTotalEligible = 0;
-  let bsmTotalCompleted = 0;
-
-  for (const loc of locRows) {
-    const coupons = Number(loc.customer_assigned_coupons || 0);
-    const ruleCheck = await resolveApplicableRule(pool, zsmId, 'BSM', coupons, bsmRules);
-    const completedBatch = completedBsmBatchMap.get(loc.location_id) || null;
-    const isCompleted = Boolean(completedBatch);
-
-    const minRequired = bsmRules[0]?.min_coupons || 250;
-    const meetsThreshold = coupons >= minRequired;
-    const isEligible = meetsThreshold || isCompleted;
-
-    if (isEligible) {
-      bsmTotalEligible++;
-      if (isCompleted) {
-        bsmTotalCompleted++;
-      }
-    }
-
-    bsmLocations.push({
-      location_id: loc.location_id,
-      location_name: loc.location_name,
-      bsm_id: loc.bsm_id,
-      bsm_name: loc.bsm_name,
-      customer_assigned_coupons: coupons,
-      min_coupons_required: minRequired,
-      meets_threshold: meetsThreshold,
-      condition_name: ruleCheck.rule?.condition_name || (meetsThreshold ? 'Standard Draw' : 'Below Threshold'),
-      total_gifts: ruleCheck.rule?.total_gifts || (meetsThreshold ? 25 : 0),
-      is_completed: isCompleted,
-      is_eligible: isEligible && !isCompleted,
-      completed_at: completedBatch?.completed_at || null,
-      batch_id: completedBatch?.batch_id || null,
-      winners_count: completedBatch?.total_winners_count || 0
-    });
-  }
-
-  // Pending eligible locations for BSM:
-  const bsmPendingLocations = bsmLocations.filter(l => l.is_eligible && !l.is_completed);
-  const bsmCompletedLocations = bsmLocations.filter(l => l.is_completed);
-  const isBsmLevelCompleted = bsmTotalEligible > 0 && bsmPendingLocations.length === 0;
-
-  // --- 2. ASM LEVEL STATUS (Gold Draw: Honda Activa) ---
-  const [asmRows]: any = await pool.query(
-    `SELECT asm.id, asm.name, asm.full_name, asm.phone
-     FROM hierarchy_users asm
-     JOIN hierarchy_users zsm ON zsm.id = ?
-     WHERE asm.role = 'ASM' AND asm.path LIKE CONCAT(zsm.path, '%') AND asm.status = 'Active'
-     ORDER BY asm.name ASC`,
-    [zsmId]
-  );
-
-  const [asmBatches]: any = await pool.query(
-    `SELECT batch_id, scope_id, total_winners_count, status, completed_at
-     FROM draw_batches
-     WHERE zsm_id = ? AND draw_level = 'ASM' AND status = 'COMPLETED'`,
-    [zsmId]
-  );
-  const completedAsmMap = new Map<number, any>();
-  for (const b of asmBatches) {
-    if (b.scope_id && !completedAsmMap.has(b.scope_id)) {
-      completedAsmMap.set(b.scope_id, b);
-    }
-  }
-
-  const asmScopes = asmRows.map((a: any) => {
-    const completedBatch = completedAsmMap.get(a.id) || null;
+  const bsmAllLocations = bsmScopes.map((s: any) => {
+    const assign = bsmAssignMap.get(s.scope_id);
     return {
-      scope_id: a.id,
-      scope_name: `${a.name} (${a.full_name || 'ASM'})`,
-      total_gifts: 1,
-      prize_name: 'Honda Activa',
-      is_completed: Boolean(completedBatch),
-      completed_at: completedBatch?.completed_at || null,
-      batch_id: completedBatch?.batch_id || null
+      location_id: s.scope_id,
+      location_name: s.scope_name,
+      bsm_id: assign?.bsm_id || null,
+      bsm_name: assign?.bsm_name || null,
+      customer_assigned_coupons: Number(s.customer_assigned_coupons || 0),
+      excluded_no_loan_number_count: Number(s.excluded_no_loan_number_count || 0),
+      min_coupons_required: Number(s.min_coupons_required || 250),
+      meets_threshold: Number(s.customer_assigned_coupons || 0) >= Number(s.min_coupons_required || 250),
+      condition_name: s.condition_name,
+      total_gifts: Number(s.total_gifts || 0),
+      is_completed: Boolean(s.is_completed),
+      is_eligible: Boolean(s.is_eligible || s.active_batch) && !s.is_completed,
+      active_batch: s.active_batch || null,
+      completed_batch: s.completed_batch || null
     };
   });
 
-  const asmPending = asmScopes.filter((a: any) => !a.is_completed);
-  const isAsmLevelCompleted = asmScopes.length > 0 && asmPending.length === 0;
+  const bsmPendingLocations = bsmAllLocations.filter((l: any) => l.is_eligible && !l.is_completed);
+  const bsmCompletedLocations = bsmAllLocations.filter((l: any) => l.is_completed);
+  const isBsmLevelCompleted = bsmPendingLocations.length === 0 && bsmCompletedLocations.length > 0;
 
-  // --- 3. RSM LEVEL STATUS (Platinum Draw: Alto Car) ---
-  const [rsmRows]: any = await pool.query(
-    `SELECT rsm.id, rsm.name, rsm.full_name, rsm.phone
-     FROM hierarchy_users rsm
-     JOIN hierarchy_users zsm ON zsm.id = ?
-     WHERE rsm.role = 'RSM' AND rsm.path LIKE CONCAT(zsm.path, '%') AND rsm.status = 'Active'
-     ORDER BY rsm.name ASC`,
-    [zsmId]
-  );
+  const mapUpperScopes = (raw: any[], prizeName: string) =>
+    raw.map((s: any) => ({
+      scope_id: s.scope_id,
+      scope_name: s.scope_name,
+      total_gifts: Number(s.total_gifts || 1),
+      prize_name: prizeName,
+      customer_assigned_coupons: Number(s.customer_assigned_coupons || 0),
+      excluded_no_loan_number_count: Number(s.excluded_no_loan_number_count || 0),
+      is_completed: Boolean(s.is_completed),
+      is_eligible: Boolean(s.is_eligible || s.active_batch) && !s.is_completed,
+      active_batch: s.active_batch || null,
+      completed_batch: s.completed_batch || null
+    }));
 
-  const [rsmBatches]: any = await pool.query(
-    `SELECT batch_id, scope_id, total_winners_count, status, completed_at
-     FROM draw_batches
-     WHERE zsm_id = ? AND draw_level = 'RSM' AND status = 'COMPLETED'`,
-    [zsmId]
-  );
-  const completedRsmMap = new Map<number, any>();
-  for (const b of rsmBatches) {
-    if (b.scope_id && !completedRsmMap.has(b.scope_id)) {
-      completedRsmMap.set(b.scope_id, b);
-    }
-  }
+  const asmScopes = mapUpperScopes(asmScopesRaw, 'Honda Activa');
+  const asmPending = asmScopes.filter((s: any) => s.is_eligible && !s.is_completed);
+  const asmCompleted = asmScopes.filter((s: any) => s.is_completed);
+  const isAsmLevelCompleted =
+    isBsmLevelCompleted && asmPending.length === 0 && (asmCompleted.length > 0 || asmScopes.length === 0);
 
-  const rsmScopes = rsmRows.map((r: any) => {
-    const completedBatch = completedRsmMap.get(r.id) || null;
-    return {
-      scope_id: r.id,
-      scope_name: `${r.name} (${r.full_name || 'RSM'})`,
-      total_gifts: 1,
-      prize_name: 'Maruti Alto Car',
-      is_completed: Boolean(completedBatch),
-      completed_at: completedBatch?.completed_at || null,
-      batch_id: completedBatch?.batch_id || null
-    };
-  });
+  const rsmScopes = mapUpperScopes(rsmScopesRaw, 'Maruti Alto Car');
+  const rsmPending = rsmScopes.filter((s: any) => s.is_eligible && !s.is_completed);
+  const rsmCompleted = rsmScopes.filter((s: any) => s.is_completed);
+  const isRsmLevelCompleted =
+    isAsmLevelCompleted && rsmPending.length === 0 && (rsmCompleted.length > 0 || rsmScopes.length === 0);
 
-  const rsmPending = rsmScopes.filter((r: any) => !r.is_completed);
-  const isRsmLevelCompleted = rsmScopes.length > 0 && rsmPending.length === 0;
+  const zsmScopes = mapUpperScopes(zsmScopesRaw, 'Diamond Mega Draw (117 Prizes)');
+  const zsmPending = zsmScopes.filter((s: any) => s.is_eligible && !s.is_completed);
+  const zsmCompleted = zsmScopes.filter((s: any) => s.is_completed);
+  const isZsmLevelCompleted = isRsmLevelCompleted && zsmPending.length === 0 && zsmCompleted.length > 0;
 
-  // --- 4. ZSM LEVEL STATUS (Diamond Draw: 117 Prizes including Thar) ---
-  const [zsmBatches]: any = await pool.query(
-    `SELECT batch_id, scope_id, total_winners_count, status, completed_at
-     FROM draw_batches
-     WHERE zsm_id = ? AND draw_level = 'ZSM' AND status = 'COMPLETED'`,
-    [zsmId]
-  );
-  const isZsmLevelCompleted = zsmBatches.length > 0;
-  const zsmBatch = zsmBatches[0] || null;
-
-  // Compute Current Active Level
   let currentActiveLevel: DrawLevel = 'BSM';
   if (!isBsmLevelCompleted) {
     currentActiveLevel = 'BSM';
@@ -328,10 +224,8 @@ export async function getWorkflowStatus(
     currentActiveLevel = 'ASM';
   } else if (!isRsmLevelCompleted) {
     currentActiveLevel = 'RSM';
-  } else if (!isZsmLevelCompleted) {
-    currentActiveLevel = 'ZSM';
   } else {
-    currentActiveLevel = 'ZSM'; // All completed
+    currentActiveLevel = 'ZSM';
   }
 
   const allLevelsCompleted =
@@ -342,33 +236,40 @@ export async function getWorkflowStatus(
     zsmId,
     currentActiveLevel,
     allLevelsCompleted,
+    unmapped_retailers_count: unmappedInfo.unmapped_retailers_count,
+    unmapped_coupons_count: unmappedInfo.unmapped_coupons_count,
+    unmapped_retailers: unmappedInfo.retailers,
     bsm: {
       isCompleted: isBsmLevelCompleted,
-      totalEligible: bsmTotalEligible,
-      completedCount: bsmTotalCompleted,
+      totalEligible: bsmPendingLocations.length + bsmCompletedLocations.length,
+      completedCount: bsmCompletedLocations.length,
       pendingLocations: bsmPendingLocations,
       completedLocations: bsmCompletedLocations,
-      allLocations: bsmLocations
+      allLocations: bsmAllLocations
     },
     asm: {
       isCompleted: isAsmLevelCompleted,
       canAdvance: isBsmLevelCompleted,
-      lockReason: isBsmLevelCompleted ? null : 'BSM Level draws must be fully completed before ASM Level can be conducted',
+      lockReason: isBsmLevelCompleted ? null : 'Complete all BSM locations before proceeding to ASM level.',
+      completedCount: asmCompleted.length,
       scopes: asmScopes,
       pendingScopes: asmPending
     },
     rsm: {
       isCompleted: isRsmLevelCompleted,
       canAdvance: isAsmLevelCompleted,
-      lockReason: isAsmLevelCompleted ? null : 'ASM Level draws must be fully completed before RSM Level can be conducted',
+      lockReason: isAsmLevelCompleted ? null : 'Complete all ASM draws before proceeding to RSM level.',
+      completedCount: rsmCompleted.length,
       scopes: rsmScopes,
       pendingScopes: rsmPending
     },
     zsm: {
       isCompleted: isZsmLevelCompleted,
       canAdvance: isRsmLevelCompleted,
-      lockReason: isRsmLevelCompleted ? null : 'RSM Level draws must be fully completed before ZSM Level can be conducted',
-      completedBatch: zsmBatch
+      lockReason: isRsmLevelCompleted ? null : 'Complete all RSM draws before proceeding to ZSM level.',
+      completedCount: zsmCompleted.length,
+      scopes: zsmScopes,
+      pendingScopes: zsmPending
     }
   };
 }

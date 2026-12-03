@@ -74,16 +74,517 @@ const WHEEL_COLORS = [
   '#d97706', // Sunset Amber
 ];
 
+export const DRAW_ALGORITHM_VERSION = 'HMAC-SHA256-REJECT-V1';
+
 /**
- * Shuffles an array in-place using the unbiased Fisher-Yates algorithm.
+ * Deterministic code-unit string comparator (locale-independent).
  */
-function fisherYatesShuffle<T>(array: T[]): T[] {
+function compareStringsCodeUnit(a: string, b: string): number {
+  if (a < b) return -1;
+  if (a > b) return 1;
+  return 0;
+}
+
+/**
+ * Creates a deterministic, cryptographically unbiased randomInt(max) function
+ * seeded by a 32-byte (64 hex chars) CSPRNG seed using an HMAC-SHA256 counter stream
+ * and 32-bit rejection sampling (no modulo bias).
+ */
+export function createSeededRandomInt(seedHex: string): (max: number) => number {
+  const keyBuf = Buffer.from(String(seedHex || '').trim(), 'hex');
+  if (keyBuf.length === 0) {
+    throw new Error('Invalid seedHex provided to createSeededRandomInt');
+  }
+  const counterBuf = Buffer.alloc(4);
+  let counter = 0;
+  let block: Buffer = Buffer.alloc(0);
+  let offset = 0;
+  const TWO_POW_32 = 0x100000000;
+
+  const nextUInt32 = (): number => {
+    if (offset >= block.length) {
+      counterBuf.writeUInt32BE(counter, 0);
+      counter += 1;
+      block = crypto.createHmac('sha256', keyBuf).update(counterBuf).digest();
+      offset = 0;
+    }
+    const val = block.readUInt32BE(offset);
+    offset += 4;
+    return val;
+  };
+
+  return (max: number): number => {
+    if (!Number.isFinite(max) || max <= 1) return 0;
+    const limit = TWO_POW_32 - (TWO_POW_32 % max);
+    let val: number;
+    do {
+      val = nextUInt32();
+    } while (val >= limit);
+    return val % max;
+  };
+}
+
+/**
+ * Shuffles an array using the unbiased Fisher-Yates algorithm.
+ * Uses seeded HMAC-SHA256 rejection sampling when seedHex is provided,
+ * otherwise uses Node's crypto.randomInt().
+ */
+export function fisherYatesShuffle<T>(array: T[], seedHex?: string): T[] {
   const arr = [...array];
+  const randInt = seedHex ? createSeededRandomInt(seedHex) : (max: number) => crypto.randomInt(max);
   for (let i = arr.length - 1; i > 0; i--) {
     const j = randInt(i + 1);
     [arr[i], arr[j]] = [arr[j], arr[i]];
   }
   return arr;
+}
+
+export interface EligibleCouponTicket {
+  coupon_id: string | number;
+  customer_id: number;
+  loan_number: string | null | undefined;
+  [key: string]: any;
+}
+
+export interface PrizeSlot {
+  prize_id: number;
+  name?: string;
+  prize_name?: string;
+  tier?: number;
+  reveal_order?: number;
+  [key: string]: any;
+}
+
+export interface SelectedWinnerSlot<
+  T extends EligibleCouponTicket = EligibleCouponTicket,
+  S extends PrizeSlot = PrizeSlot
+> {
+  winner: T & { loan_number: string };
+  slot: S;
+}
+
+export interface DrawBatchProofPayload {
+  algorithm_version: string;
+  seed_hex: string;
+  candidates_hash: string;
+  candidate_count: number;
+  candidates_json: string;
+  prize_slots_json: string;
+  winners_hash: string;
+  canonical_winners: Array<{
+    prize_id: number;
+    coupon_id: string;
+    customer_id: number;
+    loan_number: string;
+    reveal_order: number;
+  }>;
+}
+
+/**
+ * Deterministic canonical ticket ordering by coupon_id ascending (code-unit order),
+ * with customer_id and loan_number tie-breakers.
+ */
+function prepareSortedTickets<T extends EligibleCouponTicket>(
+  eligibleCoupons: T[]
+): Array<T & { loan_number: string }> {
+  const valid = (eligibleCoupons || [])
+    .filter((row) => {
+      const loanNo =
+        row?.loan_number !== null && row?.loan_number !== undefined
+          ? String(row.loan_number).trim()
+          : '';
+      return Boolean(loanNo) && row?.customer_id !== null && row?.customer_id !== undefined && Boolean(row?.coupon_id);
+    })
+    .map((row) => ({
+      ...row,
+      coupon_id: String(row.coupon_id),
+      customer_id: Number(row.customer_id),
+      loan_number: String(row.loan_number).trim(),
+    }));
+
+  valid.sort((a, b) => {
+    const byCoupon = compareStringsCodeUnit(a.coupon_id, b.coupon_id);
+    if (byCoupon !== 0) return byCoupon;
+    const byCustomer = a.customer_id - b.customer_id;
+    if (byCustomer !== 0) return byCustomer;
+    return compareStringsCodeUnit(a.loan_number, b.loan_number);
+  });
+
+  return valid;
+}
+
+function pickUniqueWinnersFromShuffled<
+  T extends EligibleCouponTicket,
+  S extends PrizeSlot
+>(
+  shuffled: Array<T & { loan_number: string }>,
+  prizeSlots: S[]
+): SelectedWinnerSlot<T, S>[] {
+  const pickedCustomerIds = new Set<number>();
+  const pickedLoanNumbers = new Set<string>();
+  const selected: SelectedWinnerSlot<T, S>[] = [];
+
+  for (const ticket of shuffled) {
+    if (selected.length >= (prizeSlots || []).length) break;
+
+    const customerId = Number(ticket.customer_id);
+    const loanNumber = ticket.loan_number;
+    if (!loanNumber || pickedCustomerIds.has(customerId) || pickedLoanNumbers.has(loanNumber)) {
+      continue;
+    }
+
+    pickedCustomerIds.add(customerId);
+    pickedLoanNumbers.add(loanNumber);
+    selected.push({
+      winner: ticket,
+      slot: prizeSlots[selected.length],
+    });
+  }
+
+  return selected;
+}
+
+/**
+ * Weighted sampling without replacement with deterministic cryptographic proof generation:
+ * - Every eligible coupon row is one ticket (more coupons = more chances).
+ * - Sorts candidates by coupon_id ascending (code-unit order) before shuffling.
+ * - Shuffles all eligible tickets with unbiased Fisher-Yates backed by seeded HMAC-SHA256.
+ * - Walks the shuffled list, taking a ticket only if neither its customer_id
+ *   nor its loan_number has been picked in THIS draw yet.
+ * - Stops once all prizeSlots are filled.
+ */
+export function selectWinnersWithProof<
+  T extends EligibleCouponTicket,
+  S extends PrizeSlot
+>(
+  eligibleCoupons: T[],
+  prizeSlots: S[],
+  seedHex?: string
+): {
+  selected: SelectedWinnerSlot<T, S>[];
+  proof: DrawBatchProofPayload;
+} {
+  const effectiveSeed = seedHex
+    ? String(seedHex).trim().toLowerCase()
+    : crypto.randomBytes(32).toString('hex');
+  const sortedTickets = prepareSortedTickets(eligibleCoupons);
+
+  const canonicalCandidates: Array<[string, number, string]> = sortedTickets.map((t) => [
+    String(t.coupon_id),
+    Number(t.customer_id),
+    String(t.loan_number),
+  ]);
+  const candidatesJson = JSON.stringify(canonicalCandidates);
+  const candidatesHash = crypto.createHash('sha256').update(candidatesJson, 'utf8').digest('hex');
+
+  const canonicalPrizeSlots = (prizeSlots || []).map((s, idx) => ({
+    prize_id: Number(s.prize_id),
+    name: String(s.name || s.prize_name || ''),
+    tier: Number(s.tier || 0),
+    reveal_order: Number(s.reveal_order ?? idx + 1),
+  }));
+  const prizeSlotsJson = JSON.stringify(canonicalPrizeSlots);
+
+  const shuffled = fisherYatesShuffle(sortedTickets, effectiveSeed);
+  const selected = pickUniqueWinnersFromShuffled(shuffled, prizeSlots);
+
+  const canonicalWinners = selected.map((entry, idx) => ({
+    prize_id: Number(entry.slot.prize_id),
+    coupon_id: String(entry.winner.coupon_id),
+    customer_id: Number(entry.winner.customer_id),
+    loan_number: String(entry.winner.loan_number),
+    reveal_order: Number(entry.slot.reveal_order ?? idx + 1),
+  }));
+  const winnersHash = crypto
+    .createHash('sha256')
+    .update(JSON.stringify(canonicalWinners), 'utf8')
+    .digest('hex');
+
+  return {
+    selected,
+    proof: {
+      algorithm_version: DRAW_ALGORITHM_VERSION,
+      seed_hex: effectiveSeed,
+      candidates_hash: candidatesHash,
+      candidate_count: canonicalCandidates.length,
+      candidates_json: candidatesJson,
+      prize_slots_json: prizeSlotsJson,
+      winners_hash: winnersHash,
+      canonical_winners: canonicalWinners,
+    },
+  };
+}
+
+/**
+ * Weighted sampling without replacement:
+ * - Every eligible coupon row is one ticket (more coupons = more chances).
+ * - Delegates to selectWinnersWithProof() so seeded and unseeded draws share exact behavior.
+ */
+export function selectWinners<
+  T extends EligibleCouponTicket,
+  S extends PrizeSlot
+>(
+  eligibleCoupons: T[],
+  prizeSlots: S[],
+  seedHex?: string
+): SelectedWinnerSlot<T, S>[] {
+  if (seedHex) {
+    return selectWinnersWithProof(eligibleCoupons, prizeSlots, seedHex).selected;
+  }
+  const sortedTickets = prepareSortedTickets(eligibleCoupons);
+  const shuffled = fisherYatesShuffle(sortedTickets);
+  return pickUniqueWinnersFromShuffled(shuffled, prizeSlots);
+}
+
+/**
+ * Verifies a persisted draw batch against its cryptographic proof in draw_batch_proofs
+ * by re-running selectWinnersWithProof(candidates, prize_slots, seed_hex) and comparing
+ * candidates_hash, recomputed winners_hash, and actual stored winners in the DB.
+ */
+export async function verifyDrawBatchProof(
+  pool: Pool,
+  batchId: string
+): Promise<{
+  verified: boolean;
+  status: 'MATCH' | 'MISMATCH';
+  batch_id: string;
+  batch_status: string | null;
+  algorithm_version: string | null;
+  candidate_count: number;
+  expected_winners_count: number;
+  actual_winners_count: number;
+  candidates_hash: string | null;
+  recomputed_candidates_hash: string | null;
+  candidates_hash_match: boolean;
+  stored_winners_hash: string | null;
+  recomputed_winners_hash: string | null;
+  db_winners_hash: string | null;
+  recomputed_winners_hash_match: boolean;
+  db_winners_hash_match: boolean;
+  winner_source_table: 'winners' | 'winners_reverted' | 'none';
+  diffs: Array<{
+    index: number;
+    reason: string;
+    expected: any;
+    actual: any;
+  }>;
+  message: string;
+}> {
+  const [[proofRow]]: any = await pool.query(
+    `SELECT batch_id, algorithm_version, seed_hex, candidates_hash, candidate_count,
+            candidates_json, prize_slots_json, winners_hash, created_at
+     FROM draw_batch_proofs
+     WHERE batch_id = ?`,
+    [batchId]
+  );
+
+  const [[batchRow]]: any = await pool.query(
+    `SELECT batch_id, status, draw_level, scope_id, scope_name, zsm_id, total_winners_count
+     FROM draw_batches
+     WHERE batch_id = ?`,
+    [batchId]
+  );
+
+  if (!proofRow) {
+    return {
+      verified: false,
+      status: 'MISMATCH',
+      batch_id: batchId,
+      batch_status: batchRow?.status || null,
+      algorithm_version: null,
+      candidate_count: 0,
+      expected_winners_count: 0,
+      actual_winners_count: 0,
+      candidates_hash: null,
+      recomputed_candidates_hash: null,
+      candidates_hash_match: false,
+      stored_winners_hash: null,
+      recomputed_winners_hash: null,
+      db_winners_hash: null,
+      recomputed_winners_hash_match: false,
+      db_winners_hash_match: false,
+      winner_source_table: 'none',
+      diffs: [{ index: -1, reason: 'Missing draw_batch_proofs row', expected: 'proof row', actual: null }],
+      message: `MISMATCH: No proof record exists in draw_batch_proofs for batch ${batchId}.`,
+    };
+  }
+
+  let parsedCandidatesRaw: Array<[string, number, string]> = [];
+  let parsedPrizeSlotsRaw: PrizeSlot[] = [];
+  try {
+    parsedCandidatesRaw = typeof proofRow.candidates_json === 'string'
+      ? JSON.parse(proofRow.candidates_json)
+      : proofRow.candidates_json;
+    parsedPrizeSlotsRaw = typeof proofRow.prize_slots_json === 'string'
+      ? JSON.parse(proofRow.prize_slots_json)
+      : proofRow.prize_slots_json;
+  } catch (err: any) {
+    return {
+      verified: false,
+      status: 'MISMATCH',
+      batch_id: batchId,
+      batch_status: batchRow?.status || null,
+      algorithm_version: proofRow.algorithm_version || null,
+      candidate_count: Number(proofRow.candidate_count || 0),
+      expected_winners_count: 0,
+      actual_winners_count: 0,
+      candidates_hash: proofRow.candidates_hash,
+      recomputed_candidates_hash: null,
+      candidates_hash_match: false,
+      stored_winners_hash: proofRow.winners_hash,
+      recomputed_winners_hash: null,
+      db_winners_hash: null,
+      recomputed_winners_hash_match: false,
+      db_winners_hash_match: false,
+      winner_source_table: 'none',
+      diffs: [{ index: -1, reason: `Corrupt proof JSON: ${err.message}`, expected: 'valid JSON', actual: 'parse error' }],
+      message: `MISMATCH: Corrupt proof JSON for batch ${batchId}: ${err.message}`,
+    };
+  }
+
+  const ticketInputs: EligibleCouponTicket[] = (parsedCandidatesRaw || []).map((tuple) => ({
+    coupon_id: String(tuple[0]),
+    customer_id: Number(tuple[1]),
+    loan_number: String(tuple[2]),
+  }));
+
+  const recomputed = selectWinnersWithProof(ticketInputs, parsedPrizeSlotsRaw || [], proofRow.seed_hex);
+  const candidatesCountMatch = Number(proofRow.candidate_count) === recomputed.proof.candidate_count;
+  const candidatesHashMatch =
+    candidatesCountMatch && recomputed.proof.candidates_hash === proofRow.candidates_hash;
+  const recomputedWinnersHashMatch = recomputed.proof.winners_hash === proofRow.winners_hash;
+
+  let winnerSourceTable: 'winners' | 'winners_reverted' | 'none' = 'winners';
+  let [actualRows]: any = await pool.query(
+    `SELECT w.prize_id, w.coupon_id, w.customer_id,
+            COALESCE(NULLIF(TRIM(w.loan_number), ''), NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), '')) AS loan_number,
+            w.reveal_order
+     FROM winners w
+     LEFT JOIN customers c ON c.id = w.customer_id
+     LEFT JOIN customer_coupons cc ON cc.coupon_id = w.coupon_id
+     WHERE w.batch_id = ?
+     ORDER BY w.reveal_order ASC, w.id ASC`,
+    [batchId]
+  );
+
+  if ((!actualRows || actualRows.length === 0) && batchRow?.status === 'REVERTED') {
+    const [revertedRows]: any = await pool.query(
+      `SELECT wr.prize_id, wr.coupon_id, wr.customer_id,
+              COALESCE(NULLIF(TRIM(wr.loan_number), ''), NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), '')) AS loan_number,
+              wr.reveal_order
+       FROM winners_reverted wr
+       LEFT JOIN customers c ON c.id = wr.customer_id
+       LEFT JOIN customer_coupons cc ON cc.coupon_id = wr.coupon_id
+       WHERE wr.batch_id = ?
+       ORDER BY wr.reveal_order ASC, wr.id ASC`,
+      [batchId]
+    );
+    actualRows = revertedRows;
+    winnerSourceTable = 'winners_reverted';
+  }
+
+  if (!actualRows || actualRows.length === 0) {
+    winnerSourceTable = 'none';
+  }
+
+  const dbCanonicalWinners = (actualRows || []).map((w: any, idx: number) => ({
+    prize_id: Number(w.prize_id),
+    coupon_id: String(w.coupon_id),
+    customer_id: Number(w.customer_id),
+    loan_number: w.loan_number !== null && w.loan_number !== undefined ? String(w.loan_number).trim() : '',
+    reveal_order: Number(w.reveal_order ?? idx + 1),
+  }));
+
+  const dbWinnersHash = crypto
+    .createHash('sha256')
+    .update(JSON.stringify(dbCanonicalWinners), 'utf8')
+    .digest('hex');
+  const dbWinnersHashMatch = dbWinnersHash === proofRow.winners_hash;
+
+  const expectedWinners = recomputed.proof.canonical_winners;
+  const maxLen = Math.max(expectedWinners.length, dbCanonicalWinners.length);
+  const diffs: Array<{ index: number; reason: string; expected: any; actual: any }> = [];
+
+  if (!candidatesCountMatch) {
+    diffs.push({
+      index: -1,
+      reason: 'candidate_count mismatch',
+      expected: Number(proofRow.candidate_count),
+      actual: recomputed.proof.candidate_count,
+    });
+  }
+  if (!candidatesHashMatch) {
+    diffs.push({
+      index: -1,
+      reason: 'candidates_hash mismatch',
+      expected: proofRow.candidates_hash,
+      actual: recomputed.proof.candidates_hash,
+    });
+  }
+  if (!recomputedWinnersHashMatch) {
+    diffs.push({
+      index: -1,
+      reason: 'recomputed winners_hash does not match stored winners_hash',
+      expected: proofRow.winners_hash,
+      actual: recomputed.proof.winners_hash,
+    });
+  }
+
+  for (let i = 0; i < maxLen; i++) {
+    const exp = expectedWinners[i] || null;
+    const act = dbCanonicalWinners[i] || null;
+    if (!exp || !act) {
+      diffs.push({
+        index: i,
+        reason: !exp ? 'Extra winner row in database' : 'Missing winner row in database',
+        expected: exp,
+        actual: act,
+      });
+    } else if (
+      exp.prize_id !== act.prize_id ||
+      exp.coupon_id !== act.coupon_id ||
+      exp.customer_id !== act.customer_id ||
+      exp.loan_number !== act.loan_number ||
+      exp.reveal_order !== act.reveal_order
+    ) {
+      diffs.push({
+        index: i,
+        reason: `Slot ${i + 1} (reveal_order ${exp.reveal_order}) winner mismatch`,
+        expected: exp,
+        actual: act,
+      });
+    }
+  }
+
+  const verified =
+    candidatesHashMatch &&
+    recomputedWinnersHashMatch &&
+    dbWinnersHashMatch &&
+    diffs.length === 0;
+
+  return {
+    verified,
+    status: verified ? 'MATCH' : 'MISMATCH',
+    batch_id: batchId,
+    batch_status: batchRow?.status || null,
+    algorithm_version: proofRow.algorithm_version || DRAW_ALGORITHM_VERSION,
+    candidate_count: Number(proofRow.candidate_count || 0),
+    expected_winners_count: expectedWinners.length,
+    actual_winners_count: dbCanonicalWinners.length,
+    candidates_hash: proofRow.candidates_hash,
+    recomputed_candidates_hash: recomputed.proof.candidates_hash,
+    candidates_hash_match: candidatesHashMatch,
+    stored_winners_hash: proofRow.winners_hash,
+    recomputed_winners_hash: recomputed.proof.winners_hash,
+    db_winners_hash: dbWinnersHash,
+    recomputed_winners_hash_match: recomputedWinnersHashMatch,
+    db_winners_hash_match: dbWinnersHashMatch,
+    winner_source_table: winnerSourceTable,
+    diffs,
+    message: verified
+      ? `MATCH: Batch ${batchId} (${expectedWinners.length} winners from ${proofRow.candidate_count} tickets) matches deterministic ${proofRow.algorithm_version} proof.`
+      : `MISMATCH: Batch ${batchId} failed deterministic proof verification (${diffs.length} discrepanc${diffs.length === 1 ? 'y' : 'ies'}).`,
+  };
 }
 
 /**
@@ -447,8 +948,64 @@ export async function validateScopeBelongsToZsm(
   return { valid: false, scopeName: '', error: `Unknown draw level: ${drawLevel}` };
 }
 
+const BASE_SCOPE_RETAILER_WHERE = `
+  r.role = 'Retailer'
+  AND r.payment_status = 'Paid'
+  AND r.is_disqualified = FALSE
+  AND r.bsm_id IS NOT NULL
+  AND bsm.role = 'BSM'
+  AND bsm.status = 'Active'
+  AND EXISTS (
+    SELECT 1
+    FROM bsm_locations bl
+    JOIN locations bl_loc ON bl_loc.id = bl.location_id
+    WHERE bl.bsm_id = r.bsm_id
+      AND bl.location_id = r.location_id
+      AND bl_loc.zsm_id = ?
+  )
+`;
+
 /**
- * Builds SQL condition for hierarchy scope filtering.
+ * Resolves authoritative zsm_id from scopeId when available so BSM/ASM/RSM/ZSM
+ * queries never accidentally apply the wrong ZSM filter.
+ */
+async function resolveEffectiveZsmId(
+  pool: Pool,
+  drawLevel: DrawLevel,
+  zsmId: number | null | undefined,
+  scopeId: number | null | undefined
+): Promise<number> {
+  if (drawLevel === 'ZSM' && scopeId) {
+    return Number(scopeId);
+  }
+  if (drawLevel === 'BSM' && scopeId) {
+    const [[loc]]: any = await pool.query('SELECT zsm_id FROM locations WHERE id = ?', [scopeId]);
+    if (loc?.zsm_id) return Number(loc.zsm_id);
+  }
+  if ((drawLevel === 'ASM' || drawLevel === 'RSM') && scopeId && !zsmId) {
+    const [[hu]]: any = await pool.query('SELECT path FROM hierarchy_users WHERE id = ?', [scopeId]);
+    const rootSegment = String(hu?.path || '').split('/').filter(Boolean)[0];
+    if (rootSegment && Number(rootSegment) > 0) return Number(rootSegment);
+  }
+  return Number(zsmId || 472);
+}
+
+/**
+ * Unified SQL scope condition builder used by EVERY query that counts or selects participants
+ * across all 4 levels (BSM, ASM, RSM, ZSM).
+ *
+ * Expects table aliases `cou` (coupons, or joined before/after) and `r` (retailers).
+ * Base rule for all levels:
+ *   - cou.retailer_id = r.id (in caller JOIN)
+ *   - r.role = 'Retailer', r.payment_status = 'Paid', r.is_disqualified = FALSE
+ *   - r.bsm_id IS NOT NULL and assigned BSM is Active
+ *   - EXISTS (bsm_locations bl JOIN locations bl_loc ... bl_loc.zsm_id = :zsmId)
+ *   - Never falls back to COALESCE(cou.location_id, r.location_id).
+ * Level rules:
+ *   - BSM: r.location_id = :scopeId (or grouped by r.location_id when scopeId is null)
+ *   - ASM / RSM / ZSM: bsm.path LIKE CONCAT(scope_u.path, '%')
+ *
+ * NOTE: joinSql contains ZERO '?' placeholders; all parameters belong to whereSql in exact order.
  */
 function buildScopeCondition(
   drawLevel: DrawLevel,
@@ -459,28 +1016,176 @@ function buildScopeCondition(
 
   switch (drawLevel) {
     case 'BSM':
+      if (scopeId !== null && scopeId !== undefined) {
+        return {
+          joinSql: baseJoin,
+          scopeGroupExpr: 'r.location_id',
+          whereSql: `r.location_id = ? AND ${BASE_SCOPE_RETAILER_WHERE}`,
+          params: [scopeId, zsmId]
+        };
+      }
       return {
-        joinSql: '',
-        whereSql: 'COALESCE(cou.location_id, r.location_id) = ?',
-        params: [scopeId]
+        joinSql: baseJoin,
+        scopeGroupExpr: 'r.location_id',
+        whereSql: BASE_SCOPE_RETAILER_WHERE,
+        params: [zsmId]
       };
 
     case 'ASM':
     case 'RSM':
+      if (scopeId !== null && scopeId !== undefined) {
+        return {
+          joinSql: `${baseJoin} JOIN hierarchy_users scope_u ON bsm.path LIKE CONCAT(scope_u.path, '%')`,
+          scopeGroupExpr: 'scope_u.id',
+          whereSql: `scope_u.id = ? AND scope_u.role = '${drawLevel}' AND scope_u.status = 'Active' AND ${BASE_SCOPE_RETAILER_WHERE}`,
+          params: [scopeId, zsmId]
+        };
+      }
       return {
-        joinSql: 'JOIN hierarchy_users rsm ON rsm.id = ? JOIN hierarchy_users bsm ON r.bsm_id = bsm.id',
-        whereSql: "bsm.path LIKE CONCAT(rsm.path, '%')",
-        params: [scopeId]
+        joinSql: `${baseJoin} JOIN hierarchy_users scope_u ON bsm.path LIKE CONCAT(scope_u.path, '%') JOIN hierarchy_users zsm_root ON scope_u.path LIKE CONCAT(zsm_root.path, '%')`,
+        scopeGroupExpr: 'scope_u.id',
+        whereSql: `zsm_root.id = ? AND zsm_root.role = 'ZSM' AND scope_u.role = '${drawLevel}' AND scope_u.status = 'Active' AND ${BASE_SCOPE_RETAILER_WHERE}`,
+        params: [zsmId, zsmId]
       };
 
     case 'ZSM': {
       const targetZsmId = scopeId !== null && scopeId !== undefined ? scopeId : zsmId;
       return {
-        joinSql: 'JOIN hierarchy_users zsm ON zsm.id = ? JOIN hierarchy_users bsm ON r.bsm_id = bsm.id',
-        whereSql: "bsm.path LIKE CONCAT(zsm.path, '%')",
-        params: [scopeId]
+        joinSql: `${baseJoin} JOIN hierarchy_users scope_u ON bsm.path LIKE CONCAT(scope_u.path, '%')`,
+        scopeGroupExpr: 'scope_u.id',
+        whereSql: `scope_u.id = ? AND scope_u.role = 'ZSM' AND scope_u.status = 'Active' AND ${BASE_SCOPE_RETAILER_WHERE}`,
+        params: [targetZsmId, zsmId]
       };
+    }
   }
+}
+
+export interface UnmappedRetailerInfo {
+  retailer_id: number;
+  shop_name: string;
+  owner_name: string;
+  contact_no: string;
+  location_id: number | null;
+  location_name: string | null;
+  zsm_id: number | null;
+  bsm_id: number | null;
+  bsm_name: string | null;
+  bsm_status: string | null;
+  assigned_coupons_count: number;
+  total_retailer_coupons: number;
+  failure_reason: string;
+}
+
+/**
+ * Lists paid retailers with customer-assigned coupons under a ZSM that FAIL the unified
+ * base scoping rule (missing bsm_id, inactive/invalid BSM, or (bsm_id, location_id) not
+ * mapped in bsm_locations for the ZSM).
+ */
+export async function getUnmappedRetailers(
+  pool: Pool,
+  zsmId?: number | null
+): Promise<{
+  zsm_id: number | null;
+  unmapped_retailers_count: number;
+  unmapped_coupons_count: number;
+  retailers: UnmappedRetailerInfo[];
+}> {
+  const hasZsmFilter = zsmId !== null && zsmId !== undefined && Number(zsmId) > 0;
+  const effectiveZsm = hasZsmFilter ? Number(zsmId) : null;
+
+  const params: any[] = [];
+  let zsmOwnershipSql = '';
+  let existsZsmClause = '';
+  if (effectiveZsm !== null) {
+    zsmOwnershipSql = `AND (l.zsm_id = ? OR bsm.path LIKE CONCAT('/', ?, '/%'))`;
+    existsZsmClause = `AND bl_loc.zsm_id = ?`;
+    params.push(effectiveZsm, effectiveZsm, effectiveZsm);
+  }
+
+  const [rows]: any = await pool.query(
+    `SELECT
+       r.id AS retailer_id,
+       r.shop_name,
+       r.owner_name,
+       r.contact_no,
+       r.location_id,
+       l.location_name,
+       l.zsm_id,
+       r.bsm_id,
+       COALESCE(bsm.full_name, bsm.name) AS bsm_name,
+       bsm.role AS bsm_role,
+       bsm.status AS bsm_status,
+       COUNT(DISTINCT cou.id) AS total_retailer_coupons,
+       COUNT(DISTINCT CASE WHEN c.id IS NOT NULL THEN cc.coupon_id ELSE cc.coupon_id END) AS assigned_coupons_count,
+       EXISTS (
+         SELECT 1
+         FROM bsm_locations bl
+         JOIN locations bl_loc ON bl_loc.id = bl.location_id
+         WHERE bl.bsm_id = r.bsm_id
+           AND bl.location_id = r.location_id
+           ${existsZsmClause}
+       ) AS has_valid_bsm_location
+     FROM retailers r
+     JOIN coupons cou ON cou.retailer_id = r.id
+     JOIN customer_coupons cc ON cc.coupon_id = cou.id
+     LEFT JOIN customers c ON cc.customer_id = c.id AND c.is_disqualified = FALSE
+     LEFT JOIN locations l ON l.id = r.location_id
+     LEFT JOIN hierarchy_users bsm ON bsm.id = r.bsm_id
+     WHERE r.role = 'Retailer'
+       AND r.payment_status = 'Paid'
+       AND r.is_disqualified = FALSE
+       ${zsmOwnershipSql}
+     GROUP BY r.id, r.shop_name, r.owner_name, r.contact_no, r.location_id,
+              l.location_name, l.zsm_id, r.bsm_id, bsm.full_name, bsm.name, bsm.role, bsm.status
+     HAVING assigned_coupons_count > 0
+        AND (
+          r.bsm_id IS NULL
+          OR bsm_role IS NULL
+          OR bsm_role != 'BSM'
+          OR bsm_status != 'Active'
+          OR has_valid_bsm_location = 0
+        )
+     ORDER BY assigned_coupons_count DESC, r.id ASC`,
+    params
+  );
+
+  const retailers: UnmappedRetailerInfo[] = (rows || []).map((row: any) => {
+    let failure_reason = 'Invalid hierarchy mapping';
+    if (!row.bsm_id) {
+      failure_reason = 'Retailer has no BSM assigned (bsm_id IS NULL)';
+    } else if (!row.bsm_role || row.bsm_role !== 'BSM') {
+      failure_reason = `Assigned user #${row.bsm_id} is not an active BSM`;
+    } else if (row.bsm_status !== 'Active') {
+      failure_reason = `Assigned BSM #${row.bsm_id} (${row.bsm_name || 'Unknown'}) status is ${row.bsm_status}`;
+    } else if (!Number(row.has_valid_bsm_location)) {
+      failure_reason = `Retailer (bsm_id=${row.bsm_id}, location_id=${row.location_id}) is missing from bsm_locations for ZSM`;
+    }
+
+    return {
+      retailer_id: Number(row.retailer_id),
+      shop_name: row.shop_name || 'Unknown Shop',
+      owner_name: row.owner_name || '',
+      contact_no: row.contact_no || '',
+      location_id: row.location_id ? Number(row.location_id) : null,
+      location_name: row.location_name || null,
+      zsm_id: row.zsm_id ? Number(row.zsm_id) : null,
+      bsm_id: row.bsm_id ? Number(row.bsm_id) : null,
+      bsm_name: row.bsm_name || null,
+      bsm_status: row.bsm_status || null,
+      assigned_coupons_count: Number(row.assigned_coupons_count || 0),
+      total_retailer_coupons: Number(row.total_retailer_coupons || 0),
+      failure_reason
+    };
+  });
+
+  const unmapped_coupons_count = retailers.reduce((sum, r) => sum + r.assigned_coupons_count, 0);
+
+  return {
+    zsm_id: effectiveZsm,
+    unmapped_retailers_count: retailers.length,
+    unmapped_coupons_count,
+    retailers
+  };
 }
 
 /**
@@ -536,39 +1241,27 @@ export async function getDrawScopes(
   drawLevel: DrawLevel,
   zsmId: number
 ): Promise<any[]> {
-  if (drawLevel === 'BSM') {
-    // 1. Fetch all locations belonging to this ZSM with consistent eligibility filters
-    const [locRows]: any = await pool.query(
-      `SELECT 
-         l.id AS location_id,
-         l.location_name,
-         l.display_order,
-         l.zsm_id,
-         COUNT(DISTINCT CASE WHEN c.id IS NOT NULL THEN cc.coupon_id ELSE NULL END) AS issued_coupons,
-         COUNT(DISTINCT CASE WHEN c.id IS NOT NULL THEN cc.coupon_id ELSE NULL END) AS customer_assigned_coupons,
-         COUNT(DISTINCT cou.id) AS total_retailer_coupons,
-         COUNT(DISTINCT c.id) AS total_customers,
-         COUNT(DISTINCT CASE 
-           WHEN c.id IS NOT NULL 
-             AND COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), '')) IS NOT NULL
-             AND (
-               c.id IN (SELECT DISTINCT customer_id FROM winners WHERE customer_id IS NOT NULL)
-               OR COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), '')) IN (
-                 SELECT DISTINCT COALESCE(NULLIF(TRIM(w.loan_number), ''), NULLIF(TRIM(w_c.loan_number), ''), NULLIF(TRIM(w_cc.loan_number), ''))
-                 FROM winners w
-                 JOIN customers w_c ON w.customer_id = w_c.id
-                 LEFT JOIN customer_coupons w_cc ON w.coupon_id = w_cc.coupon_id
-                 WHERE COALESCE(NULLIF(TRIM(w.loan_number), ''), NULLIF(TRIM(w_c.loan_number), ''), NULLIF(TRIM(w_cc.loan_number), '')) IS NOT NULL
-               )
-             )
-           THEN COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), ''))
-           ELSE NULL 
-         END) AS previously_excluded_winners,
-         COUNT(DISTINCT CASE 
-           WHEN c.id IS NOT NULL 
-             AND COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), '')) IS NOT NULL
-             AND c.id NOT IN (SELECT DISTINCT customer_id FROM winners WHERE customer_id IS NOT NULL)
-             AND COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), '')) NOT IN (
+  // 1. Compute unified participant & coupon counts using buildScopeCondition() across ALL 4 levels
+  const scopeCond = buildScopeCondition(drawLevel, null, zsmId);
+  const [countRows]: any = await pool.query(
+    `SELECT
+       ${scopeCond.scopeGroupExpr} AS scope_id,
+       COUNT(DISTINCT CASE WHEN c.id IS NOT NULL THEN cc.coupon_id ELSE NULL END) AS issued_coupons,
+       COUNT(DISTINCT CASE WHEN c.id IS NOT NULL THEN cc.coupon_id ELSE NULL END) AS customer_assigned_coupons,
+       COUNT(DISTINCT cou.id) AS total_retailer_coupons,
+       COUNT(DISTINCT c.id) AS total_customers,
+       COUNT(DISTINCT CASE
+         WHEN c.id IS NOT NULL
+           AND COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), '')) IS NULL
+         THEN c.id
+         ELSE NULL
+       END) AS excluded_no_loan_number_count,
+       COUNT(DISTINCT CASE
+         WHEN c.id IS NOT NULL
+           AND COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), '')) IS NOT NULL
+           AND (
+             c.id IN (SELECT DISTINCT customer_id FROM winners WHERE customer_id IS NOT NULL)
+             OR COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), '')) IN (
                SELECT DISTINCT COALESCE(NULLIF(TRIM(w.loan_number), ''), NULLIF(TRIM(w_c.loan_number), ''), NULLIF(TRIM(w_cc.loan_number), ''))
                FROM winners w
                JOIN customers w_c ON w.customer_id = w_c.id
@@ -604,23 +1297,30 @@ export async function getDrawScopes(
     scopeCond.params
   );
 
-    // 2. Fetch all batches (both IN_PROGRESS and COMPLETED) for this ZSM & level
-    const [allBatches]: any = await pool.query(
-      `SELECT batch_id, scope_id, total_winners_count, revealed_winners_count, status, created_at, completed_at
-       FROM draw_batches
-       WHERE zsm_id = ? AND draw_level = 'BSM'
-       ORDER BY created_at DESC`,
-      [zsmId]
-    );
-    const activeBatchMap = new Map<number, any>();
-    const completedBatchMap = new Map<number, any>();
-    for (const b of allBatches) {
-      if (b.scope_id) {
-        if (b.status === 'IN_PROGRESS' && !activeBatchMap.has(b.scope_id)) {
-          activeBatchMap.set(b.scope_id, b);
-        } else if (b.status === 'COMPLETED' && !completedBatchMap.has(b.scope_id)) {
-          completedBatchMap.set(b.scope_id, b);
-        }
+  const countsByScope = new Map<number, any>();
+  for (const row of countRows || []) {
+    if (row?.scope_id) {
+      countsByScope.set(Number(row.scope_id), row);
+    }
+  }
+
+  // 2. Fetch non-reverted batches (ignore REVERTED status cleanly)
+  const [allBatches]: any = await pool.query(
+    `SELECT batch_id, scope_id, total_winners_count, revealed_winners_count, status, created_at, completed_at
+     FROM draw_batches
+     WHERE zsm_id = ? AND draw_level = ? AND status IN ('IN_PROGRESS', 'COMPLETED')
+     ORDER BY created_at DESC`,
+    [zsmId, drawLevel]
+  );
+  const activeBatchMap = new Map<number, any>();
+  const completedBatchMap = new Map<number, any>();
+  for (const b of allBatches || []) {
+    if (b.scope_id) {
+      const sid = Number(b.scope_id);
+      if (b.status === 'IN_PROGRESS' && !activeBatchMap.has(sid)) {
+        activeBatchMap.set(sid, b);
+      } else if (b.status === 'COMPLETED' && !completedBatchMap.has(sid)) {
+        completedBatchMap.set(sid, b);
       }
     }
   }
@@ -811,8 +1511,8 @@ export async function previewDrawScope(
   }
   const scopeName = validation.scopeName;
 
-  // 2. Count customer-assigned coupons and eligible customers using consistent rules
-  const scopeCond = buildScopeCondition(drawLevel, scopeId);
+  // 2. Count customer-assigned coupons and eligible customers using unified rules
+  const scopeCond = buildScopeCondition(drawLevel, scopeId, zsmId);
   const [[counts]]: any = await pool.query(
     `SELECT 
        COUNT(DISTINCT CASE WHEN c.id IS NOT NULL THEN cc.coupon_id ELSE NULL END) AS issued_coupons,
@@ -1179,7 +1879,7 @@ export async function getScopeParticipants(
     : (rules[0]?.min_coupons || 1);
 
   // 3. Query all eligible coupons for this scope
-  const scopeCond = buildScopeCondition(drawLevel, scopeId);
+  const scopeCond = buildScopeCondition(drawLevel, scopeId, zsmId);
   const [coupons]: any = await pool.query(
     `SELECT 
        cc.coupon_id,
@@ -1322,6 +2022,9 @@ export async function createDrawBatch(
   success: boolean;
   recovered: boolean;
   batch_id: string;
+  candidates_hash?: string | null;
+  winners_hash?: string | null;
+  algorithm_version?: string | null;
   total_winners_count: number;
   revealed_winners_count: number;
   current_reveal_index: number;
@@ -1472,7 +2175,7 @@ export async function createDrawBatch(
       }
 
       // 6. Query All Eligible Coupons with GLOBAL PREVIOUS-WINNER EXCLUSION ON UNIQUE LOAN NUMBERS
-      const scopeCond = buildScopeCondition(drawLevel, scopeId);
+      const scopeCond = buildScopeCondition(drawLevel, scopeId, zsmId);
       const [eligibleCoupons]: any = await connection.query(
         `SELECT 
            cc.coupon_id,
@@ -1549,8 +2252,10 @@ export async function createDrawBatch(
         prizeSlots.splice(141);
       }
 
-      // Total winners to award is limited to unique eligible loan candidates available
-      let totalWinnersToAward = Math.min(prizeSlots.length, shuffledCandidates.length);
+      // Weighted draw without replacement with deterministic proof generation
+      const { selected: selectedWinners, proof } = selectWinnersWithProof(validTickets, prizeSlots);
+
+      let totalWinnersToAward = selectedWinners.length;
       if (isDiamond1 && drawLevel === 'BSM') {
         totalWinnersToAward = Math.min(totalWinnersToAward, 141);
       }
@@ -1621,7 +2326,24 @@ export async function createDrawBatch(
         [winnersToInsert]
       );
 
-      // Update drawn_quantity for prizes in both zsm_prize_inventory and prizes
+      // Store cryptographic draw verification proof atomically inside the SAME transaction
+      await connection.query(
+        `INSERT INTO draw_batch_proofs
+         (batch_id, algorithm_version, seed_hex, candidates_hash, candidate_count, candidates_json, prize_slots_json, winners_hash)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          batchId,
+          proof.algorithm_version,
+          proof.seed_hex,
+          proof.candidates_hash,
+          proof.candidate_count,
+          proof.candidates_json,
+          proof.prize_slots_json,
+          proof.winners_hash
+        ]
+      );
+
+      // Update drawn_quantity for prizes in zsm_prize_inventory (mandatory) and prizes
       for (const [pId, qty] of prizeQuantityUsed.entries()) {
         const [zsmUpd]: any = await connection.query(
           'UPDATE zsm_prize_inventory SET drawn_quantity = drawn_quantity + ? WHERE zsm_id = ? AND prize_id = ?',
@@ -1666,6 +2388,9 @@ export async function createDrawBatch(
         success: true,
         recovered: false,
         batch_id: batchId,
+        candidates_hash: proof.candidates_hash,
+        winners_hash: proof.winners_hash,
+        algorithm_version: proof.algorithm_version,
         total_winners_count: totalWinnersToAward,
         revealed_winners_count: 0,
         current_reveal_index: 0,
@@ -1712,6 +2437,9 @@ export async function executeCompleteDrawBatch(
   draw_level: DrawLevel;
   scope_id: number;
   scope_name: string;
+  candidates_hash?: string | null;
+  winners_hash?: string | null;
+  algorithm_version?: string | null;
   total_winners_count: number;
   revealed_winners_count: number;
   winners: any[];
@@ -1920,7 +2648,7 @@ export async function executeCompleteDrawBatch(
       }
 
       // Query All Eligible Coupons with GLOBAL PREVIOUS-WINNER EXCLUSION ON UNIQUE LOAN NUMBERS
-      const scopeCond = buildScopeCondition(drawLevel, scopeId);
+      const scopeCond = buildScopeCondition(drawLevel, scopeId, zsmId);
       const [eligibleCoupons]: any = await connection.query(
         `SELECT 
            cc.coupon_id,
@@ -2012,6 +2740,18 @@ export async function executeCompleteDrawBatch(
       if (isDiamond1 && drawLevel === 'BSM' && totalWinnersToAward > 141) {
         throw new Error(`Transaction aborted: Diamond1 prize allocation exceeds maximum limit of 141 gifts (attempted: ${totalWinnersToAward}).`);
       }
+
+      // Weighted draw without replacement with deterministic proof generation
+      const { selected: selectedWinners, proof } = selectWinnersWithProof(
+        validTickets,
+        prizeSlots.slice(0, totalWinnersToAward)
+      );
+      if (selectedWinners.length < totalWinnersToAward) {
+        throw new Error(
+          `Insufficient eligible unique customers: Found only ${selectedWinners.length} unique eligible winner(s), but ${totalWinnersToAward} prizes are configured for this draw.`
+        );
+      }
+
       const batchId = `BATCH_${drawLevel}_${scopeId}_${Date.now()}`;
 
       const ruleSnapshot = {
@@ -2071,7 +2811,24 @@ export async function executeCompleteDrawBatch(
         [winnersToInsert]
       );
 
-      // Update drawn_quantity for prizes in both zsm_prize_inventory and prizes
+      // Store cryptographic draw verification proof atomically inside the SAME transaction
+      await connection.query(
+        `INSERT INTO draw_batch_proofs
+         (batch_id, algorithm_version, seed_hex, candidates_hash, candidate_count, candidates_json, prize_slots_json, winners_hash)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          batchId,
+          proof.algorithm_version,
+          proof.seed_hex,
+          proof.candidates_hash,
+          proof.candidate_count,
+          proof.candidates_json,
+          proof.prize_slots_json,
+          proof.winners_hash
+        ]
+      );
+
+      // Update drawn_quantity for prizes in zsm_prize_inventory (mandatory) and prizes
       for (const [pId, qty] of prizeQuantityUsed.entries()) {
         const [zsmUpd]: any = await connection.query(
           'UPDATE zsm_prize_inventory SET drawn_quantity = drawn_quantity + ? WHERE zsm_id = ? AND prize_id = ?',
@@ -2133,6 +2890,9 @@ export async function executeCompleteDrawBatch(
         draw_level: drawLevel,
         scope_id: scopeId,
         scope_name: preview.scope_name,
+        candidates_hash: proof.candidates_hash,
+        winners_hash: proof.winners_hash,
+        algorithm_version: proof.algorithm_version,
         total_winners_count: totalWinnersToAward,
         revealed_winners_count: totalWinnersToAward,
         winners: persistedWinners,
@@ -2528,7 +3288,85 @@ export async function getBatchWinners(
      ORDER BY w.reveal_order ASC`,
     [batchId]
   );
-  return rows || [];
+
+  if (rows && rows.length > 0) {
+    return rows;
+  }
+
+  // Fallback for REVERTED batches: read preserved winner history from winners_reverted
+  const [revertedRows]: any = await pool.query(
+    `SELECT 
+       wr.id,
+       wr.batch_id,
+       wr.reveal_order,
+       wr.coupon_id,
+       wr.announced,
+       wr.won_at,
+       wr.reverted_at,
+       wr.revert_log_id,
+       p.id AS prize_id,
+       p.name AS prize_name,
+       p.image_url AS prize_image,
+       p.tier AS prize_tier,
+       c.id AS customer_id,
+       c.name AS customer_name,
+       c.mobile AS customer_mobile,
+       COALESCE(NULLIF(TRIM(wr.loan_number), ''), NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), '')) AS loan_number,
+       r.id AS retailer_id,
+       r.shop_name,
+       r.city AS retailer_city,
+       COALESCE(b.scope_name, loc.location_name, r.city, 'General') AS location_name,
+       COALESCE(b.draw_level, 'BSM') AS draw_level,
+       'winners_reverted' AS source_table
+     FROM winners_reverted wr
+     JOIN prizes p ON wr.prize_id = p.id
+     JOIN customers c ON wr.customer_id = c.id
+     LEFT JOIN customer_coupons cc ON wr.coupon_id = cc.coupon_id
+     JOIN retailers r ON wr.retailer_id = r.id
+     LEFT JOIN draw_batches b ON b.batch_id = wr.batch_id
+     LEFT JOIN locations loc ON loc.id = COALESCE(b.scope_id, r.location_id)
+     WHERE wr.batch_id = ?
+     ORDER BY wr.reveal_order ASC`,
+    [batchId]
+  );
+  return revertedRows || [];
+}
+
+/**
+ * Fetches proof and revert metadata for a batch (used in winner lists and exports).
+ */
+export async function getBatchProofSummary(
+  pool: Pool,
+  batchId: string
+): Promise<{
+  batch_id: string;
+  status: string | null;
+  algorithm_version: string | null;
+  candidates_hash: string | null;
+  winners_hash: string | null;
+  candidate_count: number | null;
+  reverted_at: string | null;
+  revert_reason: string | null;
+} | null> {
+  const [[row]]: any = await pool.query(
+    `SELECT b.batch_id, b.status, b.reverted_at, b.revert_reason,
+            dbp.algorithm_version, dbp.candidates_hash, dbp.winners_hash, dbp.candidate_count
+     FROM draw_batches b
+     LEFT JOIN draw_batch_proofs dbp ON dbp.batch_id = b.batch_id
+     WHERE b.batch_id = ?`,
+    [batchId]
+  );
+  if (!row) return null;
+  return {
+    batch_id: row.batch_id,
+    status: row.status || null,
+    algorithm_version: row.algorithm_version || null,
+    candidates_hash: row.candidates_hash || null,
+    winners_hash: row.winners_hash || null,
+    candidate_count: row.candidate_count !== null && row.candidate_count !== undefined ? Number(row.candidate_count) : null,
+    reverted_at: row.reverted_at || null,
+    revert_reason: row.revert_reason || null
+  };
 }
 
 /**
@@ -2579,10 +3417,15 @@ export async function getDrawBatchesHistory(
       b.*,
       hu.name AS admin_name,
       hu.full_name AS admin_full_name,
+      dbp.algorithm_version,
+      dbp.candidates_hash,
+      dbp.winners_hash,
+      dbp.candidate_count,
       ps.prize_summary,
       COALESCE(ps.actual_winners_count, b.revealed_winners_count, b.total_winners_count, 0) AS actual_winners_count
     FROM draw_batches b
     LEFT JOIN hierarchy_users hu ON b.created_by_admin_id = hu.id
+    LEFT JOIN draw_batch_proofs dbp ON dbp.batch_id = b.batch_id
     LEFT JOIN (
       SELECT 
         batch_id,
@@ -2593,10 +3436,14 @@ export async function getDrawBatchesHistory(
           w_all.batch_id,
           p.name AS p_name,
           MIN(p.tier) AS min_tier,
-          COUNT(w.id) AS prize_count
-        FROM winners w
-        JOIN prizes p ON w.prize_id = p.id
-        GROUP BY w.batch_id, p.id, p.name
+          COUNT(*) AS prize_count
+        FROM (
+          SELECT batch_id, prize_id FROM winners
+          UNION ALL
+          SELECT batch_id, prize_id FROM winners_reverted
+        ) w_all
+        JOIN prizes p ON w_all.prize_id = p.id
+        GROUP BY w_all.batch_id, p.id, p.name
       ) sub
       GROUP BY batch_id
     ) ps ON ps.batch_id = b.batch_id
@@ -2741,8 +3588,8 @@ export async function getScopePrizes(
       const completedBatch = completedBatches?.[0] || null;
       const isCompleted = Boolean(completedBatch);
 
-      // Calculate customer-assigned coupons and eligible customers using authoritative query
-      const scopeCond = buildScopeCondition('BSM', scopeId);
+      // Calculate customer-assigned coupons and eligible customers using unified scoping
+      const scopeCond = buildScopeCondition('BSM', scopeId, effectiveZsmId);
       const [[counts]]: any = await pool.query(
         `SELECT 
            COUNT(DISTINCT CASE WHEN c.id IS NOT NULL THEN cc.coupon_id ELSE NULL END) AS issued_coupons,
@@ -2923,6 +3770,7 @@ export async function getScopePrizes(
     let completedBatch: any = null;
 
     if (scopeId) {
+      const effectiveZsmId = await resolveEffectiveZsmId(pool, 'ASM', zsmId, scopeId);
       const [[asmUser]]: any = await pool.query(
         'SELECT name, full_name FROM hierarchy_users WHERE id = ?',
         [scopeId]
@@ -2939,7 +3787,7 @@ export async function getScopePrizes(
       completedBatch = completedBatches?.[0] || null;
       isCompleted = Boolean(completedBatch);
 
-      const scopeCond = buildScopeCondition('ASM', scopeId);
+      const scopeCond = buildScopeCondition('ASM', scopeId, effectiveZsmId);
       const [[counts]]: any = await pool.query(
         `SELECT 
            COUNT(DISTINCT CASE WHEN c.id IS NOT NULL THEN cc.coupon_id ELSE NULL END) AS issued_coupons,
@@ -3032,6 +3880,7 @@ export async function getScopePrizes(
     let completedBatch: any = null;
 
     if (scopeId) {
+      const effectiveZsmId = await resolveEffectiveZsmId(pool, 'RSM', zsmId, scopeId);
       const [[rsmUser]]: any = await pool.query(
         'SELECT name, full_name FROM hierarchy_users WHERE id = ?',
         [scopeId]
@@ -3048,7 +3897,7 @@ export async function getScopePrizes(
       completedBatch = completedBatches?.[0] || null;
       isCompleted = Boolean(completedBatch);
 
-      const scopeCond = buildScopeCondition('RSM', scopeId);
+      const scopeCond = buildScopeCondition('RSM', scopeId, effectiveZsmId);
       const [[counts]]: any = await pool.query(
         `SELECT 
            COUNT(DISTINCT CASE WHEN c.id IS NOT NULL THEN cc.coupon_id ELSE NULL END) AS issued_coupons,
@@ -3149,7 +3998,7 @@ export async function getScopePrizes(
   const completedBatch = completedBatches?.[0] || null;
   let isCompleted = Boolean(completedBatch);
 
-  const scopeCond = buildScopeCondition('ZSM', zsmId);
+  const scopeCond = buildScopeCondition('ZSM', zsmId, zsmId);
   const [[counts]]: any = await pool.query(
     `SELECT 
        COUNT(DISTINCT CASE WHEN c.id IS NOT NULL THEN cc.coupon_id ELSE NULL END) AS issued_coupons,
@@ -3256,14 +4105,136 @@ export async function getScopePrizes(
   };
 }
 
+let revertSchemaReadyPromise: Promise<void> | null = null;
+
+/**
+ * Ensures draw_batches supports status='REVERTED' and draw_revert_audit_logs table exists.
+ */
+export async function ensureDrawRevertSchema(pool: Pool): Promise<void> {
+  if (revertSchemaReadyPromise) {
+    return revertSchemaReadyPromise;
+  }
+
+  revertSchemaReadyPromise = (async () => {
+    try {
+      const [[colRow]]: any = await pool.query(
+        `SELECT COLUMN_TYPE FROM INFORMATION_SCHEMA.COLUMNS
+         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'draw_batches' AND COLUMN_NAME = 'status'`
+      );
+      const colType = String(colRow?.COLUMN_TYPE || '').toLowerCase();
+      if (colType && !colType.includes("'reverted'")) {
+        await pool.query(
+          `ALTER TABLE draw_batches MODIFY COLUMN status ENUM('IN_PROGRESS','COMPLETED','FAILED','REVERTED') NOT NULL DEFAULT 'IN_PROGRESS'`
+        );
+      }
+    } catch (err) {
+      console.warn('[LuckyDrawService] Could not alter draw_batches.status ENUM:', (err as any)?.message);
+    }
+
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS draw_batch_proofs (
+        id BIGINT AUTO_INCREMENT PRIMARY KEY,
+        batch_id VARCHAR(100) NOT NULL UNIQUE,
+        algorithm_version VARCHAR(64) NOT NULL,
+        seed_hex CHAR(64) NOT NULL,
+        candidates_hash CHAR(64) NOT NULL,
+        candidate_count INT NOT NULL,
+        candidates_json LONGTEXT NOT NULL,
+        prize_slots_json LONGTEXT NOT NULL,
+        winners_hash CHAR(64) NOT NULL,
+        created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        INDEX idx_proof_candidates_hash (candidates_hash),
+        INDEX idx_proof_winners_hash (winners_hash)
+      )
+    `);
+
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS winners_reverted (
+        id BIGINT NOT NULL,
+        customer_id INT NOT NULL,
+        retailer_id INT NOT NULL,
+        coupon_id VARCHAR(50) NOT NULL,
+        loan_number VARCHAR(100) NULL,
+        prize_id INT NOT NULL,
+        announced TINYINT(1) NOT NULL DEFAULT 0,
+        won_at TIMESTAMP NULL,
+        draw_audit_id INT NULL,
+        batch_id VARCHAR(100) NULL,
+        reveal_order INT NULL,
+        reverted_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        revert_log_id BIGINT NULL,
+        INDEX idx_wr_batch (batch_id),
+        INDEX idx_wr_coupon (coupon_id),
+        INDEX idx_wr_customer (customer_id),
+        INDEX idx_wr_revert_log (revert_log_id),
+        INDEX idx_wr_reverted_at (reverted_at)
+      )
+    `);
+
+    try {
+      const [cols]: any = await pool.query(
+        `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS
+         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'draw_batches'
+           AND COLUMN_NAME IN ('reverted_at', 'reverted_by_admin_id', 'revert_reason')`
+      );
+      const existing = new Set((cols || []).map((c: any) => String(c.COLUMN_NAME)));
+      if (!existing.has('reverted_at')) {
+        await pool.query(`ALTER TABLE draw_batches ADD COLUMN reverted_at TIMESTAMP NULL AFTER completed_at`);
+      }
+      if (!existing.has('reverted_by_admin_id')) {
+        await pool.query(`ALTER TABLE draw_batches ADD COLUMN reverted_by_admin_id INT NULL AFTER reverted_at`);
+      }
+      if (!existing.has('revert_reason')) {
+        await pool.query(`ALTER TABLE draw_batches ADD COLUMN revert_reason TEXT NULL AFTER reverted_by_admin_id`);
+      }
+    } catch (err) {
+      console.warn('[LuckyDrawService] Could not ensure draw_batches revert columns:', (err as any)?.message);
+    }
+
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS draw_revert_audit_logs (
+        id BIGINT AUTO_INCREMENT PRIMARY KEY,
+        batch_id VARCHAR(100) NOT NULL,
+        campaign_zsm_id INT NOT NULL DEFAULT 0,
+        campaign_name VARCHAR(255) NOT NULL DEFAULT '',
+        draw_level VARCHAR(20) NOT NULL,
+        scope_id INT NOT NULL DEFAULT 0,
+        scope_name VARCHAR(255) NOT NULL DEFAULT '',
+        revert_scope ENUM('BATCH','LOCATION','LEVEL') NOT NULL DEFAULT 'BATCH',
+        admin_id INT NOT NULL DEFAULT 1,
+        admin_name VARCHAR(150) NOT NULL DEFAULT 'Super Admin',
+        ip_address VARCHAR(45) NOT NULL DEFAULT '127.0.0.1',
+        reason TEXT NULL,
+        revert_result ENUM('SUCCESS','FAILED') NOT NULL DEFAULT 'SUCCESS',
+        affected_winners_count INT NOT NULL DEFAULT 0,
+        affected_allocations_count INT NOT NULL DEFAULT 0,
+        affected_winner_ids_json JSON NULL,
+        affected_allocation_ids_json JSON NULL,
+        archived_winners_json LONGTEXT NULL,
+        error_message TEXT NULL,
+        created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        INDEX idx_batch (batch_id),
+        INDEX idx_campaign_level (campaign_zsm_id, draw_level),
+        INDEX idx_created (created_at)
+      )
+    `);
+  })().catch((err) => {
+    revertSchemaReadyPromise = null;
+    throw err;
+  });
+
+  return revertSchemaReadyPromise;
+}
+
 /**
  * Safely reverts a draw batch:
  * 1. Acquires application lock to prevent concurrent draw or revert operations.
  * 2. Checks batch exists in draw_batches and has status IN_PROGRESS or COMPLETED.
- * 3. Restores drawn_quantity in prizes table for all winners of this batch.
- * 4. Logs an audit trail in draw_audits.
- * 5. Deletes winners associated with this batch (re-enabling customers for future draws).
- * 6. Deletes the draw_batch record.
+ * 3. Archives complete winner records and allocation IDs into draw_revert_audit_logs.
+ * 4. Restores drawn_quantity in zsm_prize_inventory and prizes tables.
+ * 5. Logs an audit trail in draw_audits and draw_revert_audit_logs.
+ * 6. Clears active winner rows for this batch (re-enabling coupons/customers for re-draw)
+ *    and marks draw_batches.status = 'REVERTED' (preserving batch history).
  * 7. Releases lock.
  */
 export async function revertDrawBatch(
@@ -3271,7 +4242,8 @@ export async function revertDrawBatch(
   batchId: string,
   adminUserId: number,
   adminIp: string = '127.0.0.1',
-  reason?: string
+  reason?: string,
+  options?: { adminName?: string; revertScope?: 'BATCH' | 'LOCATION' | 'LEVEL' }
 ): Promise<{
   success: boolean;
   batch_id: string;
@@ -3284,6 +4256,8 @@ export async function revertDrawBatch(
   affected_allocation_ids: number[];
   message: string;
 }> {
+  await ensureDrawRevertSchema(pool);
+
   // 1. Find the batch first to get draw_level and scope_id for locking
   const [[batch]]: any = await pool.query(
     `SELECT * FROM draw_batches WHERE batch_id = ?`,
@@ -3291,7 +4265,11 @@ export async function revertDrawBatch(
   );
 
   if (!batch) {
-    throw new Error(`Draw batch "${batchId}" not found or already reverted.`);
+    throw new Error(`Draw batch "${batchId}" not found or does not exist.`);
+  }
+
+  if (batch.status === 'REVERTED') {
+    throw new Error(`Draw batch "${batchId}" was already reverted.`);
   }
 
   if (batch.status === 'FAILED') {
@@ -3318,7 +4296,7 @@ export async function revertDrawBatch(
     try {
       await connection.beginTransaction();
 
-      // Double-check batch exists inside transaction
+      // Double-check batch exists and is not already reverted inside transaction
       const [[lockedBatch]]: any = await connection.query(
         'SELECT * FROM draw_batches WHERE batch_id = ? FOR UPDATE',
         [batchId]
@@ -3326,6 +4304,25 @@ export async function revertDrawBatch(
       if (!lockedBatch) {
         throw new Error(`Draw batch "${batchId}" was not found inside transaction.`);
       }
+      if (lockedBatch.status === 'REVERTED') {
+        throw new Error(`Draw batch "${batchId}" was already reverted by another transaction.`);
+      }
+
+      // Archive full winner records before clearing active winners lock on coupons/customers
+      const [winnerSnapshots]: any = await connection.query(
+        `SELECT
+           w.id, w.customer_id, w.retailer_id, w.coupon_id, w.loan_number, w.prize_id,
+           w.announced, w.won_at, w.reveal_order,
+           c.name AS customer_name, c.mobile AS customer_mobile,
+           p.name AS prize_name, r.shop_name
+         FROM winners w
+         LEFT JOIN customers c ON w.customer_id = c.id
+         LEFT JOIN prizes p ON w.prize_id = p.id
+         LEFT JOIN retailers r ON w.retailer_id = r.id
+         WHERE w.batch_id = ?
+         ORDER BY w.reveal_order ASC, w.id ASC`,
+        [batchId]
+      );
 
       // Query prize usage and inventory allocation IDs for restoration
       const [winners]: any = await connection.query(
@@ -3388,49 +4385,110 @@ export async function revertDrawBatch(
 
       // Write audit trail entry in draw_audits (existing mechanism)
       const auditSource = reason ? `REVERT: ${reason.slice(0, 40)}` : 'ADMIN_REVERT';
-      try {
-        await connection.query(
-          `INSERT INTO draw_audits 
-           (prize_id, admin_id, ip_address, draw_type, requested_count, actual_count, draw_hash, draw_source, execution_time_ms, reason)
-           VALUES (?, ?, ?, 'REVERT_BATCH', ?, ?, ?, ?, 0, ?)`,
-          [
-            winners[0]?.prize_id || 0,
-            adminUserId,
-            adminIp,
-            totalWinners,
-            announcedWinners,
-            batchId,
-            auditSource,
-            reason || null
-          ]
-        );
-      } catch (auditErr: any) {
-        // Fallback for database instances where reason column is not yet present
-        await connection.query(
-          `INSERT INTO draw_audits 
-           (prize_id, admin_id, ip_address, draw_type, requested_count, actual_count, draw_hash, draw_source, execution_time_ms)
-           VALUES (?, ?, ?, 'REVERT_BATCH', ?, ?, ?, ?, 0)`,
-          [
-            winners[0]?.prize_id || 0,
-            adminUserId,
-            adminIp,
-            totalWinners,
-            announcedWinners,
-            batchId,
-            auditSource
-          ]
-        );
+      let auditPrizeId = Number(winners[0]?.prize_id || 0);
+      if (!auditPrizeId) {
+        try {
+          const [[fallbackPrize]]: any = await connection.query('SELECT id FROM prizes ORDER BY id ASC LIMIT 1');
+          auditPrizeId = Number(fallbackPrize?.id || 0);
+        } catch (e) {}
+      }
+      if (auditPrizeId > 0) {
+        try {
+          await connection.query(
+            `INSERT INTO draw_audits 
+             (prize_id, admin_id, ip_address, draw_type, requested_count, actual_count, draw_hash, draw_source, execution_time_ms, reason)
+             VALUES (?, ?, ?, 'REVERT_BATCH', ?, ?, ?, ?, 0, ?)`,
+            [
+              auditPrizeId,
+              adminUserId,
+              adminIp,
+              totalWinners,
+              announcedWinners,
+              batchId,
+              auditSource,
+              reason || null
+            ]
+          );
+        } catch (auditErr: any) {
+          await connection.query(
+            `INSERT INTO draw_audits 
+             (prize_id, admin_id, ip_address, draw_type, requested_count, actual_count, draw_hash, draw_source, execution_time_ms)
+             VALUES (?, ?, ?, 'REVERT_BATCH', ?, ?, ?, ?, 0)`,
+            [
+              auditPrizeId,
+              adminUserId,
+              adminIp,
+              totalWinners,
+              announcedWinners,
+              batchId,
+              auditSource
+            ]
+          );
+        }
       }
 
-      // Delete winner records for this batch
+      // Preserve complete revert audit & archived winner snapshot in draw_revert_audit_logs
+      const [auditLogRes]: any = await connection.query(
+        `INSERT INTO draw_revert_audit_logs
+         (batch_id, campaign_zsm_id, campaign_name, draw_level, scope_id, scope_name, revert_scope, admin_id, admin_name, ip_address, reason, revert_result, affected_winners_count, affected_allocations_count, affected_winner_ids_json, affected_allocation_ids_json, archived_winners_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'SUCCESS', ?, ?, ?, ?, ?)`,
+        [
+          batchId,
+          lockedBatch.zsm_id || 0,
+          campaignName,
+          lockedBatch.draw_level,
+          lockedBatch.scope_id || 0,
+          lockedBatch.scope_name || '',
+          options?.revertScope || 'BATCH',
+          adminUserId,
+          options?.adminName || `Admin #${adminUserId}`,
+          adminIp,
+          reason || 'Admin Draw Revert',
+          totalWinners,
+          uniqueAllocationIds.length,
+          JSON.stringify(affectedWinnerIds),
+          JSON.stringify(uniqueAllocationIds),
+          JSON.stringify(winnerSnapshots || [])
+        ]
+      );
+      const revertLogId = Number(auditLogRes?.insertId || 0) || null;
+
+      // Move winner rows to winners_reverted history table before deleting from active winners
+      // (draw_batch_proofs stays intact so historical verification remains possible)
       await connection.query(
-        `DELETE FROM winners WHERE batch_id = ?`,
+        `INSERT INTO winners_reverted
+         (id, customer_id, retailer_id, coupon_id, loan_number, prize_id, announced, won_at, draw_audit_id, batch_id, reveal_order, reverted_at, revert_log_id)
+         SELECT
+           id, customer_id, retailer_id, coupon_id, loan_number, prize_id, announced, won_at, draw_audit_id, batch_id, reveal_order, NOW(), ?
+         FROM winners
+         WHERE batch_id = ?`,
+        [revertLogId, batchId]
+      );
+
+      // Restore coupon status cleanly if marked Won, then clear active winner records for this batch
+      await connection.query(
+        `UPDATE coupons
+         SET status = 'Assigned', is_winner = 0
+         WHERE id IN (SELECT coupon_id FROM winners WHERE batch_id = ?)
+           AND (status = 'Won' OR is_winner = 1)`,
         [batchId]
       );
 
       await connection.query(
         `DELETE FROM winners WHERE batch_id = ?`,
         [batchId]
+      );
+
+      // Mark draw_batches row REVERTED with revert metadata (preserving original batch & proof history)
+      await connection.query(
+        `UPDATE draw_batches
+         SET status = 'REVERTED',
+             revealed_winners_count = 0,
+             reverted_at = NOW(),
+             reverted_by_admin_id = ?,
+             revert_reason = ?
+         WHERE batch_id = ?`,
+        [adminUserId, reason || 'Admin Draw Revert', batchId]
       );
 
       await connection.commit();
@@ -3443,7 +4501,9 @@ export async function revertDrawBatch(
         scope_name: lockedBatch.scope_name,
         reverted_winners_count: totalWinners,
         revealed_winners_count: announcedWinners,
-        message: `Draw batch ${batchId} for ${batch.scope_name} reverted successfully. ${totalWinners} winner records removed, prize inventory restored, and customer eligibility reinstated.`
+        affected_winner_ids: affectedWinnerIds,
+        affected_allocation_ids: uniqueAllocationIds,
+        message: `Draw batch ${batchId} for ${lockedBatch.scope_name} reverted safely. ${totalWinners} winner records archived & cleared for re-draw, prize inventory restored, and status marked REVERTED.`
       };
 
     } catch (err) {
@@ -3470,34 +4530,8 @@ export async function getScopeRetailers(
   scopeId: number,
   zsmId?: number
 ): Promise<{ id: number; shop_name: string; owner_name: string; contact_no: string; unassigned_coupons: number; total_coupons: number }[]> {
-  if (drawLevel === 'BSM') {
-    const [rows]: any = await pool.query(
-      `SELECT 
-         r.id, 
-         r.shop_name, 
-         r.owner_name,
-         r.contact_no,
-         COUNT(DISTINCT cou.id) AS total_coupons,
-         COUNT(DISTINCT cou.id) - COUNT(DISTINCT cc.coupon_id) AS unassigned_coupons
-       FROM retailers r
-       LEFT JOIN coupons cou ON cou.retailer_id = r.id AND COALESCE(cou.location_id, r.location_id) = ?
-       LEFT JOIN customer_coupons cc ON cc.coupon_id = cou.id
-       WHERE r.location_id = ? AND r.role = 'Retailer' AND r.payment_status = 'Paid' AND r.is_disqualified = FALSE
-       GROUP BY r.id, r.shop_name, r.owner_name, r.contact_no
-       ORDER BY unassigned_coupons DESC, r.shop_name ASC`,
-      [scopeId, scopeId]
-    );
-    return (rows || []).map((r: any) => ({
-      id: r.id,
-      shop_name: r.shop_name,
-      owner_name: r.owner_name,
-      contact_no: r.contact_no,
-      total_coupons: Number(r.total_coupons || 0),
-      unassigned_coupons: Math.max(0, Number(r.unassigned_coupons || 0))
-    }));
-  }
-
-  const scopeCond = buildScopeCondition(drawLevel, scopeId);
+  const effectiveZsmId = await resolveEffectiveZsmId(pool, drawLevel, zsmId, scopeId);
+  const scopeCond = buildScopeCondition(drawLevel, scopeId, effectiveZsmId);
   const [rows]: any = await pool.query(
     `SELECT 
        r.id, 
@@ -3614,7 +4648,7 @@ export async function issueTestCustomerCoupons(
     }
   } else {
     // For ASM / RSM / ZSM, find any paid retailer under the scope
-    const scopeCond = buildScopeCondition(params.drawLevel, params.scopeId);
+    const scopeCond = buildScopeCondition(params.drawLevel, params.scopeId, params.zsmId);
     const [[ret]]: any = await pool.query(
       `SELECT r.id, r.shop_name, r.owner_name, r.location_id, r.bsm_id
        FROM retailers r

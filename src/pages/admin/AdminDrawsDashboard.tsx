@@ -164,9 +164,11 @@ export function AdminDrawsDashboard() {
         b.scope_type || '—',
         Number(b.total_coupons || 0),
         Number(b.revealed_winners_count ?? b.winners_count ?? 0),
-        Number(b.winners_count || 0),
+        Number(b.winners_count ?? b.total_winners_count ?? 0),
         b.status,
-        b.conducted_at ? formatISTDateTime(b.conducted_at) : '—'
+        b.candidates_hash || '—',
+        b.winners_hash || '—',
+        b.conducted_at ? formatISTDateTime(b.conducted_at) : (b.created_at ? formatISTDateTime(b.created_at) : '—')
       ]);
 
       await exportToExcel({
@@ -176,7 +178,7 @@ export function AdminDrawsDashboard() {
         subtitle: 'Scope: ' + scopeName + ' | Conducted Batches: ' + historyBatches.length,
         columns: [
           { header: '#', width: 8, align: 'center' },
-          { header: 'Batch ID', width: 22, align: 'center' },
+          { header: 'Batch ID', width: 28, align: 'center' },
           { header: 'Draw Level', width: 14, align: 'center' },
           { header: 'Scope Name', width: 26 },
           { header: 'Scope Type', width: 16, align: 'center' },
@@ -184,6 +186,8 @@ export function AdminDrawsDashboard() {
           { header: 'Revealed Winners', width: 18, align: 'right' },
           { header: 'Total Winners', width: 16, align: 'right' },
           { header: 'Draw Status', width: 16, align: 'center' },
+          { header: 'Candidates Hash (SHA-256)', width: 42 },
+          { header: 'Winners Hash (SHA-256)', width: 42 },
           { header: 'Conducted At (IST)', width: 24, align: 'center' }
         ],
         rows
@@ -389,6 +393,16 @@ export function AdminDrawsDashboard() {
   const [reverting, setReverting] = useState<boolean>(false);
   const [revertError, setRevertError] = useState<string>('');
   const [toastMessage, setToastMessage] = useState<string>('');
+
+  // Unmapped Retailers Warning & Proof Export State
+  const [unmappedCounts, setUnmappedCounts] = useState<{ retailers: number; coupons: number }>({
+    retailers: 0,
+    coupons: 0
+  });
+  const [unmappedModalOpen, setUnmappedModalOpen] = useState<boolean>(false);
+  const [unmappedRetailersList, setUnmappedRetailersList] = useState<any[]>([]);
+  const [loadingUnmapped, setLoadingUnmapped] = useState<boolean>(false);
+  const [exportingBatchWinnersExcel, setExportingBatchWinnersExcel] = useState<boolean>(false);
 
   // Why Not Eligible Modal State
   const [whyNotEligibleOpen, setWhyNotEligibleOpen] = useState<boolean>(false);
@@ -727,9 +741,14 @@ export function AdminDrawsDashboard() {
 
       if (res.ok && data.success) {
         setScopes(data.scopes || []);
+        setUnmappedCounts({
+          retailers: Number(data.unmapped_retailers_count || 0),
+          coupons: Number(data.unmapped_coupons_count || 0)
+        });
       } else {
         setErrorMessage(data.message || 'Failed to fetch draw scopes.');
         setScopes([]);
+        setUnmappedCounts({ retailers: 0, coupons: 0 });
       }
     } catch (err: any) {
       if (currentReqId !== scopesRequestIdRef.current) return;
@@ -866,6 +885,13 @@ export function AdminDrawsDashboard() {
       const data = await res.json();
       if (res.ok && data.success) {
         setBatchWinnersList(data.winners || []);
+        setSelectedWinnersBatch((prev: any) => ({
+          ...(prev || batch),
+          candidates_hash: data.candidates_hash || data.batch?.candidates_hash || prev?.candidates_hash || null,
+          winners_hash: data.winners_hash || data.batch?.winners_hash || prev?.winners_hash || null,
+          algorithm_version: data.algorithm_version || data.batch?.algorithm_version || prev?.algorithm_version || null,
+          status: data.batch?.status || prev?.status
+        }));
       } else {
         alert(data.message || 'Failed to fetch batch winners.');
       }
@@ -874,6 +900,76 @@ export function AdminDrawsDashboard() {
       alert('Network error loading batch winners.');
     } finally {
       setLoadingBatchWinners(false);
+    }
+  };
+
+  const handleOpenUnmappedModal = async () => {
+    setUnmappedModalOpen(true);
+    setLoadingUnmapped(true);
+    try {
+      const token = getAuthToken();
+      const res = await fetch(`/api/draw/unmapped-retailers?zsmId=${selectedZsmId}`, {
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setUnmappedRetailersList(data.retailers || []);
+      } else {
+        setUnmappedRetailersList([]);
+      }
+    } catch (err) {
+      console.error('Error fetching unmapped retailers:', err);
+      setUnmappedRetailersList([]);
+    } finally {
+      setLoadingUnmapped(false);
+    }
+  };
+
+  const handleExportBatchWinnersExcel = async () => {
+    if (!selectedWinnersBatch || batchWinnersList.length === 0) return;
+    setExportingBatchWinnersExcel(true);
+    try {
+      const batchId = selectedWinnersBatch.batch_id || selectedWinnersBatch.id;
+      const filename = buildExportFilename('Batch_Winners', batchId);
+      const candidatesHash = selectedWinnersBatch.candidates_hash || '—';
+      const winnersHash = selectedWinnersBatch.winners_hash || '—';
+      const rows = batchWinnersList.map((w: any, idx: number) => [
+        w.reveal_order || idx + 1,
+        w.customer_name || '—',
+        w.customer_mobile || '—',
+        w.loan_number || '—',
+        w.coupon_id || '—',
+        w.prize_name || '—',
+        w.shop_name || '—',
+        w.location_name || selectedWinnersBatch.scope_name || '—',
+        batchId,
+        candidatesHash,
+        winnersHash
+      ]);
+      await exportToExcel({
+        filename,
+        sheetName: 'Batch Winners',
+        title: `B.J. DHANLAKSHMI MAHAEVENTS — BATCH WINNERS (${batchId})`,
+        subtitle: `Scope: ${selectedWinnersBatch.scope_name || '—'} | Batch ID: ${batchId} | Candidates Hash: ${candidatesHash} | Winners Hash: ${winnersHash}`,
+        columns: [
+          { header: '#', width: 8, align: 'center' },
+          { header: 'Customer Name', width: 24 },
+          { header: 'Mobile', width: 15, align: 'center' },
+          { header: 'Loan Number', width: 18, align: 'center' },
+          { header: 'Coupon ID', width: 20, align: 'center' },
+          { header: 'Prize Won', width: 22 },
+          { header: 'Retailer / Shop', width: 24 },
+          { header: 'Location', width: 20 },
+          { header: 'Batch ID', width: 28, align: 'center' },
+          { header: 'Candidates Hash (SHA-256)', width: 40 },
+          { header: 'Winners Hash (SHA-256)', width: 40 }
+        ],
+        rows
+      });
+    } catch (err: any) {
+      alert(err.message || 'Failed to export batch winners');
+    } finally {
+      setExportingBatchWinnersExcel(false);
     }
   };
 
@@ -1016,7 +1112,10 @@ export function AdminDrawsDashboard() {
           winners: winners,
           grouped_by_prize: groupedByPrize,
           completed_at: completedAtResolved,
-          is_latest: batchMeta?.is_latest
+          is_latest: batchMeta?.is_latest,
+          candidates_hash: data.candidates_hash || batchInfo?.candidates_hash || null,
+          winners_hash: data.winners_hash || batchInfo?.winners_hash || null,
+          algorithm_version: data.algorithm_version || batchInfo?.algorithm_version || null
         };
         activeBatchRef.current = loadedBatch;
         setActiveBatch(loadedBatch);
@@ -1693,8 +1792,8 @@ export function AdminDrawsDashboard() {
             </div>
             <ul className="list-disc pl-5 space-y-1 text-red-700">
               <li>
-                All winners assigned in this batch will be <strong>permanently deleted</strong>,
-                reinstating customer eligibility for subsequent draws.
+                All winners assigned in this batch will be <strong>moved to the archived revert history table (<code>winners_reverted</code>)</strong>,
+                preserving the audit and cryptographic proof while reinstating coupon &amp; customer eligibility for subsequent draws.
               </li>
               <li>
                 All drawn prize quantities will be <strong>restored to available inventory</strong>.
@@ -1941,6 +2040,8 @@ export function AdminDrawsDashboard() {
               isHistoricalView={isHistoricalViewBatch}
               completedAt={activeBatch.completed_at}
               isLatestCompleted={Boolean(activeBatch.is_latest)}
+              candidatesHash={activeBatch.candidates_hash}
+              winnersHash={activeBatch.winners_hash}
             />
           )}
 
@@ -2355,6 +2456,8 @@ export function AdminDrawsDashboard() {
                               className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
                                 b.status === 'COMPLETED'
                                   ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                  : b.status === 'REVERTED'
+                                  ? 'bg-slate-100 text-slate-700 border-slate-300'
                                   : b.status === 'FAILED'
                                   ? 'bg-red-50 text-red-800 border-red-200'
                                   : 'bg-amber-50 text-amber-800 border-amber-200'
@@ -2518,7 +2621,21 @@ export function AdminDrawsDashboard() {
                     Location: <strong>{selectedWinnersBatch.scope_name}</strong> • Total Revealed:{' '}
                     <strong>{selectedWinnersBatch.revealed_winners_count || selectedWinnersBatch.total_winners_count}</strong>
                   </p>
-                  <div className="flex items-center gap-2 mt-2">
+                  {(selectedWinnersBatch.candidates_hash || selectedWinnersBatch.winners_hash) && (
+                    <div className="mt-1.5 flex flex-wrap gap-2 text-[11px] font-mono text-[#4b5563]">
+                      {selectedWinnersBatch.candidates_hash && (
+                        <span className="px-2 py-0.5 bg-[#f8f9fc] border border-[#e4e7ee] rounded" title={selectedWinnersBatch.candidates_hash}>
+                          Candidates SHA-256: {String(selectedWinnersBatch.candidates_hash).slice(0, 16)}…
+                        </span>
+                      )}
+                      {selectedWinnersBatch.winners_hash && (
+                        <span className="px-2 py-0.5 bg-[#f8f9fc] border border-[#e4e7ee] rounded" title={selectedWinnersBatch.winners_hash}>
+                          Winners SHA-256: {String(selectedWinnersBatch.winners_hash).slice(0, 16)}…
+                        </span>
+                      )}
+                    </div>
+                  )}
+                  <div className="flex flex-wrap items-center gap-2 mt-2">
                     <button
                       onClick={() => {
                         const bId = selectedWinnersBatch.batch_id;
@@ -2537,6 +2654,13 @@ export function AdminDrawsDashboard() {
                       <Trophy className="w-3.5 h-3.5 text-[#C79A3B]" />
                       <span>Open Full Announcement Screen</span>
                     </button>
+                    <AdminExcelExportButton
+                      onClick={handleExportBatchWinnersExcel}
+                      loading={exportingBatchWinnersExcel}
+                      disabled={batchWinnersList.length === 0}
+                      size="sm"
+                      label="Export Excel (with Proof)"
+                    />
                   </div>
                 </div>
               </div>
@@ -2640,6 +2764,33 @@ export function AdminDrawsDashboard() {
                   className="px-5 py-2.5 bg-white text-amber-900 font-black rounded-xl shadow-sm text-sm hover:bg-gray-50 transition whitespace-nowrap"
                 >
                   Complete Draw &gt;&gt;
+                </button>
+              </div>
+            )}
+
+            {/* Unmapped Retailers Warning Banner */}
+            {unmappedCounts.retailers > 0 && (
+              <div className="p-4 bg-amber-50 border border-amber-300 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-start sm:items-center gap-3">
+                  <div className="w-9 h-9 rounded-xl bg-amber-100 flex items-center justify-center text-amber-700 shrink-0">
+                    <AlertCircle className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h4 className="font-bold text-sm text-amber-950">
+                      Unmapped Retailers Excluded from Draw Eligibility
+                    </h4>
+                    <p className="text-xs text-amber-800 mt-0.5">
+                      <strong>{unmappedCounts.retailers}</strong> paid retailer{unmappedCounts.retailers === 1 ? '' : 's'} with{' '}
+                      <strong>{unmappedCounts.coupons.toLocaleString('en-IN')}</strong> assigned coupon{unmappedCounts.coupons === 1 ? '' : 's'} failed the unified hierarchy check (missing BSM assignment or inactive BSM / location mapping).
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleOpenUnmappedModal}
+                  className="px-3.5 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-bold shadow-sm transition whitespace-nowrap self-start sm:self-auto"
+                >
+                  Inspect Unmapped Retailers
                 </button>
               </div>
             )}
@@ -2991,6 +3142,20 @@ export function AdminDrawsDashboard() {
                           </div>
                         </div>
                       )}
+
+                      {Number(locationDetails.excluded_no_loan_number_count || 0) > 0 && (
+                        <div className="p-3 bg-amber-50 border border-amber-300 rounded-xl text-xs text-amber-900 flex items-start gap-2">
+                          <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                          <div>
+                            <strong>
+                              {locationDetails.excluded_no_loan_number_count} customer(s) excluded due to missing loan number
+                            </strong>
+                            <div className="text-[11px] text-amber-800 mt-0.5">
+                              Customers without a verified loan number cannot enter lucky draws until their loan number is updated.
+                            </div>
+                          </div>
+                        </div>
+                      )}
                     </div>
 
                     {/* Participants List Table Card */}
@@ -3145,20 +3310,6 @@ export function AdminDrawsDashboard() {
                               ))}
                             </tbody>
                           </table>
-                        </div>
-                      )}
-
-                      {Number(locationDetails.excluded_no_loan_number_count || 0) > 0 && (
-                        <div className="p-3 bg-amber-50 border border-amber-300 rounded-xl text-xs text-amber-900 flex items-start gap-2">
-                          <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-                          <div>
-                            <strong>
-                              {locationDetails.excluded_no_loan_number_count} customer(s) excluded due to missing loan number
-                            </strong>
-                            <div className="text-[11px] text-amber-800 mt-0.5">
-                              Customers without a verified loan number cannot enter lucky draws until their loan number is updated.
-                            </div>
-                          </div>
                         </div>
                       )}
                     </div>
@@ -3329,6 +3480,15 @@ export function AdminDrawsDashboard() {
                                 </div>
                               </div>
                             )}
+
+                            {Number(scope.excluded_no_loan_number_count || 0) > 0 && (
+                              <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-xl text-[11px] text-amber-800 flex items-start gap-2">
+                                <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                                <span>
+                                  <strong>{scope.excluded_no_loan_number_count}</strong> customer(s) excluded (missing loan number).
+                                </span>
+                              </div>
+                            )}
                           </div>
 
                           {/* Action Footer */}
@@ -3379,15 +3539,6 @@ export function AdminDrawsDashboard() {
                                   </>
                                 )}
                               </button>
-                            )}
-
-                            {Number(scope.excluded_no_loan_number_count || 0) > 0 && (
-                              <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-xl text-[11px] text-amber-800 flex items-start gap-2">
-                                <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
-                                <span>
-                                  <strong>{scope.excluded_no_loan_number_count}</strong> customer(s) excluded (missing loan number).
-                                </span>
-                              </div>
                             )}
                           </div>
                         </div>
@@ -4197,6 +4348,79 @@ export function AdminDrawsDashboard() {
                     </>
                   )}
                 </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Unmapped Retailers Diagnostic Modal */}
+        {unmappedModalOpen && (
+          <div
+            className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
+            onClick={() => setUnmappedModalOpen(false)}
+          >
+            <div
+              className="bg-white rounded-3xl shadow-2xl max-w-4xl w-full max-h-[85vh] overflow-hidden border border-[#e4e7ee] flex flex-col"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="p-5 border-b border-[#e4e7ee] flex items-center justify-between bg-amber-50/70">
+                <div>
+                  <h3 className="text-lg font-black text-amber-950">
+                    Unmapped Retailers Excluded from Draw Eligibility (ZSM #{selectedZsmId})
+                  </h3>
+                  <p className="text-xs text-amber-800 mt-0.5">
+                    Paid retailers with assigned customer coupons that fail the unified BSM / bsm_locations hierarchy rule.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setUnmappedModalOpen(false)}
+                  className="p-2 rounded-xl text-slate-500 hover:text-slate-900 hover:bg-white transition"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+              <div className="flex-1 overflow-y-auto p-5">
+                {loadingUnmapped ? (
+                  <div className="py-12 text-center text-xs text-slate-500">
+                    <RotateCw className="w-6 h-6 animate-spin mx-auto mb-2 text-amber-600" />
+                    Loading unmapped retailers...
+                  </div>
+                ) : unmappedRetailersList.length === 0 ? (
+                  <p className="py-8 text-center text-sm text-slate-600">
+                    No unmapped paid retailers with assigned coupons found for this ZSM.
+                  </p>
+                ) : (
+                  <div className="overflow-x-auto border border-[#e4e7ee] rounded-xl">
+                    <table className="ld-table text-xs">
+                      <thead>
+                        <tr>
+                          <th>Retailer ID</th>
+                          <th>Shop / Owner</th>
+                          <th>Location</th>
+                          <th className="text-right">Assigned Coupons</th>
+                          <th>Failure Reason</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {unmappedRetailersList.map((ur: any) => (
+                          <tr key={ur.retailer_id}>
+                            <td className="font-mono font-bold">#{ur.retailer_id}</td>
+                            <td>
+                              <div className="font-bold text-[#0f2040]">{ur.shop_name}</div>
+                              <div className="text-[#6b7280]">{ur.owner_name || ur.contact_no}</div>
+                            </td>
+                            <td>{ur.location_name || (ur.location_id ? `#${ur.location_id}` : '—')}</td>
+                            <td className="text-right font-bold text-amber-800">
+                              {Number(ur.assigned_coupons_count || 0).toLocaleString('en-IN')}
+                            </td>
+                            <td className="text-red-700 font-medium">{ur.failure_reason}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </div>
             </div>
           </div>

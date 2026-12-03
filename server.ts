@@ -52,6 +52,9 @@ import {
   issueTestCustomerCoupons,
   verifyTestEnvironmentSafety,
   getBatchWinners,
+  getBatchProofSummary,
+  verifyDrawBatchProof,
+  getUnmappedRetailers,
   completeBatchAllWinners,
   executeCompleteDrawBatch,
   getScopeParticipants,
@@ -63,6 +66,18 @@ import {
   getWorkflowStatus,
   executeWorkflowDraw
 } from "./src/server/drawWorkflowService";
+import {
+  listDrawsForRevert,
+  previewRevertOperation,
+  executeRevertOperation,
+  listRevertAuditLogs
+} from "./src/server/drawRevertService";
+import {
+  getTestCouponAssignmentOverview,
+  prepareTestCouponStock,
+  assignTestCouponsToCustomers,
+  cleanupTestCouponAllocations
+} from "./src/server/testCouponAssignmentService";
 
 dotenv.config();
 
@@ -1948,11 +1963,33 @@ async function startServer() {
     try {
       const drawLevel = ((req.query.drawLevel as string) || 'BSM') as DrawLevel;
       const zsmId = Number(req.query.zsmId || 472);
-      const scopes = await getDrawScopes(pool, drawLevel, zsmId);
-      res.json({ success: true, drawLevel, zsmId, scopes });
+      const [scopes, unmapped] = await Promise.all([
+        getDrawScopes(pool, drawLevel, zsmId),
+        getUnmappedRetailers(pool, zsmId)
+      ]);
+      res.json({
+        success: true,
+        drawLevel,
+        zsmId,
+        scopes,
+        unmapped_retailers_count: unmapped.unmapped_retailers_count,
+        unmapped_coupons_count: unmapped.unmapped_coupons_count
+      });
     } catch (err: any) {
       console.error("GET /api/draw/scopes error:", err);
       res.status(500).json({ success: false, message: err.message || "Failed to fetch draw scopes" });
+    }
+  });
+
+  // 2b. List Unmapped Paid Retailers with Assigned Coupons failing unified base scope rule
+  app.get("/api/draw/unmapped-retailers", authenticateToken, async (req, res) => {
+    try {
+      const zsmId = req.query.zsmId ? Number(req.query.zsmId) : null;
+      const data = await getUnmappedRetailers(pool, zsmId);
+      res.json({ success: true, ...data });
+    } catch (err: any) {
+      console.error("GET /api/draw/unmapped-retailers error:", err);
+      res.status(500).json({ success: false, message: err.message || "Failed to fetch unmapped retailers" });
     }
   });
 
@@ -2327,9 +2364,12 @@ async function startServer() {
       if (!batchId) {
         return res.status(400).json({ success: false, message: "batchId is required" });
       }
-      const winners = await getBatchWinners(pool, batchId);
+      const [winners, proofSummary] = await Promise.all([
+        getBatchWinners(pool, batchId),
+        getBatchProofSummary(pool, batchId)
+      ]);
       const [[batchDetails]]: any = await pool.query(
-        'SELECT batch_id, draw_level, zsm_id, scope_id, scope_name, total_coupons, eligible_customers_count, total_winners_count, revealed_winners_count, status, completed_at, created_at FROM draw_batches WHERE batch_id = ?',
+        'SELECT batch_id, draw_level, zsm_id, scope_id, scope_name, total_coupons, eligible_customers_count, total_winners_count, revealed_winners_count, status, completed_at, reverted_at, reverted_by_admin_id, revert_reason, created_at FROM draw_batches WHERE batch_id = ?',
         [batchId]
       );
       const topWinner = winners[0] || null;
@@ -2337,7 +2377,18 @@ async function startServer() {
       res.json({
         success: true,
         batchId,
-        batch: batchDetails || null,
+        batch: batchDetails
+          ? {
+            ...batchDetails,
+            candidates_hash: proofSummary?.candidates_hash || null,
+            winners_hash: proofSummary?.winners_hash || null,
+            algorithm_version: proofSummary?.algorithm_version || null
+          }
+          : null,
+        proof: proofSummary,
+        candidates_hash: proofSummary?.candidates_hash || null,
+        winners_hash: proofSummary?.winners_hash || null,
+        algorithm_version: proofSummary?.algorithm_version || null,
         winners,
         wheel_segments: wheelData.segments,
         winning_index: wheelData.winningIndex,
@@ -2346,6 +2397,21 @@ async function startServer() {
     } catch (err: any) {
       console.error("GET /api/draw/batch/winners error:", err);
       res.status(500).json({ success: false, message: err.message || "Failed to fetch batch winners" });
+    }
+  });
+
+  // 5d. Verify Draw Batch Proof (Strict Super Admin Only)
+  app.get("/api/draw/batch/:batchId/verify", requireStrictSuperAdmin, async (req, res) => {
+    try {
+      const batchId = String(req.params.batchId || '').trim();
+      if (!batchId) {
+        return res.status(400).json({ success: false, message: "batchId is required" });
+      }
+      const verification = await verifyDrawBatchProof(pool, batchId);
+      res.json({ success: true, ...verification });
+    } catch (err: any) {
+      console.error("GET /api/draw/batch/:batchId/verify error:", err);
+      res.status(500).json({ success: false, message: err.message || "Failed to verify draw batch proof" });
     }
   });
 
@@ -2455,6 +2521,194 @@ async function startServer() {
       console.error("POST /api/draw/batch/revert error:", err);
       const status = (err.message && (err.message.includes('not found') || err.message.includes('already reverted') || err.message.includes('does not exist'))) ? 404 : 400;
       res.status(status).json({ success: false, message: err.message || "Failed to revert draw batch" });
+    }
+  });
+
+  // 10b. Admin Draw Revert / Reset Management Endpoints (Strictly Admin Only - No BSM/ASM/RSM/ZSM or draw_operator access)
+  app.get("/api/admin/draw-revert/batches", requireStrictSuperAdmin, async (req, res) => {
+    try {
+      const zsmId = req.query.zsmId ? Number(req.query.zsmId) : null;
+      const drawLevel = req.query.drawLevel ? String(req.query.drawLevel) : undefined;
+      const location = req.query.location ? String(req.query.location) : undefined;
+      const batchId = req.query.batchId ? String(req.query.batchId) : undefined;
+      const status = req.query.status ? String(req.query.status) : undefined;
+      const dateFrom = req.query.dateFrom ? String(req.query.dateFrom) : undefined;
+      const dateTo = req.query.dateTo ? String(req.query.dateTo) : undefined;
+      const search = req.query.search ? String(req.query.search) : undefined;
+
+      const data = await listDrawsForRevert(pool, {
+        zsmId,
+        drawLevel,
+        location,
+        batchId,
+        status,
+        dateFrom,
+        dateTo,
+        search
+      });
+      res.json(data);
+    } catch (err: any) {
+      console.error("GET /api/admin/draw-revert/batches error:", err);
+      res.status(500).json({ success: false, message: err.message || "Failed to load draw batches" });
+    }
+  });
+
+  app.get("/api/admin/draw-revert/audit-logs", requireStrictSuperAdmin, async (req, res) => {
+    try {
+      const zsmId = req.query.zsmId ? Number(req.query.zsmId) : null;
+      const drawLevel = req.query.drawLevel ? String(req.query.drawLevel) : undefined;
+      const logs = await listRevertAuditLogs(pool, { zsmId, drawLevel });
+      res.json({ success: true, logs });
+    } catch (err: any) {
+      console.error("GET /api/admin/draw-revert/audit-logs error:", err);
+      res.status(500).json({ success: false, message: err.message || "Failed to load revert audit logs" });
+    }
+  });
+
+  app.post("/api/admin/draw-revert/preview", requireStrictSuperAdmin, async (req, res) => {
+    try {
+      const { mode, batchId, zsmId, drawLevel, scopeId, scopeName } = req.body;
+      if (!mode || !['BATCH', 'LOCATION', 'LEVEL'].includes(mode)) {
+        return res.status(400).json({ success: false, message: "Invalid revert preview mode." });
+      }
+      const preview = await previewRevertOperation(pool, {
+        mode,
+        batchId,
+        zsmId: zsmId ? Number(zsmId) : undefined,
+        drawLevel,
+        scopeId: scopeId ? Number(scopeId) : undefined,
+        scopeName
+      });
+      res.json(preview);
+    } catch (err: any) {
+      console.error("POST /api/admin/draw-revert/preview error:", err);
+      res.status(400).json({ success: false, message: err.message || "Failed to build revert preview" });
+    }
+  });
+
+  app.post("/api/admin/draw-revert/execute", requireStrictSuperAdmin, async (req, res) => {
+    try {
+      const { mode, batchId, zsmId, drawLevel, scopeId, scopeName, reason } = req.body;
+      if (!mode || !['BATCH', 'LOCATION', 'LEVEL'].includes(mode)) {
+        return res.status(400).json({ success: false, message: "Invalid revert execution mode." });
+      }
+      const adminId = Number((req as any).user?.id || 1);
+      const adminIp = req.ip || req.socket.remoteAddress || '127.0.0.1';
+
+      const result = await executeRevertOperation(pool, {
+        mode,
+        batchId,
+        zsmId: zsmId ? Number(zsmId) : undefined,
+        drawLevel,
+        scopeId: scopeId ? Number(scopeId) : undefined,
+        scopeName,
+        adminId,
+        adminIp,
+        reason
+      });
+
+      for (const b of result.revertedBatches || []) {
+        io.emit('BATCH_DRAW_REVERTED', {
+          batchId: b.batch_id,
+          drawLevel: b.draw_level,
+          scopeId: b.scope_id,
+          scopeName: b.scope_name
+        });
+      }
+      io.emit('CLEAR_LIVE_SCREEN');
+
+      res.json(result);
+    } catch (err: any) {
+      console.error("POST /api/admin/draw-revert/execute error:", err);
+      const msg = String(err?.message || 'Failed to execute revert');
+      const code = msg.includes('Protected') ? 403 : msg.includes('not found') ? 404 : 400;
+      res.status(code).json({
+        success: false,
+        partial: Boolean(err?.revertedBatches?.length),
+        revertedBatches: err?.revertedBatches || [],
+        message: msg
+      });
+    }
+  });
+
+  // 10c. Admin Draw Revert — Test Coupon Assignment Endpoints (CPN-TEST-* isolated sandbox only)
+  app.get("/api/admin/draw-revert/test-coupons/overview", requireStrictSuperAdmin, async (req, res) => {
+    try {
+      const zsmId = req.query.zsmId ? Number(req.query.zsmId) : null;
+      const drawLevel = (req.query.drawLevel ? String(req.query.drawLevel) : 'BSM') as DrawLevel;
+      const scopeId = req.query.scopeId ? Number(req.query.scopeId) : null;
+      const statusFilter = (req.query.statusFilter ? String(req.query.statusFilter) : 'ALL') as any;
+      const search = req.query.search ? String(req.query.search) : undefined;
+      const limit = req.query.limit ? Number(req.query.limit) : undefined;
+
+      const data = await getTestCouponAssignmentOverview(pool, {
+        zsmId,
+        drawLevel,
+        scopeId,
+        statusFilter,
+        search,
+        limit
+      });
+      res.json(data);
+    } catch (err: any) {
+      console.error("GET /api/admin/draw-revert/test-coupons/overview error:", err);
+      res.status(500).json({ success: false, message: err.message || "Failed to load test coupon assignment overview" });
+    }
+  });
+
+  app.post("/api/admin/draw-revert/test-coupons/prepare-stock", requireStrictSuperAdmin, async (req, res) => {
+    try {
+      const { zsmId, drawLevel, scopeId, count } = req.body;
+      if (!zsmId || !drawLevel || !scopeId || !count) {
+        return res.status(400).json({ success: false, message: "zsmId, drawLevel, scopeId, and count are required." });
+      }
+      const data = await prepareTestCouponStock(pool, {
+        zsmId: Number(zsmId),
+        drawLevel: String(drawLevel) as DrawLevel,
+        scopeId: Number(scopeId),
+        count: Number(count)
+      });
+      res.json(data);
+    } catch (err: any) {
+      console.error("POST /api/admin/draw-revert/test-coupons/prepare-stock error:", err);
+      res.status(400).json({ success: false, message: err.message || "Failed to prepare CPN-TEST-* stock" });
+    }
+  });
+
+  app.post("/api/admin/draw-revert/test-coupons/assign", requireStrictSuperAdmin, async (req, res) => {
+    try {
+      const { zsmId, drawLevel, scopeId, count, couponsPerCustomer } = req.body;
+      if (!zsmId || !drawLevel || !scopeId || !count) {
+        return res.status(400).json({ success: false, message: "zsmId, drawLevel, scopeId, and count are required." });
+      }
+      const data = await assignTestCouponsToCustomers(pool, {
+        zsmId: Number(zsmId),
+        drawLevel: String(drawLevel) as DrawLevel,
+        scopeId: Number(scopeId),
+        count: Number(count),
+        couponsPerCustomer: couponsPerCustomer ? Number(couponsPerCustomer) : 1
+      });
+      res.json(data);
+    } catch (err: any) {
+      console.error("POST /api/admin/draw-revert/test-coupons/assign error:", err);
+      res.status(400).json({ success: false, message: err.message || "Failed to assign CPN-TEST-* coupons" });
+    }
+  });
+
+  app.post("/api/admin/draw-revert/test-coupons/cleanup", requireStrictSuperAdmin, async (req, res) => {
+    try {
+      const { zsmId, drawLevel, scopeId, mode } = req.body;
+      const cleanupMode = mode === 'PURGE_UNASSIGNED' ? 'PURGE_UNASSIGNED' : 'RELEASE_TO_STOCK';
+      const data = await cleanupTestCouponAllocations(pool, {
+        zsmId: zsmId ? Number(zsmId) : null,
+        drawLevel: drawLevel ? (String(drawLevel) as DrawLevel) : undefined,
+        scopeId: scopeId ? Number(scopeId) : null,
+        mode: cleanupMode
+      });
+      res.json(data);
+    } catch (err: any) {
+      console.error("POST /api/admin/draw-revert/test-coupons/cleanup error:", err);
+      res.status(400).json({ success: false, message: err.message || "Failed to reset test coupon allocations" });
     }
   });
 
@@ -9840,7 +10094,10 @@ WHERE r.id = ?
           COALESCE(b.draw_level, 'BSM') AS draw_level,
           COALESCE(b.scope_name, loc.location_name, 'General') AS location_name,
           hu.name AS zsm_name,
-          hu.full_name AS zsm_full_name
+          hu.full_name AS zsm_full_name,
+          dbp.candidates_hash,
+          dbp.winners_hash,
+          dbp.algorithm_version
 
         FROM winners w
         JOIN customers c ON c.id = w.customer_id
@@ -9849,6 +10106,7 @@ WHERE r.id = ?
         JOIN prizes p ON p.id = w.prize_id
         LEFT JOIN coupons cp ON cp.id = w.coupon_id
         LEFT JOIN draw_batches b ON b.batch_id = w.batch_id
+        LEFT JOIN draw_batch_proofs dbp ON dbp.batch_id = w.batch_id
         LEFT JOIN locations loc ON loc.id = COALESCE(b.scope_id, r.location_id)
         LEFT JOIN hierarchy_users hu ON hu.id = b.zsm_id
         ${whereSql}

@@ -1,8 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
-  Award,
   Trophy,
-  ShieldCheck,
   CheckCircle2,
   Lock,
   Play,
@@ -10,27 +8,25 @@ import {
   LogOut,
   ChevronRight,
   ArrowRight,
-  Sparkles,
   MapPin,
-  Gift,
-  Ticket,
-  Users,
   AlertCircle,
   Volume2,
   VolumeX,
   Maximize2,
   Minimize2,
-  RefreshCw
+  Store,
+  Ticket,
+  Gift,
+  X
 } from 'lucide-react';
 import SpinWheel, { WheelSegment } from '../../components/draw/SpinWheel';
 import Confetti from '../../components/draw/Confetti';
-import { resolvePrizeImage } from '../LiveScreen';
 
 export type DrawLevel = 'BSM' | 'ASM' | 'RSM' | 'ZSM';
 
 export interface WorkflowOperator {
   id: number;
-  role: 'BSM' | 'ASM' | 'RSM' | 'ZSM' | 'ADMIN';
+  role: 'BSM' | 'ASM' | 'RSM' | 'ZSM' | 'ADMIN' | 'draw_operator';
   name: string;
   fullName: string;
   phone: string;
@@ -52,9 +48,8 @@ export interface LocationItem {
   total_gifts: number;
   is_completed: boolean;
   is_eligible: boolean;
-  completed_at?: string | null;
-  batch_id?: string | null;
-  winners_count?: number;
+  active_batch?: any | null;
+  completed_batch?: any | null;
 }
 
 export interface ScopeItem {
@@ -75,6 +70,9 @@ export interface WorkflowStatus {
   zsmId: number;
   currentActiveLevel: DrawLevel;
   allLevelsCompleted: boolean;
+  unmapped_retailers_count?: number;
+  unmapped_coupons_count?: number;
+  unmapped_retailers?: any[];
   bsm: {
     isCompleted: boolean;
     totalEligible: number;
@@ -87,6 +85,7 @@ export interface WorkflowStatus {
     isCompleted: boolean;
     canAdvance: boolean;
     lockReason: string | null;
+    completedCount: number;
     scopes: ScopeItem[];
     pendingScopes: ScopeItem[];
   };
@@ -94,6 +93,7 @@ export interface WorkflowStatus {
     isCompleted: boolean;
     canAdvance: boolean;
     lockReason: string | null;
+    completedCount: number;
     scopes: ScopeItem[];
     pendingScopes: ScopeItem[];
   };
@@ -101,7 +101,9 @@ export interface WorkflowStatus {
     isCompleted: boolean;
     canAdvance: boolean;
     lockReason: string | null;
-    completedBatch: any | null;
+    completedCount: number;
+    scopes: ScopeItem[];
+    pendingScopes: ScopeItem[];
   };
 }
 
@@ -161,27 +163,48 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
   const [authError, setAuthError] = useState<string>('');
   const [authLoading, setAuthLoading] = useState<boolean>(false);
 
-  // --- WORKFLOW DATA STATE ---
+  // --- SEQUENTIAL WORKFLOW DATA ---
   const [activeLevel, setActiveLevel] = useState<DrawLevel>('BSM');
   const [status, setStatus] = useState<WorkflowStatus | null>(null);
-  const [statusLoading, setStatusLoading] = useState<boolean>(true);
+  const [statusLoading, setStatusLoading] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string>('');
 
-  // --- SELECTION STATE ---
-  const [selectedLocationId, setSelectedLocationId] = useState<number | null>(null);
+  // --- POPUP & SELECTION STATE ---
+  const [showLocationPopup, setShowLocationPopup] = useState<boolean>(false);
   const [selectedScopeId, setSelectedScopeId] = useState<number | null>(null);
+  const [popupPrizesPreview, setPopupPrizesPreview] = useState<any[]>([]);
+  const [startingBatch, setStartingBatch] = useState<boolean>(false);
 
-  // --- LIVE DRAW VIEW STATE ---
-  const [isLivePresentation, setIsLivePresentation] = useState<boolean>(false);
-  const [isExecutingDraw, setIsExecutingDraw] = useState<boolean>(false);
-  const [drawResult, setDrawResult] = useState<any | null>(null);
+  // --- ACTIVE LOCATION / BATCH DRAW STATE ---
+  const [activeScope, setActiveScope] = useState<{
+    drawLevel: DrawLevel;
+    scopeId: number;
+    scopeName: string;
+    bsmName?: string | null;
+  } | null>(null);
+  const [prizesList, setPrizesList] = useState<any[]>([]);
+  const [activeBatch, setActiveBatch] = useState<{
+    batchId: string;
+    totalWinnersCount: number;
+    revealedWinnersCount: number;
+    currentWinner: any | null;
+    revealedWinners: any[];
+    isCompleted: boolean;
+  } | null>(null);
 
-  // --- WHEEL STATE ---
-  const [wheelSegments, setWheelSegments] = useState<WheelSegment[]>([]);
+  // --- PRESENTATION SCREENS: SELECTING_LOCATION vs WHEEL_READY vs WINNERS_SCREEN ---
+  type PresentationStage = 'SELECTING_LOCATION' | 'WHEEL_READY' | 'WINNERS_SCREEN';
+  const [stage, setStage] = useState<PresentationStage>('SELECTING_LOCATION');
+  const [wheelSegments, setWheelSegments] = useState<WheelSegment[]>(DEFAULT_SEGMENTS);
   const [winningIndex, setWinningIndex] = useState<number>(0);
   const [isSpinning, setIsSpinning] = useState<boolean>(false);
-  const [hasLanded, setHasLanded] = useState<boolean>(false);
+  const [isFinalizingDraw, setIsFinalizingDraw] = useState<boolean>(false);
+  const [loadingNext, setLoadingNext] = useState<boolean>(false);
   const [showConfetti, setShowConfetti] = useState<boolean>(false);
+  const [actionLoading, setActionLoading] = useState<boolean>(false);
+
+  // Duplicate-execution / double-click mutex
+  const drawExecutionLockRef = useRef<boolean>(false);
 
   // Audio & Fullscreen
   const [isMuted, setIsMuted] = useState<boolean>(false);
@@ -189,31 +212,72 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
   const tickAudioRef = useRef<HTMLAudioElement | null>(null);
   const winAudioRef = useRef<HTMLAudioElement | null>(null);
 
-  // Sound effects helper
-  const playSound = useCallback((type: 'tick' | 'win') => {
-    if (isMuted) return;
-    try {
-      if (type === 'win') {
-        if (!winAudioRef.current) winAudioRef.current = new Audio('/sounds/win.mp3');
-        winAudioRef.current.currentTime = 0;
-        winAudioRef.current.play().catch(() => {});
-      } else if (type === 'tick') {
-        if (!tickAudioRef.current) tickAudioRef.current = new Audio('/sounds/tick.mp3');
-        tickAudioRef.current.currentTime = 0;
-        tickAudioRef.current.play().catch(() => {});
-      }
-    } catch {
-      // Audio autoplay policy fallback
-    }
-  }, [isMuted]);
+  // Determine active prize and Thar special exception
+  const activePrizeName =
+    activeBatch?.currentWinner?.prize_name ||
+    activeBatch?.revealedWinners?.[0]?.prize_name ||
+    prizesList[0]?.name ||
+    (activeLevel === 'ASM' ? 'Honda Activa' : activeLevel === 'RSM' ? 'Maruti Alto Car' : 'Lucky Draw Prize');
 
-  // Fullscreen toggle
+  const isTharPrize = [
+    activePrizeName,
+    activeBatch?.currentWinner?.prize_name,
+    prizesList[0]?.name
+  ]
+    .filter(Boolean)
+    .some((name) => String(name).toLowerCase().includes('thar'));
+
+  // Responsive large TV/projector wheel sizing centered in viewport
+  const [wheelSize, setWheelSize] = useState<number>(480);
+  useEffect(() => {
+    const updateSize = () => {
+      if (typeof window === 'undefined') return;
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      // Reserve extra vertical space ONLY when Thar slot-machine is displayed
+      const reservedVertical = isTharPrize ? 360 : 225;
+      const availableHeight = Math.max(220, h - reservedVertical);
+
+      if (w < 640) {
+        setWheelSize(Math.max(220, Math.min(w - 40, availableHeight, 340)));
+      } else if (w < 1024) {
+        setWheelSize(Math.max(260, Math.min(w * 0.55, availableHeight, 440)));
+      } else {
+        const maxFromWidth = Math.min(w * 0.44, 620);
+        setWheelSize(Math.max(260, Math.min(maxFromWidth, availableHeight)));
+      }
+    };
+    updateSize();
+    window.addEventListener('resize', updateSize);
+    return () => window.removeEventListener('resize', updateSize);
+  }, [isTharPrize]);
+
+  const playSound = useCallback(
+    (type: 'tick' | 'win') => {
+      if (isMuted) return;
+      try {
+        if (type === 'win') {
+          if (!winAudioRef.current) winAudioRef.current = new Audio('/sounds/win.mp3');
+          winAudioRef.current.currentTime = 0;
+          winAudioRef.current.play().catch(() => { });
+        } else if (type === 'tick') {
+          if (!tickAudioRef.current) tickAudioRef.current = new Audio('/sounds/tick.mp3');
+          tickAudioRef.current.currentTime = 0;
+          tickAudioRef.current.play().catch(() => { });
+        }
+      } catch {
+        // Ignore audio autoplay fallback
+      }
+    },
+    [isMuted]
+  );
+
   const toggleFullscreen = () => {
     if (!document.fullscreenElement) {
-      document.documentElement.requestFullscreen().catch(() => {});
+      document.documentElement.requestFullscreen().catch(() => { });
       setIsFullscreen(true);
     } else if (document.exitFullscreen) {
-      document.exitFullscreen().catch(() => {});
+      document.exitFullscreen().catch(() => { });
       setIsFullscreen(false);
     }
   };
@@ -625,8 +689,8 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
           <div className="absolute top-0 left-0 right-0 h-1.5 bg-gradient-to-r from-[#f59e0b] via-[#fbbf24] to-[#f59e0b]" />
 
           <div className="text-center mb-6">
-            <div className="inline-flex p-3 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-400 mb-3 shadow-inner">
-              <Trophy className="w-8 h-8 text-[#fbbf24] animate-pulse" />
+            <div className="inline-flex p-3 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-400 mb-3">
+              <Trophy className="w-8 h-8 text-[#fbbf24]" />
             </div>
             <h1 className="text-2xl font-black tracking-wide text-transparent bg-clip-text bg-gradient-to-r from-amber-200 via-amber-400 to-amber-100">
               DHANLAKSHMI MAHAEVENTS
@@ -659,294 +723,212 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
             >
               {authLoading ? (
                 <>
-                  <RotateCw className="w-4 h-4 animate-spin text-slate-900" />
-                  <span>Verifying Credentials...</span>
+                  <RotateCw className="w-4 h-4 animate-spin text-slate-950" />
+                  <span>VERIFYING...</span>
                 </>
               ) : (
-                <>
-                  <ShieldCheck className="w-5 h-5 text-slate-900" />
-                  <span>AUTHENTICATE & ENTER DRAW</span>
-                </>
+                <span>ENTER DRAW</span>
               )}
             </button>
           </form>
-
-          {/* Quick Demo Access Badges */}
-          <div className="mt-6 pt-4 border-t border-slate-800 text-center">
-            <span className="text-[11px] text-slate-400 block mb-2 font-medium">
-              Authorized Test Operators (Click for Instant Access):
-            </span>
-            <div className="flex flex-wrap gap-2 justify-center">
-              <button
-                type="button"
-                onClick={() => handleAuthenticate(undefined, '413401', '8888787242')}
-                className="text-[11px] px-2.5 py-1 bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border border-amber-500/30 rounded-lg transition-colors"
-              >
-                BSM Vaijnath (Barshi 1)
-              </button>
-              <button
-                type="button"
-                onClick={() => handleAuthenticate(undefined, '415110', '9545038010')}
-                className="text-[11px] px-2.5 py-1 bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border border-amber-500/30 rounded-lg transition-colors"
-              >
-                BSM Pankaj (Karad 2)
-              </button>
-              <button
-                type="button"
-                onClick={() => handleAuthenticate(undefined, 'START123')}
-                className="text-[11px] px-2.5 py-1 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 rounded-lg transition-colors"
-              >
-                Super Admin (START123)
-              </button>
-            </div>
-          </div>
         </div>
       </div>
     );
   }
 
-  // Selected Location Record (BSM)
-  const selectedLocation = status?.bsm?.pendingLocations?.find(
-    (l) => l.location_id === selectedLocationId
-  ) || status?.bsm?.pendingLocations?.[0] || null;
+  // Pending list for active level
+  const pendingItems: any[] = getPendingForLevel(status, activeLevel);
+  const selectedItem =
+    pendingItems.find((item) => getIdForLevelItem(item, activeLevel) === selectedScopeId) || pendingItems[0] || null;
 
-  // Selected Scope Record (ASM / RSM)
-  const currentPendingScopes =
-    activeLevel === 'ASM'
-      ? status?.asm?.pendingScopes || []
-      : activeLevel === 'RSM'
-      ? status?.rsm?.pendingScopes || []
-      : [];
+  const isCurrentLevelCompleted =
+    (activeLevel === 'BSM' && status?.bsm.isCompleted) ||
+    (activeLevel === 'ASM' && status?.asm.isCompleted) ||
+    (activeLevel === 'RSM' && status?.rsm.isCompleted) ||
+    (activeLevel === 'ZSM' && status?.zsm.isCompleted);
 
-  const selectedUpperScope = currentPendingScopes.find((s) => s.scope_id === selectedScopeId) || currentPendingScopes[0] || null;
+  const nextSequentialLevel: DrawLevel | null =
+    activeLevel === 'BSM' ? 'ASM' : activeLevel === 'ASM' ? 'RSM' : activeLevel === 'RSM' ? 'ZSM' : null;
 
-  // --- RENDER 3: FULL-SCREEN LIVE DRAW PRESENTATION ---
-  if (isLivePresentation && drawResult) {
-    const featuredWinner = drawResult.featured_winner || drawResult.winners?.[0] || null;
-    const allWinners = drawResult.winners || [];
-    const prizeGroup = drawResult.grouped_by_prize?.[0] || null;
-    const prizeName = prizeGroup?.prize_name || drawResult.prize_name || 'Official Prize';
-    const prizeImage = resolvePrizeImage(prizeName);
+  const winnersList: any[] = activeBatch?.revealedWinners || [];
+  const totalDeclared = activeBatch?.revealedWinnersCount || winnersList.length;
+  const totalAllocated = activeBatch?.totalWinnersCount || winnersList.length;
 
-    return (
-      <div className="fixed inset-0 z-50 bg-[#040810] text-white flex flex-col overflow-hidden select-none">
-        {/* Confetti Explosion upon Landing */}
-        {showConfetti && <Confetti />}
+  // Deterministic responsive grid modifier class matching viewport rules (2 cols @1280/1366, 3 @1600, 4 @1920)
+  const winnerGridClass =
+    winnersList.length <= 1
+      ? 'winners-card-grid winners-card-grid--single'
+      : winnersList.length === 2
+        ? 'winners-card-grid winners-card-grid--two'
+        : winnersList.length === 3
+          ? 'winners-card-grid winners-card-grid--three'
+          : 'winners-card-grid';
 
-        {/* Top Broadcast Status Bar */}
-        <header className="h-16 px-6 bg-gradient-to-r from-[#0a1424] via-[#102038] to-[#0a1424] border-b border-amber-500/30 flex items-center justify-between shadow-lg">
-          <div className="flex items-center gap-3">
-            <span className="px-3 py-1 rounded-full text-xs font-black uppercase tracking-wider bg-amber-500 text-slate-950 shadow-md">
-              {drawResult.draw_level} LEVEL DRAW
-            </span>
-            <div className="flex items-center gap-2 text-amber-200">
-              <MapPin className="w-4 h-4 text-amber-400" />
-              <span className="font-extrabold text-base tracking-wide">
-                {drawResult.scope_name}
+  // --- RENDER 2: DEDICATED FULL-SCREEN DRAW INTERFACE (WHEEL-ONLY OR FULL-SCREEN WINNERS) ---
+  return (
+    <div className="fixed inset-0 w-screen h-screen bg-[#040810] text-white flex flex-col overflow-hidden select-none">
+      {showConfetti && <Confetti />}
+
+      {/* Minimal Uncluttered Top Bar */}
+      <header className="h-14 shrink-0 px-4 lg:px-8 bg-gradient-to-r from-[#070f1d] via-[#0d1c33] to-[#070f1d] border-b border-amber-500/25 flex items-center justify-between gap-3">
+        <div className="flex items-center gap-3 min-w-0">
+          <span className="px-3 py-1 rounded-full text-xs font-black uppercase tracking-wider bg-amber-500 text-slate-950 shadow shrink-0">
+            {activeLevel} LEVEL
+          </span>
+
+          {stage === 'WHEEL_READY' && activeScope && (
+            <div className="flex items-center gap-2 text-amber-100 min-w-0">
+              <MapPin className="w-4 h-4 text-amber-400 shrink-0" />
+              <span className="font-black text-base lg:text-lg tracking-wide truncate">
+                {activeScope.scopeName}
               </span>
             </div>
-            <span className="text-xs text-slate-400 font-mono">
-              (Batch: {drawResult.batch_id})
-            </span>
-          </div>
-
-          <div className="flex items-center gap-3">
-            <button
-              onClick={() => setIsMuted(!isMuted)}
-              className="p-2 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-slate-300 border border-slate-700"
-              title={isMuted ? 'Unmute Sound' : 'Mute Sound'}
-            >
-              {isMuted ? <VolumeX className="w-4 h-4 text-red-400" /> : <Volume2 className="w-4 h-4 text-amber-400" />}
-            </button>
-            <button
-              onClick={toggleFullscreen}
-              className="p-2 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-slate-300 border border-slate-700"
-              title="Toggle Fullscreen"
-            >
-              {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
-            </button>
-          </div>
-        </header>
-
-        {/* Central Stage: 3-Column Layout (Prize Showcase | Spin Wheel | Winner Showcase) */}
-        <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-6 p-6 items-center overflow-y-auto">
-          {/* Left Column: Prize Showcase */}
-          <div className="lg:col-span-3 flex flex-col items-center justify-center p-6 bg-gradient-to-b from-[#0f1d33] to-[#0a1322] border border-amber-500/30 rounded-3xl shadow-xl">
-            <span className="text-xs font-black uppercase tracking-widest text-amber-400 mb-2">
-              APPLICABLE PRIZE
-            </span>
-            <div className="w-36 h-36 rounded-2xl bg-slate-900/80 border border-amber-500/40 p-2 flex items-center justify-center overflow-hidden shadow-inner my-2">
-              <img
-                src={prizeImage}
-                alt={prizeName}
-                className="w-full h-full object-contain filter drop-shadow-lg"
-                onError={(e) => {
-                  (e.target as any).src = '/images/prizes/gift.png';
-                }}
-              />
-            </div>
-            <h3 className="text-xl font-black text-center text-amber-200 mt-2">
-              {prizeName}
-            </h3>
-            <div className="mt-2 px-3 py-1 bg-amber-500/10 border border-amber-500/30 rounded-full text-xs font-bold text-amber-300">
-              Total Winners in Batch: {drawResult.total_winners_count}
-            </div>
-          </div>
-
-          {/* Center Column: The Authoritative Spin Wheel */}
-          <div className="lg:col-span-5 flex flex-col items-center justify-center py-2">
-            <div className="relative">
-              <SpinWheel
-                segments={wheelSegments}
-                winningIndex={winningIndex}
-                isSpinning={isSpinning}
-                onSpinEnd={handleSpinEnd}
-                prizeName={prizeName}
-                size={440}
-                spinDurationMs={25000}
-                variant="broadcast"
-                showSlotMachine={true}
-                winningLoanNumber={featuredWinner?.loan_number || featuredWinner?.coupon_id}
-                winnerCustomerName={featuredWinner?.customer_name}
-              />
-            </div>
-            <div className="mt-4 text-center">
-              {isSpinning ? (
-                <span className="text-sm font-bold text-amber-300 animate-pulse flex items-center justify-center gap-2">
-                  <RotateCw className="w-4 h-4 animate-spin text-amber-400" />
-                  DETERMINING LUCKY WINNER (25s Spin)...
-                </span>
-              ) : hasLanded ? (
-                <span className="text-sm font-black text-emerald-400 flex items-center justify-center gap-1.5">
-                  <CheckCircle2 className="w-5 h-5 text-emerald-400" />
-                  WINNER CONFIRMED & RECORDED ON DATABASE
-                </span>
-              ) : (
-                <span className="text-sm text-slate-400">
-                  Preparing Draw Wheel...
-                </span>
-              )}
-            </div>
-          </div>
-
-          {/* Right Column: Revealed Winner Showcase */}
-          <div className="lg:col-span-4 flex flex-col justify-center h-full">
-            {hasLanded && featuredWinner ? (
-              <div className="p-6 bg-gradient-to-b from-[#142640] via-[#0d1a2d] to-[#09111e] border-2 border-amber-400 rounded-3xl shadow-2xl relative overflow-hidden animate-fadeIn">
-                <div className="absolute top-0 left-0 right-0 h-1.5 bg-gradient-to-r from-amber-400 via-yellow-300 to-amber-500" />
-                <div className="text-center mb-4">
-                  <span className="inline-block px-3 py-1 bg-amber-400 text-slate-950 font-black text-xs uppercase tracking-widest rounded-full shadow mb-2">
-                    WINNER DECLARED
-                  </span>
-                  <h2 className="text-2xl font-black text-transparent bg-clip-text bg-gradient-to-r from-amber-200 via-amber-400 to-yellow-100">
-                    {featuredWinner.customer_name || 'Dhanlakshmi Lucky Customer'}
-                  </h2>
-                </div>
-
-                <div className="space-y-3 bg-slate-950/60 p-4 rounded-2xl border border-amber-500/20 font-mono text-sm">
-                  <div className="flex justify-between items-center pb-2 border-b border-slate-800">
-                    <span className="text-slate-400 text-xs uppercase tracking-wider">Coupon ID:</span>
-                    <span className="font-bold text-amber-300 text-base">{featuredWinner.coupon_id}</span>
-                  </div>
-                  <div className="flex justify-between items-center pb-2 border-b border-slate-800">
-                    <span className="text-slate-400 text-xs uppercase tracking-wider">Loan / App No:</span>
-                    <span className="font-bold text-white text-base">{featuredWinner.loan_number || 'N/A'}</span>
-                  </div>
-                  <div className="flex justify-between items-center">
-                    <span className="text-slate-400 text-xs uppercase tracking-wider">Retailer / Shop:</span>
-                    <span className="font-semibold text-slate-300 text-xs truncate max-w-[180px]">{featuredWinner.shop_name || 'Dhanlakshmi Retailer'}</span>
-                  </div>
-                </div>
-
-                {/* Multi-winner list if total winners > 1 */}
-                {allWinners.length > 1 && (
-                  <div className="mt-4 pt-3 border-t border-slate-800">
-                    <div className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-2">
-                      All Declared Winners ({allWinners.length}):
-                    </div>
-                    <div className="max-h-36 overflow-y-auto space-y-1.5 pr-1">
-                      {allWinners.map((w: any, idx: number) => (
-                        <div key={idx} className="p-2 bg-slate-900/80 rounded-xl text-xs flex justify-between items-center border border-slate-800">
-                          <span className="font-medium text-amber-200">#{idx + 1} {w.customer_name}</span>
-                          <span className="font-mono text-slate-400">{w.coupon_id}</span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </div>
-            ) : (
-              <div className="p-8 bg-slate-900/40 border border-slate-800 rounded-3xl text-center text-slate-500">
-                <Trophy className="w-12 h-12 text-slate-700 mx-auto mb-3 animate-pulse" />
-                <h4 className="text-base font-bold text-slate-400">Awaiting Wheel Deceleration</h4>
-                <p className="text-xs text-slate-500 mt-1">
-                  The verified winner details will reveal immediately upon landing.
-                </p>
-              </div>
-            )}
-          </div>
+          )}
         </div>
 
-        {/* Bottom Action Footer with NEXT DRAW Button */}
-        <footer className="h-20 px-8 bg-gradient-to-r from-[#0a1424] via-[#0d1c33] to-[#0a1424] border-t border-amber-500/30 flex items-center justify-between">
-          <div className="text-xs text-slate-400 font-medium">
-            Operator: <span className="font-bold text-amber-300">{operator.fullName} ({operator.role})</span>
-          </div>
+        <div className="flex items-center gap-2 shrink-0">
+          {!isSpinning && !isFinalizingDraw && stage === 'WHEEL_READY' && (
+            <button
+              type="button"
+              onClick={() => setShowLocationPopup(true)}
+              className="px-3 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+            >
+              <MapPin className="w-3.5 h-3.5" />
+              <span>{activeLevel === 'BSM' ? 'Locations' : `${activeLevel} Scopes`}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setIsMuted(!isMuted)}
+            className="p-2 rounded-xl bg-slate-800/70 hover:bg-slate-700 text-slate-300 border border-slate-700 cursor-pointer"
+            title={isMuted ? 'Unmute Sound' : 'Mute Sound'}
+          >
+            {isMuted ? <VolumeX className="w-4 h-4 text-red-400" /> : <Volume2 className="w-4 h-4 text-amber-400" />}
+          </button>
+          <button
+            type="button"
+            onClick={toggleFullscreen}
+            className="p-2 rounded-xl bg-slate-800/70 hover:bg-slate-700 text-slate-300 border border-slate-700 cursor-pointer"
+            title="Toggle Fullscreen"
+          >
+            {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+          </button>
+          <button
+            type="button"
+            onClick={handleExitDraw}
+            className="p-2 rounded-xl bg-slate-800/70 hover:bg-red-950/60 text-slate-300 hover:text-red-300 border border-slate-700 cursor-pointer"
+            title="Lock Draw Screen"
+          >
+            <LogOut className="w-4 h-4" />
+          </button>
+        </div>
+      </header>
 
-          <div>
-            {hasLanded ? (
-              <button
-                onClick={handleNextDraw}
-                className="px-8 py-3.5 rounded-2xl font-black text-slate-950 bg-gradient-to-r from-amber-400 via-amber-300 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-base shadow-xl shadow-amber-500/30 flex items-center gap-2 transform hover:scale-105 active:scale-95 transition-all"
-              >
-                <span>NEXT DRAW</span>
-                <ArrowRight className="w-5 h-5" />
-              </button>
-            ) : (
-              <div className="px-6 py-3 rounded-xl bg-slate-800/80 border border-slate-700 text-xs font-bold text-slate-400">
-                Draw in progress... Please wait for wheel to complete
+      {/* Error Bar if any */}
+      {errorMessage && (
+        <div className="mx-6 mt-3 p-3 bg-red-950/85 border border-red-500/50 rounded-xl text-red-200 text-xs sm:text-sm flex items-center justify-between shrink-0 z-30">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 text-red-400 shrink-0" />
+            <span>{errorMessage}</span>
+          </div>
+          <button type="button" onClick={() => setErrorMessage('')} className="text-red-300 hover:text-white cursor-pointer">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {/* VIEW A: SEPARATE FULL-SCREEN WINNERS DECLARED PAGE (WHEEL HIDDEN) */}
+      {stage === 'WINNERS_SCREEN' && activeBatch?.isCompleted ? (
+        <div
+          id="fullscreen-winners-page"
+          className="flex-1 min-h-0 flex flex-col bg-gradient-to-b from-[#071122] via-[#050b16] to-[#03060c]"
+        >
+          {/* Celebration Header */}
+          <div className="shrink-0 px-6 lg:px-12 pt-5 pb-4 border-b border-amber-500/20 flex flex-col sm:flex-row items-center justify-between gap-4 bg-[#081326]/70">
+            <div className="flex items-center gap-4 text-center sm:text-left">
+              <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl bg-gradient-to-br from-amber-400 to-amber-600 text-slate-950 flex items-center justify-center shadow-lg shadow-amber-500/30 shrink-0">
+                <Trophy className="w-7 h-7 sm:w-8 sm:h-8" />
               </div>
-            )}
-          </div>
-        </footer>
-      </div>
-    );
-  }
+              <div>
+                <h1 className="text-2xl sm:text-3xl lg:text-4xl font-black tracking-wide text-transparent bg-clip-text bg-gradient-to-r from-amber-200 via-amber-400 to-yellow-100 uppercase">
+                  WINNERS DECLARED
+                </h1>
+                <p className="text-sm sm:text-base font-bold text-slate-300 mt-0.5">
+                  {activeScope?.scopeName}
+                  {activeScope?.bsmName ? ` • BSM: ${activeScope.bsmName}` : ''}
+                </p>
+              </div>
+            </div>
 
-  // --- RENDER 4: LEVEL COMPLETION SCREENS ---
-  if (status?.allLevelsCompleted) {
-    return (
-      <div className="min-h-screen bg-gradient-to-br from-[#060d1a] via-[#0c1829] to-[#040810] text-white flex items-center justify-center p-6">
-        <div className="w-full max-w-2xl bg-gradient-to-b from-[#132238] to-[#0d1726] border-2 border-amber-400/60 rounded-3xl p-10 shadow-2xl text-center relative overflow-hidden">
-          <div className="w-20 h-20 rounded-full bg-gradient-to-tr from-amber-500 to-yellow-300 text-slate-950 flex items-center justify-center mx-auto mb-6 shadow-xl shadow-amber-500/30">
-            <Trophy className="w-10 h-10" />
+            <div className="px-5 py-2.5 rounded-2xl bg-emerald-500/15 border border-emerald-400/40 text-center shrink-0">
+              <span className="block text-[11px] font-bold uppercase tracking-widest text-emerald-300">
+                Total Gifts Declared
+              </span>
+              <span className="text-2xl sm:text-3xl font-black text-white font-mono">
+                {totalDeclared} / {totalAllocated}
+              </span>
+            </div>
           </div>
-          <span className="px-4 py-1.5 bg-emerald-500/20 border border-emerald-500/40 rounded-full text-emerald-300 font-black text-xs uppercase tracking-widest">
-            ALL LEVELS EXECUTED
-          </span>
-          <h1 className="text-3xl font-black text-transparent bg-clip-text bg-gradient-to-r from-amber-200 via-amber-400 to-yellow-100 mt-4 mb-2">
-            ALL DRAW LEVELS COMPLETED!
-          </h1>
-          <p className="text-slate-300 text-sm max-w-md mx-auto mb-8">
-            All BSM locations, ASM Gold draws, RSM Platinum draws, and ZSM Diamond draws have been officially declared and recorded in the database.
-          </p>
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 mb-8">
-            <div className="p-4 bg-slate-900/60 rounded-2xl border border-slate-800">
-              <span className="block text-2xl font-black text-amber-400">{status.bsm.completedCount}</span>
-              <span className="text-[11px] text-slate-400 uppercase font-bold">BSM Locations</span>
-            </div>
-            <div className="p-4 bg-slate-900/60 rounded-2xl border border-slate-800">
-              <span className="block text-2xl font-black text-amber-400">{status.asm.scopes.length}</span>
-              <span className="text-[11px] text-slate-400 uppercase font-bold">ASM Draws</span>
-            </div>
-            <div className="p-4 bg-slate-900/60 rounded-2xl border border-slate-800">
-              <span className="block text-2xl font-black text-amber-400">{status.rsm.scopes.length}</span>
-              <span className="text-[11px] text-slate-400 uppercase font-bold">RSM Draws</span>
-            </div>
-            <div className="p-4 bg-slate-900/60 rounded-2xl border border-slate-800">
-              <span className="block text-2xl font-black text-amber-400">1</span>
-              <span className="text-[11px] text-slate-400 uppercase font-bold">ZSM Draw</span>
+          {/* Complete Winners List Grid — Readable from a Distance */}
+          <div className="flex-1 min-h-0 w-full overflow-y-auto overflow-x-hidden px-4 sm:px-8 lg:px-10 py-5">
+            <div className={winnerGridClass}>
+              {winnersList.map((w: any, idx: number) => (
+                <div
+                  key={w.id || `${w.coupon_id}-${idx}`}
+                  className="winner-card w-full min-w-0 h-full bg-gradient-to-br from-[#10223d] via-[#0c1a30] to-[#081120] border border-amber-500/40 rounded-2xl p-4 sm:p-5 shadow-xl flex flex-col justify-between gap-3"
+                >
+                  {/* Top Row: WINNER #Badge + Unwrapped Coupon ID */}
+                  <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-amber-500/20 min-w-0">
+                    <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-black tracking-wider bg-gradient-to-r from-amber-400 to-amber-500 text-slate-950 whitespace-nowrap shrink-0 shadow-sm">
+                      WINNER #{w.reveal_order || idx + 1}
+                    </span>
+
+                    <div className="px-3 py-1 rounded-xl bg-amber-500/15 border border-amber-400/40 text-amber-300 font-mono font-bold text-xs sm:text-sm whitespace-nowrap shrink-0 flex items-center gap-1.5">
+                      <Ticket className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                      <span>{w.coupon_id}</span>
+                    </div>
+                  </div>
+
+                  {/* Middle Section: Full-Width Customer Name + Location Name */}
+                  <div className="min-w-0 w-full space-y-1.5">
+                    <h2
+                      className="text-lg sm:text-xl font-black text-white leading-snug whitespace-normal"
+                      style={{ wordBreak: 'normal', overflowWrap: 'normal' }}
+                    >
+                      {w.customer_name || 'Dhanlakshmi Customer'}
+                    </h2>
+
+                    <div className="flex items-center gap-1.5 text-xs sm:text-sm text-slate-300 font-medium min-w-0">
+                      <MapPin className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                      <span className="truncate">
+                        {w.location_name || activeScope?.scopeName || 'Location'}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Bottom Row: Prize Name + Retailer Shop */}
+                  <div className="pt-2.5 border-t border-slate-800/90 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm min-w-0">
+                    <div className="flex items-center gap-1.5 font-extrabold text-emerald-300 min-w-0">
+                      <Gift className="w-4 h-4 text-emerald-400 shrink-0" />
+                      <span className="whitespace-normal">{w.prize_name || activePrizeName}</span>
+                    </div>
+
+                    {w.shop_name && (
+                      <div className="flex items-center gap-1.5 text-slate-400 font-medium min-w-0 max-w-full">
+                        <Store className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                        <span className="truncate">{w.shop_name}</span>
+                      </div>
+                    )}
+                  </div>
+
+                  {isTharPrize && w.loan_number && (
+                    <div className="pt-2 border-t border-slate-800/60 text-xs sm:text-sm font-mono text-amber-200">
+                      Official Loan No: <strong className="text-white">{w.loan_number}</strong>
+                    </div>
+                  )}
+                </div>
+              ))}
             </div>
           </div>
 
@@ -1308,65 +1290,10 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                   </div>
                 )}
               </div>
-
-              {selectedUpperScope && (
-                <button
-                  type="button"
-                  onClick={() => handleStartUpperDraw('RSM', selectedUpperScope.scope_id)}
-                  disabled={isExecutingDraw}
-                  className="w-full py-4 px-6 rounded-2xl font-black text-slate-950 bg-gradient-to-r from-amber-400 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-lg shadow-xl shadow-amber-500/30 flex items-center justify-center gap-3"
-                >
-                  <Play className="w-6 h-6 fill-slate-950 text-slate-950" />
-                  <span>START RSM DRAW FOR {selectedUpperScope.scope_name}</span>
-                </button>
-              )}
-            </div>
-          )}
-
-          {/* ZSM LEVEL SELECTION */}
-          {activeLevel === 'ZSM' && (
-            <div className="space-y-6">
-              <div className="p-6 bg-slate-900/60 rounded-2xl border border-amber-500/30 text-center">
-                <Trophy className="w-12 h-12 text-amber-400 mx-auto mb-2" />
-                <h3 className="text-xl font-black text-amber-200">ZSM Diamond Draw (117 Prizes)</h3>
-                <p className="text-xs text-slate-400 mt-1">
-                  Grand Finale Draw including Mahindra Thar, Bikes, Appliances, and Mega Prizes.
-                </p>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => handleStartUpperDraw('ZSM', operator.zsmId || 472)}
-                disabled={isExecutingDraw}
-                className="w-full py-4 px-6 rounded-2xl font-black text-slate-950 bg-gradient-to-r from-amber-400 via-yellow-300 to-amber-500 hover:from-yellow-300 hover:to-amber-400 text-lg shadow-xl shadow-amber-500/30 flex items-center justify-center gap-3"
-              >
-                <Play className="w-6 h-6 fill-slate-950 text-slate-950" />
-                <span>START ZSM DIAMOND MEGA DRAW</span>
-              </button>
-            </div>
-          )}
-        </div>
-
-        {errorMessage && (
-          <div className="mt-4 p-3 bg-red-950/60 border border-red-500/40 rounded-xl text-red-300 text-xs flex items-center gap-2">
-            <AlertCircle className="w-4 h-4 shrink-0 text-red-400" />
-            <span>{errorMessage}</span>
+            )}
           </div>
-        )}
-
-        {/* Footer info & Optional Switch to Legacy Dashboard */}
-        <div className="mt-6 pt-4 border-t border-slate-800 flex flex-col sm:flex-row items-center justify-between text-xs text-slate-400 gap-2">
-          <span>Dhanlakshmi Mahaevents Production Lucky Draw Engine</span>
-          {onSwitchToLegacy && (
-            <button
-              onClick={onSwitchToLegacy}
-              className="text-amber-400/80 hover:text-amber-300 underline font-medium"
-            >
-              Switch to Legacy Draw Admin Dashboard
-            </button>
-          )}
         </div>
-      </div>
+      )}
     </div>
   );
 }

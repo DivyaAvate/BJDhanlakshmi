@@ -36,6 +36,7 @@ import {
   PlayCircle,
   FileSpreadsheet,
   Lock,
+  RotateCcw,
 } from 'lucide-react';
 
 import AdminInquiries from './AdminInquiries';
@@ -63,6 +64,7 @@ import HierarchyReportsPage from './hierarchy/HierarchyReportsPage';
 import AdminOverview from './AdminOverview';
 
 import { AdminDrawsDashboard } from './AdminDrawsDashboard';
+import { AdminDrawRevertPage } from './AdminDrawRevertPage';
 import { AdminSpinWheel } from './AdminSpinWheel';
 import { AdminBatchDraw } from './AdminBatchDraw';
 import LiveScreen from '../LiveScreen';
@@ -192,12 +194,13 @@ export default function AdminDashboardPage() {
     { name: t('adminDashboard.navCommissionSettings'), path: '/admin/commissions', icon: Wallet },
     { name: t('adminDashboard.navCommissionGeneration'), path: '/admin/commission-generation', icon: IndianRupee },
     { name: t('adminDashboard.navWinners'), path: '/admin/winners', icon: Award },
+    { name: 'Lucky Draw', path: '/admin/draws', icon: Award },
+    { name: 'Draw Revert / Reset', path: '/admin/draw-revert', icon: RotateCcw },
+    { name: t('adminDashboard.navPrizes'), path: '/admin/prizes', icon: Award },
     { name: t('adminDashboard.navNotifications'), path: '/admin/notifications', icon: Bell },
     { name: 'Contact Messages', path: '/admin/inquiries', icon: MessageSquare, badge: newInquiriesCount },
     { name: t('adminDashboard.navLanguages'), path: '/admin/languages', icon: Globe },
     { name: t('adminDashboard.navSettings'), path: '/admin/settings', icon: Settings },
-    { name: t('adminDashboard.navPrizes'), path: '/admin/prizes', icon: Award },
-    { name: 'Lucky Draw', path: '/admin/draws', icon: Award },
     // Temporarily hidden per user request; easily restored by uncommenting:
     // { name: 'Live Screen', path: '/admin/live-screen', icon: PlayCircle },
     { name: t('adminDashboard.navGallery'), path: '/admin/gallery', icon: Award }
