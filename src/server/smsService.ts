@@ -1,5 +1,6 @@
 import axios from "axios";
 import dotenv from "dotenv";
+import { isNotificationsDisabled } from "./outboundGuard";
 
 dotenv.config();
 
@@ -41,6 +42,10 @@ export interface SmsSendResult {
  * - 1177178668797932687 (Dhan-BJ, Marathi)
  */
 export async function sendCouponSms(params: SendCouponSmsParams): Promise<SmsSendResult> {
+  if (isNotificationsDisabled()) {
+    console.warn("[OUTBOUND-GUARD] sendCouponSms skipped: NOTIFICATIONS_DISABLED=true");
+    return { success: false, error: "NOTIFICATIONS_DISABLED" };
+  }
   try {
     const MSGCLUB_AUTH_KEY = process.env.MSGCLUB_AUTH_KEY || "";
     const MSGCLUB_SENDER_ID = process.env.MSGCLUB_SENDER_ID || "DLMEVB";

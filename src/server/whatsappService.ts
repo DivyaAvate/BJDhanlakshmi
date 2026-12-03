@@ -1,4 +1,5 @@
 import axios from "axios";
+import { isNotificationsDisabled } from "./outboundGuard";
 
 export interface SendCouponWhatsAppParams {
   mobile: string;
@@ -158,6 +159,10 @@ export async function sendAiSensyCouponWhatsApp(
   params: SendCouponWhatsAppParams,
   pool?: any
 ): Promise<WhatsAppSendResult> {
+  if (isNotificationsDisabled()) {
+    console.warn("[OUTBOUND-GUARD] sendAiSensyCouponWhatsApp skipped: NOTIFICATIONS_DISABLED=true");
+    return { success: false, error: "NOTIFICATIONS_DISABLED" };
+  }
   const AISENSY_API_KEY = process.env.AISENSY_API_KEY || "";
   const AISENSY_CAMPAIGN_NAME = process.env.AISENSY_CAMPAIGN_NAME || "Dhanlaxmi Events";
   const AISENSY_API_URL = process.env.AISENSY_API_URL || "https://backend.aisensy.com/campaign/t1/api/v2";

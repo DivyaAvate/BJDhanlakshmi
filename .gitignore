@@ -46,3 +46,13 @@ release_meta_*.json
 # Local Release Bundler Scripts Containing Credential Sanitization Patterns
 scripts/create_*zip*.cjs
 scripts/package_*.cjs
+
+# Live-data local copy (real customer PII) - never commit
+*.sql
+*.sql.gz
+!migrations/**/*.sql
+!migrations/*.sql
+!database/migrations/*.sql
+.env.live-local
+backups/
+dumps/

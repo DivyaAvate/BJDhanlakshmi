@@ -5,6 +5,8 @@ import mysql from "mysql2/promise";
 import dotenv from "dotenv";
 import { createServer as createViteServer } from "vite";
 import axios from "axios";
+import { installOutboundGuard } from "./src/server/outboundGuard";
+import { sendWinnerNotification } from "./src/server/winnerNotificationService";
 import PDFDocument from "pdfkit";
 import fs from "fs";
 import sharp from "sharp";
@@ -80,6 +82,7 @@ import {
 } from "./src/server/testCouponAssignmentService";
 
 dotenv.config();
+installOutboundGuard();
 
 // Import persistent uploads configuration
 import {
@@ -1912,10 +1915,16 @@ async function startServer() {
       winners.forEach((w: any) => {
         if (w.customer_mobile) {
           const msg = `नमस्कार ${w.customer_name}....🎆🎉🎇✨🎊\n\nखूप खूप अभिनंदन!! 🏆\nतुम्ही आमच्या 'धनलक्ष्मी लकी ड्रॉ' मध्ये विजेते ठरला आहात आणि तुम्ही जिंकले आहे शानदार **${prize.name}** बक्षीस! 🎁✨\n\nतुमच्या या यशाबद्दल आमची संपूर्ण टीम तुमचे मनःपूर्वक अभिनंदन करते. तुमचे बक्षीस मिळवण्यासाठी कृपया लवकरच आमच्याशी संपर्क साधा.\n\nधन्यवाद,\nBJ Dhanlakshmi Events 🌟`;
-          // [TEMPORARY TESTING OVERRIDE] Winner notification disabled during lucky draw testing.
-          // To re-enable after testing, uncomment the line below:
-          // sendFidexonSessionMessage(w.customer_mobile, msg).catch((err: any) => console.error("WhatsApp Error:", err));
-          console.log(`[DRAW-TESTING] Winner notification suppressed for ${w.customer_name} (${w.customer_mobile}) - Prize: ${prize.name}`);
+          // Winner message: always routed through the central gate (WINNER_NOTIFICATIONS_ENABLED).
+          // No approved winner-message sender exists yet, so no `send` is supplied: BLOCKED when the
+          // flag is off, FAILED ("no approved sender") when on. Nothing reaches the customer.
+          void sendWinnerNotification(pool, {
+            winnerId: w.id ?? null,
+            customerId: w.customer_id ?? null,
+            channel: 'WHATSAPP',
+            template: 'LEGACY_REVEAL_DONE_CUSTOMER',
+            payload: { mobile: w.customer_mobile, customer_name: w.customer_name, prize_id: prize.id, prize_name: prize.name, coupon_id: w.coupon_id ?? null, message: msg }
+          });
         }
       });
       pendingDrawMessages = null;
@@ -10337,7 +10346,7 @@ WHERE r.id = ?
 
       for (const winner of selectedWinners) {
 
-        await connection.query(
+        const [winnerInsertRes]: any = await connection.query(
           `
         INSERT INTO winners
         (
@@ -10413,18 +10422,24 @@ ${winner.coupon_id}
 Prize:
 ${prize.name}`;
 
-          // [TEMPORARY TESTING OVERRIDE] Winner notifications disabled during lucky draw testing.
-          // To re-enable after testing, uncomment the calls below:
-          // await sendWhatsApp(
-          //   data.customer_mobile,
-          //   customerMessage
-          // );
-
-          // await sendWhatsApp(
-          //   data.retailer_mobile,
-          //   retailerMessage
-          // );
-          console.log(`[DRAW-TESTING] Winner notifications suppressed for winner ${data.customer_name} & retailer ${data.shop_name}`);
+          // Winner messages: always routed through the central gate (WINNER_NOTIFICATIONS_ENABLED).
+          // Recorded on the draw transaction's connection so a rolled-back draw leaves no queue rows.
+          // No approved winner-message sender exists yet, so no `send` is supplied.
+          const legacyWinnerId = Number(winnerInsertRes?.insertId || 0) || null;
+          await sendWinnerNotification(connection, {
+            winnerId: legacyWinnerId,
+            customerId: winner.customer_id,
+            channel: 'WHATSAPP',
+            template: 'LEGACY_GENERATE_PRIZE_WINNERS_CUSTOMER',
+            payload: { mobile: data.customer_mobile, customer_name: data.customer_name, prize_id: prize.id, prize_name: prize.name, coupon_id: winner.coupon_id, message: customerMessage }
+          });
+          await sendWinnerNotification(connection, {
+            winnerId: legacyWinnerId,
+            customerId: winner.customer_id,
+            channel: 'WHATSAPP',
+            template: 'LEGACY_GENERATE_PRIZE_WINNERS_RETAILER',
+            payload: { mobile: data.retailer_mobile, shop_name: data.shop_name, prize_id: prize.id, prize_name: prize.name, coupon_id: winner.coupon_id, message: retailerMessage }
+          });
         }
 
         if (prize.tier === 1) {
