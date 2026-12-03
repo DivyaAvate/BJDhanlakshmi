@@ -1,7 +1,62 @@
+import 'dotenv/config';
 import jwt from 'jsonwebtoken';
 import { Request, Response, NextFunction } from 'express';
 
-export const JWT_SECRET = process.env.JWT_SECRET || 'super_secret_jwt_key_for_dhanlakshmi';
+const rawJwtSecret = process.env.JWT_SECRET;
+if (!rawJwtSecret || rawJwtSecret.length < 32) {
+  throw new Error('FATAL: JWT_SECRET environment variable is required and must be at least 32 characters long.');
+}
+export const JWT_SECRET = rawJwtSecret;
+
+function createRoleAuthMiddleware(allowedRoles: string[], forbiddenMessage: string) {
+  return (req: any, res: any, next: any) => {
+    const authHeader = req.headers?.['authorization'];
+    const token =
+      (authHeader && authHeader.split(' ')[1]) ||
+      (typeof req.query?.token === 'string' ? req.query.token : undefined);
+
+    if (!token) {
+      return res.status(401).json({
+        success: false,
+        code: 'TOKEN_MISSING',
+        error: 'Unauthorized: Authentication token required',
+        message: 'Unauthorized: Authentication token required',
+      });
+    }
+
+    jwt.verify(token, JWT_SECRET, (err: any, user: any) => {
+      if (err) {
+        if (err?.name === 'TokenExpiredError') {
+          return res.status(401).json({
+            success: false,
+            code: 'TOKEN_EXPIRED',
+            error: 'Unauthorized: Token has expired',
+            message: 'Your session has expired. Please log in again.',
+          });
+        }
+        return res.status(401).json({
+          success: false,
+          code: 'INVALID_TOKEN',
+          error: 'Unauthorized: Invalid or expired token',
+          message: 'Invalid or expired token',
+        });
+      }
+
+      const role = (user?.role || '').toLowerCase();
+      if (!allowedRoles.includes(role)) {
+        return res.status(403).json({
+          success: false,
+          code: 'FORBIDDEN',
+          error: forbiddenMessage,
+          message: forbiddenMessage,
+        });
+      }
+
+      req.user = user;
+      next();
+    });
+  };
+}
 
 /**
  * Super Admin Authentication Middleware
@@ -11,50 +66,43 @@ export const JWT_SECRET = process.env.JWT_SECRET || 'super_secret_jwt_key_for_dh
  * Returns HTTP 401 with code: 'TOKEN_MISSING' when no token is provided.
  * Returns HTTP 403 with code: 'FORBIDDEN' when caller does not have admin role.
  */
-export function authenticateToken(req: any, res: any, next: any) {
-  const authHeader = req.headers?.['authorization'];
-  const token =
-    (authHeader && authHeader.split(' ')[1]) ||
-    (typeof req.query?.token === 'string' ? req.query.token : undefined);
+export const authenticateToken = createRoleAuthMiddleware(['admin'], 'Forbidden: Admin role required');
 
-  if (!token) {
-    return res.status(401).json({
-      success: false,
-      code: 'TOKEN_MISSING',
-      error: 'Unauthorized: Authentication token required',
-      message: 'Unauthorized: Authentication token required',
-    });
-  }
+/**
+ * Workflow Draw Authentication Middleware
+ * Permits full Admin tokens and scoped draw_operator tokens ONLY on the
+ * HierarchicalDrawWorkflow /api/draw/* endpoints.
+ */
+export const authenticateDrawWorkflowToken = createRoleAuthMiddleware(
+  ['admin', 'draw_operator'],
+  'Forbidden: Admin or draw operator role required'
+);
 
-  jwt.verify(token, JWT_SECRET, (err: any, user: any) => {
-    if (err) {
-      if (err?.name === 'TokenExpiredError') {
-        return res.status(401).json({
-          success: false,
-          code: 'TOKEN_EXPIRED',
-          error: 'Unauthorized: Token has expired',
-          message: 'Your session has expired. Please log in again.',
-        });
-      }
-      return res.status(401).json({
-        success: false,
-        code: 'INVALID_TOKEN',
-        error: 'Unauthorized: Invalid or expired token',
-        message: 'Invalid or expired token',
-      });
-    }
+/**
+ * Admin or Hierarchy Safety-Net Authentication Middleware
+ * Permits Admin and Hierarchy (ZSM, RSM, ASM, BSM) JWT tokens to reach
+ * /api/admin/* route handlers, where each route enforces its own stricter
+ * role check (e.g. authenticateToken, requireStrictSuperAdmin,
+ * authenticateAdminOrZsm, authenticateHierarchyOrAdmin).
+ */
+export const authenticateAdminOrHierarchy = createRoleAuthMiddleware(
+  ['admin', 'zsm', 'rsm', 'asm', 'bsm'],
+  'Forbidden: Admin or hierarchy role required'
+);
 
-    const role = (user?.role || '').toLowerCase();
-    if (role !== 'admin') {
+/**
+ * Strict Super Admin Middleware
+ * Requires full Admin login and explicitly rejects draw_operator tokens.
+ */
+export function requireStrictSuperAdmin(req: any, res: any, next: any) {
+  authenticateToken(req, res, () => {
+    if (req.user?.scope === 'draw_operator' || req.user?.isSuperAdmin === false) {
       return res.status(403).json({
         success: false,
         code: 'FORBIDDEN',
-        error: 'Forbidden: Admin role required',
-        message: 'Forbidden: Admin role required',
+        message: 'Forbidden: Operation requires full Super Admin login.',
       });
     }
-
-    req.user = user;
     next();
   });
 }

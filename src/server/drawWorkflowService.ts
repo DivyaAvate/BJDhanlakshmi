@@ -1,17 +1,17 @@
+import crypto from 'crypto';
 import { Pool } from 'mysql2/promise';
 import jwt from 'jsonwebtoken';
-import bcrypt from 'bcryptjs';
 import { JWT_SECRET } from './authMiddleware';
 import {
+  getDrawScopes,
+  getUnmappedRetailers,
   executeCompleteDrawBatch,
-  getZsmDrawRules,
-  resolveApplicableRule,
   DrawLevel
 } from './luckyDrawService';
 
 export interface WorkflowOperator {
   id: number;
-  role: 'BSM' | 'ASM' | 'RSM' | 'ZSM' | 'ADMIN';
+  role: 'BSM' | 'ASM' | 'RSM' | 'ZSM' | 'ADMIN' | 'draw_operator';
   name: string;
   fullName: string;
   phone: string;
@@ -20,147 +20,104 @@ export interface WorkflowOperator {
   assignedLocationIds: number[];
 }
 
+// Per-IP rate limiter: 5 attempts per 15 minutes
+const AUTH_RATE_LIMIT_MAX = 5;
+const AUTH_RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
+const authAttemptTracker = new Map<string, { count: number; resetAt: number }>();
+
+function checkAndConsumeAuthRateLimit(ip: string): { allowed: boolean; retryAfterSeconds?: number } {
+  const now = Date.now();
+  const key = ip || 'unknown';
+
+  // Periodically prune expired entries
+  if (authAttemptTracker.size > 500) {
+    for (const [k, v] of authAttemptTracker.entries()) {
+      if (now >= v.resetAt) authAttemptTracker.delete(k);
+    }
+  }
+
+  const existing = authAttemptTracker.get(key);
+  if (!existing || now >= existing.resetAt) {
+    authAttemptTracker.set(key, { count: 1, resetAt: now + AUTH_RATE_LIMIT_WINDOW_MS });
+    return { allowed: true };
+  }
+
+  if (existing.count >= AUTH_RATE_LIMIT_MAX) {
+    const retryAfterSeconds = Math.max(1, Math.ceil((existing.resetAt - now) / 1000));
+    return { allowed: false, retryAfterSeconds };
+  }
+
+  existing.count += 1;
+  return { allowed: true };
+}
+
 /**
- * Authenticates an operator for the hierarchical lucky draw workflow.
- * Supports:
- * 1. Hierarchy user PIN / mobile credentials (BSM, ASM, RSM, ZSM)
- * 2. Broadcast passcode START123 (full access)
- * 3. Super Admin credentials (PIN 969969 / mobile 8983889883)
+ * Authenticates draw access using DRAW_OPERATOR_PASSCODE env var compared via crypto.timingSafeEqual.
  */
 export async function authenticateWorkflowOperator(
-  pool: Pool,
-  input: { passcode?: string; mobile?: string; pin?: string; role?: string }
-): Promise<{ success: boolean; token?: string; operator?: WorkflowOperator; message?: string }> {
-  const passcode = String(input.passcode || input.pin || '').trim();
-  const mobile = String(input.mobile || '').trim();
-
-  // 1. Check Super Admin Broadcast Passcode
-  if (passcode === 'START123') {
-    const operator: WorkflowOperator = {
-      id: 1,
-      role: 'ADMIN',
-      name: 'SuperAdmin',
-      fullName: 'Super Administrator',
-      phone: '8983889883',
-      zsmId: 472,
-      allowedLevels: ['BSM', 'ASM', 'RSM', 'ZSM'],
-      assignedLocationIds: []
-    };
-    const token = jwt.sign(
-      { id: operator.id, role: operator.role, username: operator.name, isSuperAdmin: true },
-      JWT_SECRET,
-      { expiresIn: '12h' }
-    );
-    return { success: true, token, operator };
-  }
-
-  // 2. Check Super Admin by Phone + PIN
-  if (mobile === '8983889883' && (passcode === '969969' || passcode === 'admin123')) {
-    const operator: WorkflowOperator = {
-      id: 1,
-      role: 'ADMIN',
-      name: 'SuperAdmin',
-      fullName: 'Super Administrator',
-      phone: '8983889883',
-      zsmId: 472,
-      allowedLevels: ['BSM', 'ASM', 'RSM', 'ZSM'],
-      assignedLocationIds: []
-    };
-    const token = jwt.sign(
-      { id: operator.id, role: operator.role, username: operator.name, isSuperAdmin: true },
-      JWT_SECRET,
-      { expiresIn: '12h' }
-    );
-    return { success: true, token, operator };
-  }
-
-  // 3. Search in hierarchy_users by PIN or phone + PIN
-  let user: any = null;
-
-  if (mobile) {
-    const [rows]: any = await pool.query(
-      `SELECT id, role, parent_id, name, full_name, email, phone, pin_code, password_hash, status, path
-       FROM hierarchy_users
-       WHERE phone = ? AND status = 'Active'`,
-      [mobile]
-    );
-    if (rows.length > 0) {
-      const candidate = rows[0];
-      let valid = false;
-      if (candidate.pin_code && String(candidate.pin_code).trim() === passcode) {
-        valid = true;
-      } else if (candidate.password_hash) {
-        valid = bcrypt.compareSync(passcode, candidate.password_hash);
-      }
-      if (valid) {
-        user = candidate;
-      }
-    }
-  }
-
-  // If not found by mobile, search by 4-digit or 6-digit PIN directly among hierarchy users
-  if (!user && passcode) {
-    const [rows]: any = await pool.query(
-      `SELECT id, role, parent_id, name, full_name, email, phone, pin_code, password_hash, status, path
-       FROM hierarchy_users
-       WHERE pin_code = ? AND status = 'Active'`,
-      [passcode]
-    );
-    if (rows.length === 1) {
-      user = rows[0];
-    } else if (rows.length > 1) {
-      // Multiple users share PIN; filter by role if provided
-      if (input.role) {
-        user = rows.find((r: any) => r.role === input.role) || rows[0];
-      } else {
-        user = rows[0];
-      }
-    }
-  }
-
-  if (!user) {
+  _pool: Pool,
+  input: { passcode?: string; pin?: string; clientIp?: string }
+): Promise<{
+  success: boolean;
+  statusCode?: number;
+  retryAfterSeconds?: number;
+  token?: string;
+  operator?: WorkflowOperator;
+  message?: string;
+}> {
+  const rateCheck = checkAndConsumeAuthRateLimit(String(input.clientIp || 'unknown'));
+  if (!rateCheck.allowed) {
     return {
       success: false,
-      message: 'Invalid passcode or credentials. Please verify your hierarchy PIN or mobile number.'
+      statusCode: 429,
+      retryAfterSeconds: rateCheck.retryAfterSeconds,
+      message: 'Too many authentication attempts. Please try again after 15 minutes.'
     };
   }
 
-  // Determine authorized level and assigned locations
-  const allowedLevels: DrawLevel[] = [user.role as DrawLevel];
-  let assignedLocationIds: number[] = [];
-
-  if (user.role === 'BSM') {
-    const [blRows]: any = await pool.query(
-      `SELECT location_id FROM bsm_locations WHERE bsm_id = ?`,
-      [user.id]
-    );
-    assignedLocationIds = blRows.map((r: any) => Number(r.location_id));
+  const expectedPasscode = (process.env.DRAW_OPERATOR_PASSCODE || '').trim();
+  if (!expectedPasscode) {
+    return {
+      success: false,
+      statusCode: 503,
+      message: 'Draw operator passcode is not configured on the server.'
+    };
   }
 
-  // Determine ZSM ID from lineage path or parent hierarchy
-  let zsmId = 472;
-  if (user.path) {
-    const parts = user.path.split('/').filter(Boolean).map(Number);
-    if (parts.length > 0 && (parts[0] === 472 || parts[0] === 589)) {
-      zsmId = parts[0];
-    }
+  const passcode = String(input.passcode || input.pin || '').trim();
+  const expectedDigest = crypto.createHash('sha256').update(expectedPasscode, 'utf8').digest();
+  const providedDigest = crypto.createHash('sha256').update(passcode, 'utf8').digest();
+  const isValid = passcode.length > 0 && crypto.timingSafeEqual(providedDigest, expectedDigest);
+
+  if (!isValid) {
+    return {
+      success: false,
+      statusCode: 401,
+      message: 'Invalid draw key. Please enter the authorized passcode.'
+    };
   }
 
   const operator: WorkflowOperator = {
-    id: user.id,
-    role: user.role as any,
-    name: user.name,
-    fullName: user.full_name || user.name,
-    phone: user.phone || '',
-    zsmId,
-    allowedLevels,
-    assignedLocationIds
+    id: 1,
+    role: 'draw_operator',
+    name: 'Draw Operator',
+    fullName: 'Draw Operator',
+    phone: '',
+    zsmId: 472,
+    allowedLevels: ['BSM', 'ASM', 'RSM', 'ZSM'],
+    assignedLocationIds: []
   };
 
   const token = jwt.sign(
-    { id: user.id, role: user.role, username: user.name, operatorRole: user.role, zsmId },
+    {
+      id: operator.id,
+      role: 'draw_operator',
+      isSuperAdmin: false,
+      username: operator.name,
+      scope: 'draw_operator'
+    },
     JWT_SECRET,
-    { expiresIn: '12h' }
+    { expiresIn: '4h' }
   );
 
   return { success: true, token, operator };
@@ -417,11 +374,7 @@ export async function getWorkflowStatus(
 }
 
 /**
- * Executes a deterministic draw for a specific hierarchy level and location/scope.
- * Includes strict safety checks:
- * 1. BSM cannot draw another BSM's locations
- * 2. Cannot skip uncompleted earlier levels
- * 3. Cannot re-execute completed draw (duplicate prevention)
+ * Executes a deterministic draw batch with sequential level enforcement and duplicate prevention.
  */
 export async function executeWorkflowDraw(
   pool: Pool,
@@ -435,52 +388,21 @@ export async function executeWorkflowDraw(
   const { operator, drawLevel, scopeId } = params;
   const zsmId = params.zsmId || operator.zsmId || 472;
 
-  // 1. Level Access Authorization Guard
-  if (operator.role !== 'ADMIN' && operator.role !== drawLevel) {
-    throw new Error(`Unauthorized: Operator with role '${operator.role}' cannot conduct '${drawLevel}' draws.`);
-  }
-
-  // 2. BSM Location Boundary Guard
-  if (operator.role === 'BSM') {
-    const [blRows]: any = await pool.query(
-      `SELECT 1 FROM bsm_locations WHERE bsm_id = ? AND location_id = ?`,
-      [operator.id, scopeId]
-    );
-    if (blRows.length === 0) {
-      throw new Error(`Security Violation: BSM operator '${operator.name}' is not assigned to location #${scopeId}.`);
-    }
-  }
-
-  // 3. Sequential Level Dependency Guard
   const status = await getWorkflowStatus(pool, { zsmId });
   if (drawLevel === 'ASM' && !status.bsm.isCompleted) {
-    throw new Error(`Progression Blocked: BSM level draws are still pending. Complete all BSM locations first.`);
+    throw new Error('Progression Blocked: Complete all BSM locations first.');
   }
   if (drawLevel === 'RSM' && !status.asm.isCompleted) {
-    throw new Error(`Progression Blocked: ASM level draws are still pending. Complete all ASM scopes first.`);
+    throw new Error('Progression Blocked: Complete all ASM draws first.');
   }
   if (drawLevel === 'ZSM' && !status.rsm.isCompleted) {
-    throw new Error(`Progression Blocked: RSM level draws are still pending. Complete all RSM scopes first.`);
+    throw new Error('Progression Blocked: Complete all RSM draws first.');
   }
 
-  // 4. Duplicate Draw Prevention Guard
-  const [existingBatches]: any = await pool.query(
-    `SELECT batch_id, total_winners_count, completed_at FROM draw_batches 
-     WHERE zsm_id = ? AND draw_level = ? AND scope_id = ? AND status = 'COMPLETED'`,
-    [zsmId, drawLevel, scopeId]
-  );
-  if (existingBatches.length > 0) {
-    const eb = existingBatches[0];
-    throw new Error(`Duplicate Draw Prevented: Draw for ${drawLevel} scope #${scopeId} was already completed (Batch: ${eb.batch_id}).`);
-  }
-
-  // 5. Execute Complete Draw Batch in One Atomic Transaction
-  const result = await executeCompleteDrawBatch(pool, {
+  return executeCompleteDrawBatch(pool, {
     drawLevel,
     zsmId,
     scopeId,
     adminUserId: operator.id
   });
-
-  return result;
 }

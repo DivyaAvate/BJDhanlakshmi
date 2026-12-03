@@ -123,7 +123,10 @@ export default function AdminDashboardPage() {
     }
 
     const loadNotifications = () => {
-      fetch("/api/admin/notifications")
+      const token = sessionStorage.getItem('admin_token') || localStorage.getItem('admin_token') || localStorage.getItem('token') || '';
+      fetch("/api/admin/notifications", {
+        headers: token ? { Authorization: `Bearer ${token}` } : {}
+      })
         .then(res => res.json())
         .then(data => setNotifications(Array.isArray(data) ? data : []))
         .catch(console.error);
@@ -853,9 +856,13 @@ function AdminCouponAllocation() {
     }
     setLoading(true);
     try {
+      const token = sessionStorage.getItem('admin_token') || localStorage.getItem('admin_token') || localStorage.getItem('token') || '';
       const res = await fetch("/api/admin/coupon-allocation", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          ...(token ? { Authorization: `Bearer ${token}` } : {})
+        },
         body: JSON.stringify({
           retailer_id: retailer,
           coupon_type: couponType,
@@ -1697,7 +1704,7 @@ function AdminInvoices() {
             const errText = await res.text();
             if (errText) errorMsg = errText;
           }
-        } catch (_) {}
+        } catch (_) { }
         throw new Error(errorMsg);
       }
 
@@ -2067,7 +2074,10 @@ function AdminNotifications() {
   };
 
   useEffect(() => {
-    fetch('/api/admin/whatsapp-logs')
+    const token = sessionStorage.getItem('admin_token') || localStorage.getItem('admin_token') || localStorage.getItem('token') || '';
+    fetch('/api/admin/whatsapp-logs', {
+      headers: token ? { Authorization: `Bearer ${token}` } : {}
+    })
       .then(res => res.json())
       .then(data => setLogs(data || []))
       .catch(console.error)

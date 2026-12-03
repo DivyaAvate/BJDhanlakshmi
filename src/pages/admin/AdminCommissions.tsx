@@ -13,9 +13,16 @@ export function AdminCommissions() {
     fetchSettings();
   }, []);
 
+  const getAuthHeaders = (): Record<string, string> => {
+    const token = sessionStorage.getItem('admin_token') || localStorage.getItem('admin_token') || localStorage.getItem('token') || '';
+    return token ? { Authorization: `Bearer ${token}` } : {};
+  };
+
   const fetchSettings = async () => {
     try {
-      const res = await fetch('/api/admin/commission-settings');
+      const res = await fetch('/api/admin/commission-settings', {
+        headers: getAuthHeaders()
+      });
       if (res.ok) {
         const data = await res.json();
         // Ensure 4 levels exist in UI even if DB is empty
@@ -55,7 +62,10 @@ export function AdminCommissions() {
     try {
       const res = await fetch('/api/admin/commission-settings', {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...getAuthHeaders()
+        },
         body: JSON.stringify({ settings })
       });
       if (res.ok) {

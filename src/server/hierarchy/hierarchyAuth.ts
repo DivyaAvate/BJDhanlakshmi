@@ -1,8 +1,8 @@
 import jwt from 'jsonwebtoken';
 import bcrypt from 'bcryptjs';
 import { Request, Response, NextFunction } from 'express';
+import { JWT_SECRET } from '../authMiddleware';
 
-const JWT_SECRET = process.env.JWT_SECRET || 'super_secret_jwt_key_for_dhanlakshmi';
 const BCRYPT_SALT_ROUNDS = 12;
 
 export interface HierarchyUser {
@@ -221,9 +221,9 @@ export function authenticateHierarchyOrAdmin(pool: any) {
         return next();
       }
 
-      // If token belongs to an authenticated non-admin role (e.g. retailer, customer)
+      // If token belongs to an authenticated non-admin role (e.g. retailer, customer, draw_operator)
       const tokenRole = (decoded.role || '').toLowerCase();
-      if (tokenRole === 'retailer' || tokenRole === 'customer' || tokenRole === 'user') {
+      if (tokenRole === 'retailer' || tokenRole === 'customer' || tokenRole === 'user' || tokenRole === 'draw_operator') {
         return res.status(403).json({
           success: false,
           code: 'FORBIDDEN',

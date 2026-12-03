@@ -106,13 +106,23 @@ export function AdminPrizes() {
     setAlertModal({ isOpen: true, title, message, type });
   };
 
+  const getAuthHeaders = () => {
+    const token =
+      sessionStorage.getItem('admin_token') ||
+      localStorage.getItem('admin_token') ||
+      localStorage.getItem('token') ||
+      localStorage.getItem('adminToken') ||
+      '';
+    return token ? { Authorization: `Bearer ${token}` } : {};
+  };
+
   useEffect(() => {
     fetchPrizes();
   }, []);
 
   const fetchPrizes = async () => {
     try {
-      const response = await axios.get('/api/admin/prizes');
+      const response = await axios.get('/api/admin/prizes', { headers: getAuthHeaders() });
       setPrizes(response.data);
     } catch (error) {
       console.error('Failed to fetch prizes:', error);
@@ -145,10 +155,11 @@ export function AdminPrizes() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
+      const headers = getAuthHeaders();
       if (formData.id) {
-        await axios.put(`/api/admin/prizes/${formData.id}`, formData);
+        await axios.put(`/api/admin/prizes/${formData.id}`, formData, { headers });
       } else {
-        await axios.post('/api/admin/prizes', formData);
+        await axios.post('/api/admin/prizes', formData, { headers });
       }
       setIsModalOpen(false);
       fetchPrizes();
@@ -162,7 +173,7 @@ export function AdminPrizes() {
   const handleDelete = async (id: number) => {
     if (!window.confirm('Are you sure you want to delete this prize?')) return;
     try {
-      const res = await axios.delete(`/api/admin/prizes/${id}`);
+      const res = await axios.delete(`/api/admin/prizes/${id}`, { headers: getAuthHeaders() });
       if (res.data.message) {
         showAlert('Information', res.data.message, 'info'); // Notifies if it was locked instead of deleted
       }

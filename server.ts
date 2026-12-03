@@ -1,3 +1,4 @@
+import "dotenv/config";
 import express from "express";
 import path from "path";
 import mysql from "mysql2/promise";
@@ -123,10 +124,16 @@ const dbName = process.env.DB_NAME || 'latest_dhanalkshmi_db';
 const fallbackDbUrl = `mysql://${encodeURIComponent(dbUser)}:${encodeURIComponent(dbPassword)}@${dbHost}:${dbPort}/${dbName}`;
 const dbUrl = (process.env.DATABASE_URL || fallbackDbUrl).replace('@localhost:', '@127.0.0.1:');
 
-const JWT_SECRET = process.env.JWT_SECRET || 'super_secret_jwt_key_for_dhanlakshmi';
-
 import jwt from 'jsonwebtoken';
 import bcrypt from 'bcryptjs';
+import {
+  JWT_SECRET,
+  authenticateToken,
+  authenticateDrawWorkflowToken,
+  authenticateAdminOrHierarchy,
+  requireStrictSuperAdmin
+} from "./src/server/authMiddleware";
+export { authenticateToken };
 import { setupHierarchyRoutes } from "./src/server/hierarchy/hierarchyRoutes";
 import { setupBsmRetailerReportRoutes } from "./src/server/reports/bsmRetailerReportRoutes";
 import { verifyBsmRegistrationToken, authenticateHierarchyOrAdmin } from "./src/server/hierarchy/hierarchyAuth";
@@ -185,49 +192,6 @@ import {
 const RAZORPAY_KEY_ID = process.env.RAZORPAY_KEY_ID || 'rzp_test_mock_key';
 const RAZORPAY_KEY_SECRET = process.env.RAZORPAY_KEY_SECRET || 'rzp_test_mock_secret';
 const RAZORPAY_WEBHOOK_SECRET = process.env.RAZORPAY_WEBHOOK_SECRET || 'rzp_webhook_mock_secret';
-
-export function authenticateToken(req: any, res: any, next: any) {
-  const authHeader = req.headers['authorization'];
-  const token = (authHeader && authHeader.split(' ')[1]) || (typeof req.query?.token === 'string' ? req.query.token : undefined);
-  if (!token) {
-    return res.status(401).json({
-      success: false,
-      code: 'TOKEN_MISSING',
-      error: 'Unauthorized: Authentication token required',
-      message: 'Unauthorized: Authentication token required'
-    });
-  }
-
-  jwt.verify(token, JWT_SECRET, (err: any, user: any) => {
-    if (err) {
-      if (err?.name === 'TokenExpiredError') {
-        return res.status(401).json({
-          success: false,
-          code: 'TOKEN_EXPIRED',
-          error: 'Unauthorized: Token has expired',
-          message: 'Your session has expired. Please log in again.'
-        });
-      }
-      return res.status(401).json({
-        success: false,
-        code: 'INVALID_TOKEN',
-        error: 'Unauthorized: Invalid or expired token',
-        message: 'Invalid or expired token'
-      });
-    }
-    const role = (user?.role || '').toLowerCase();
-    if (role !== 'admin') {
-      return res.status(403).json({
-        success: false,
-        code: 'FORBIDDEN',
-        error: 'Forbidden: Admin role required',
-        message: 'Forbidden: Admin role required'
-      });
-    }
-    req.user = user;
-    next();
-  });
-}
 
 /**
  * Middleware for broadcast operations (e.g. /api/draw/clear, /api/draw/reveal-done).
@@ -685,7 +649,7 @@ async function seedDB() {
   username VARCHAR(255) NOT NULL UNIQUE,
   password VARCHAR(255) NOT NULL,
   mobile VARCHAR(20) UNIQUE,
-  pin VARCHAR(20),
+  pin VARCHAR(255),
   name VARCHAR(100),
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 )
@@ -704,25 +668,13 @@ async function seedDB() {
     `);
     const [adminRows]: any = await pool.query('SELECT COUNT(*) as count FROM admins');
     if (adminRows[0].count === 0) {
-      await pool.query(`
-    INSERT INTO admins
-    (
-      username,
-      password,
-      mobile,
-      pin,
-      name
-    )
-    VALUES
-    (
-      'superadmin',
-      'admin123',
-      '9876543210',
-      '1234',
-      'Super Admin'
-    )
-  `);
+      console.warn('[SECURITY] admins table is empty. Provision a bcrypt-hashed admin account manually or via scripts/hash-admin-passwords.ts.');
     }
+
+    // Ensure admins.pin column is wide enough to store bcrypt hashes (60+ chars)
+    try {
+      await pool.query(`ALTER TABLE admins MODIFY COLUMN pin VARCHAR(255) NULL`);
+    } catch (e: any) { }
 
     // const [rows]: any = await pool.query('SELECT COUNT(*) as count FROM retailers');
     // if (rows[0].count === 0) {
@@ -1025,6 +977,25 @@ async function startServer() {
       console.error("Failed to fetch system status:", err);
       res.status(500).json({ success: false, error: "Failed to fetch system status" });
     }
+  });
+
+  // Require admin authentication when a shared handler is accessed under /api/admin/*
+  const requireAdminForAdminPath = (req: any, res: any, next: any) => {
+    const reqPath = req.originalUrl || req.path || '';
+    if (reqPath.startsWith('/api/admin')) {
+      return authenticateToken(req, res, next);
+    }
+    return next();
+  };
+
+  // Safety net: protect all /api/admin routes except POST /api/admin/login
+  // Allows Admin and Hierarchy tokens to reach route handlers, where each
+  // admin-only route enforces its own stricter middleware.
+  app.use('/api/admin', (req: any, res: any, next: any) => {
+    if (req.path === '/login' && req.method === 'POST') {
+      return next();
+    }
+    return authenticateAdminOrHierarchy(req, res, next);
   });
 
   // Admin: Get system settings
@@ -1372,7 +1343,7 @@ async function startServer() {
     });
   });
 
-  app.get('/api/admin/whatsapp-logs', async (req, res) => {
+  app.get('/api/admin/whatsapp-logs', authenticateToken, async (req, res) => {
     try {
       const [logs] = await pool.query(
         "SELECT * FROM whatsapp_logs ORDER BY created_at DESC LIMIT 100"
@@ -1428,7 +1399,7 @@ async function startServer() {
   await initSystemSettings(pool);
 
   // Prize Management Routes
-  app.get("/api/admin/schema", async (req, res) => {
+  app.get("/api/admin/schema", authenticateToken, async (req, res) => {
     try {
       const [rows] = await pool.query("SHOW COLUMNS FROM prizes");
       res.json(rows);
@@ -1437,7 +1408,7 @@ async function startServer() {
 
 
 
-  app.post("/api/admin/prizes", async (req, res) => {
+  app.post("/api/admin/prizes", requireStrictSuperAdmin, async (req, res) => {
     try {
       const { name, image_url, tier, total_quantity, batch_size, draw_order, display_order, is_locked } = req.body;
 
@@ -1459,7 +1430,7 @@ async function startServer() {
     }
   });
 
-  app.put("/api/admin/prizes/:id", async (req, res) => {
+  app.put("/api/admin/prizes/:id", requireStrictSuperAdmin, async (req, res) => {
     try {
       const id = req.params.id;
       const { name, image_url, tier, total_quantity, batch_size, is_locked, draw_order, display_order } = req.body;
@@ -1499,7 +1470,7 @@ async function startServer() {
     }
   });
 
-  app.delete("/api/admin/prizes/:id", async (req, res) => {
+  app.delete("/api/admin/prizes/:id", requireStrictSuperAdmin, async (req, res) => {
     try {
       const id = req.params.id;
       const [rows]: any = await pool.query("SELECT drawn_quantity, image_url FROM prizes WHERE id = ?", [id]);
@@ -2036,7 +2007,7 @@ async function startServer() {
   });
 
   // 4. Create or Recover Draw Batch
-  app.post("/api/draw/batch/create", authenticateToken, async (req, res) => {
+  app.post("/api/draw/batch/create", authenticateDrawWorkflowToken, async (req, res) => {
     try {
       let { drawLevel, zsmId, scopeId } = req.body;
       if (!drawLevel || !scopeId) {
@@ -2231,7 +2202,7 @@ async function startServer() {
   });
 
   // 5a. Complete All Remaining Winners in Batch
-  app.post("/api/draw/batch/complete-all", authenticateToken, async (req, res) => {
+  app.post("/api/draw/batch/complete-all", authenticateDrawWorkflowToken, async (req, res) => {
     try {
       const { batchId } = req.body;
       if (!batchId) {
@@ -2261,7 +2232,7 @@ async function startServer() {
   });
 
   // 5b. Synchronize Batch Wheel Spin to Live Broadcast Screen
-  app.post("/api/draw/batch/spin", authenticateToken, (req, res) => {
+  app.post("/api/draw/batch/spin", authenticateDrawWorkflowToken, (req, res) => {
     const { batchId, scopeName, scopeId, totalWinnersCount, wheelSegments, winningIndex, featuredWinner } = req.body;
     if (activeLiveBroadcastState) {
       activeLiveBroadcastState.isSpinning = true;
@@ -2303,7 +2274,7 @@ async function startServer() {
   });
 
   // 5b-2. Synchronize Batch Completion / Winner Reveal to Live Stage
-  app.post("/api/draw/batch/completed", authenticateToken, (req, res) => {
+  app.post("/api/draw/batch/completed", authenticateDrawWorkflowToken, (req, res) => {
     const { batchId, scopeName, scopeId, totalWinnersCount, winners, featuredWinner, wheelSegments, winningIndex } = req.body;
     if (activeLiveBroadcastState) {
       activeLiveBroadcastState.isSpinning = false;
@@ -2429,7 +2400,7 @@ async function startServer() {
   });
 
   // 9. Get Prizes for Draw Level and Scope
-  app.get("/api/draw/prizes", authenticateToken, async (req, res) => {
+  app.get("/api/draw/prizes", authenticateDrawWorkflowToken, async (req, res) => {
     try {
       const drawLevel = ((req.query.drawLevel as string) || 'BSM') as DrawLevel;
       const scopeId = req.query.scopeId ? Number(req.query.scopeId) : null;
@@ -2556,9 +2527,13 @@ async function startServer() {
   // --- Hierarchical Location-Wise Lucky Draw Workflow Endpoints ---
   app.post("/api/draw/workflow/authenticate", async (req, res) => {
     try {
-      const result = await authenticateWorkflowOperator(pool, req.body);
+      const clientIp = req.ip || req.socket.remoteAddress || '127.0.0.1';
+      const result = await authenticateWorkflowOperator(pool, { ...req.body, clientIp });
       if (!result.success) {
-        return res.status(401).json(result);
+        if (result.statusCode === 429 && result.retryAfterSeconds) {
+          res.setHeader('Retry-After', String(result.retryAfterSeconds));
+        }
+        return res.status(result.statusCode || 401).json(result);
       }
       res.json(result);
     } catch (err: any) {
@@ -2567,7 +2542,7 @@ async function startServer() {
     }
   });
 
-  app.get("/api/draw/workflow/status", async (req, res) => {
+  app.get("/api/draw/workflow/status", authenticateDrawWorkflowToken, async (req, res) => {
     try {
       const zsmId = req.query.zsmId ? Number(req.query.zsmId) : 472;
       const operatorId = req.query.operatorId ? Number(req.query.operatorId) : undefined;
@@ -2581,7 +2556,7 @@ async function startServer() {
     }
   });
 
-  app.post("/api/draw/workflow/execute-draw", async (req, res) => {
+  app.post("/api/draw/workflow/execute-draw", requireStrictSuperAdmin, async (req, res) => {
     try {
       const { operator, drawLevel, scopeId, zsmId } = req.body;
       if (!operator || !drawLevel || !scopeId) {
@@ -2645,21 +2620,15 @@ async function startServer() {
       const admin = rows[0];
       let isValid = false;
 
-      // 1. Direct plaintext check against pin or password
-      if ((admin.pin && String(admin.pin).trim() === inputSecret) || 
-          (admin.password && String(admin.password).trim() === inputSecret)) {
-        isValid = true;
-      }
-
-      // 2. Bcrypt check if stored password or pin is hashed
-      if (!isValid && admin.password && admin.password.startsWith('$2')) {
+      // Bcrypt verification only (plaintext admin credentials are no longer accepted)
+      if (admin.password && String(admin.password).startsWith('$2')) {
         try {
           isValid = bcrypt.compareSync(inputSecret, admin.password);
         } catch (e) {
           isValid = false;
         }
       }
-      if (!isValid && admin.pin && admin.pin.startsWith('$2')) {
+      if (!isValid && admin.pin && String(admin.pin).startsWith('$2')) {
         try {
           isValid = bcrypt.compareSync(inputSecret, admin.pin);
         } catch (e) {
@@ -2742,7 +2711,7 @@ async function startServer() {
     }
   });
 
-  app.get("/api/admin/commission-settings", checkResellerFeature, async (req, res) => {
+  app.get("/api/admin/commission-settings", authenticateToken, checkResellerFeature, async (req, res) => {
     try {
       const [rows]: any = await pool.query("SELECT * FROM commission_settings ORDER BY level ASC");
       res.json(rows);
@@ -2752,7 +2721,7 @@ async function startServer() {
     }
   });
 
-  app.put("/api/admin/commission-settings", checkResellerFeature, async (req, res) => {
+  app.put("/api/admin/commission-settings", authenticateToken, checkResellerFeature, async (req, res) => {
     try {
       const { settings } = req.body;
       const connection = await pool.getConnection();
@@ -2778,7 +2747,7 @@ async function startServer() {
     }
   });
 
-  app.get("/api/admin/commissions", checkResellerFeature, async (req, res) => {
+  app.get("/api/admin/commissions", authenticateToken, checkResellerFeature, async (req, res) => {
     try {
       const [rows]: any = await pool.query(`
       SELECT 
@@ -2799,7 +2768,7 @@ async function startServer() {
     }
   });
 
-  app.post("/api/admin/commissions/:id/pay", checkResellerFeature, async (req, res) => {
+  app.post("/api/admin/commissions/:id/pay", authenticateToken, checkResellerFeature, async (req, res) => {
     try {
       const { id } = req.params;
       await pool.query("UPDATE commissions SET status = 'Paid' WHERE id = ?", [id]);
@@ -2810,7 +2779,7 @@ async function startServer() {
     }
   });
 
-  app.get("/api/admin/reseller-payments", checkResellerFeature, async (req, res) => {
+  app.get("/api/admin/reseller-payments", authenticateToken, checkResellerFeature, async (req, res) => {
     try {
       const [rows]: any = await pool.query(`
       SELECT 
@@ -2836,7 +2805,7 @@ async function startServer() {
     }
   });
 
-  app.post("/api/admin/reseller-payments/:id/pay", checkResellerFeature, async (req, res) => {
+  app.post("/api/admin/reseller-payments/:id/pay", authenticateToken, checkResellerFeature, async (req, res) => {
     try {
       const { id } = req.params;
       const { status } = req.body;
@@ -2853,7 +2822,7 @@ async function startServer() {
     }
   });
 
-  app.get("/api/admin/resellers", checkResellerFeature, async (req, res) => {
+  app.get("/api/admin/resellers", authenticateToken, checkResellerFeature, async (req, res) => {
     try {
       const [rows]: any = await pool.query("SELECT * FROM retailers WHERE role = 'Reseller'");
       res.json(rows);
@@ -2934,7 +2903,7 @@ async function startServer() {
   }
 
 
-  app.get("/api/admin/dashboard-stats", async (req, res) => {
+  app.get("/api/admin/dashboard-stats", authenticateToken, async (req, res) => {
     try {
       const scope = await resolveDashboardDiamondScope(req, pool);
       if (scope.error) {
@@ -4444,7 +4413,7 @@ WHERE status = 'Generated'
     }
   });
 
-  app.put(["/api/customers/:id", "/api/admin/customers/:id"], async (req, res) => {
+  app.put(["/api/customers/:id", "/api/admin/customers/:id"], requireAdminForAdminPath, async (req, res) => {
     const customerId = parseInt(req.params.id, 10);
     if (!customerId || isNaN(customerId)) {
       return res.status(400).json({ error: 'Valid customer ID is required.' });
@@ -4661,6 +4630,7 @@ WHERE status = 'Generated'
 
   app.post(
     "/api/admin/coupon-allocation",
+    authenticateToken,
     async (req, res) => {
       try {
 
@@ -4887,7 +4857,7 @@ WHERE status = 'Generated'
   });
 
   // Direct Customer Edit / Update API
-  app.put(["/api/customers/:id", "/api/admin/customers/:id"], async (req, res) => {
+  app.put(["/api/customers/:id", "/api/admin/customers/:id"], requireAdminForAdminPath, async (req, res) => {
     const connection = await pool.getConnection();
     let cleanMobile: string | undefined;
     let cleanLoan: string | undefined;
@@ -6128,7 +6098,7 @@ WHERE r.id = ?
   });
 
   // Admin Customers API with server-side search, date filter & pagination
-  app.get("/api/admin/customers", async (req, res) => {
+  app.get("/api/admin/customers", authenticateToken, async (req, res) => {
     try {
       const scope = await resolveDashboardDiamondScope(req, pool);
       if (scope.error) {
@@ -6254,7 +6224,7 @@ WHERE r.id = ?
     }
   });
 
-  app.get("/api/admin/recent-customer-sales", async (req, res) => {
+  app.get("/api/admin/recent-customer-sales", authenticateToken, async (req, res) => {
     try {
       const scope = await resolveDashboardDiamondScope(req, pool);
       if (scope.error) {
@@ -9619,7 +9589,7 @@ WHERE r.id = ?
     }
   });
 
-  app.get("/api/admin/notifications", async (req, res) => {
+  app.get("/api/admin/notifications", authenticateToken, async (req, res) => {
     try {
 
       const [rows] = await pool.query(`
@@ -9643,7 +9613,7 @@ WHERE r.id = ?
   app.get("/api/draw-settings", async (req, res) => {
     try {
       const [rows]: any = await pool.query(
-        "SELECT * FROM draw_settings WHERE id = 1"
+        "SELECT id, event_start, event_end, draw_date, is_draw_completed FROM draw_settings WHERE id = 1"
       );
 
       if (rows.length === 0) {
@@ -9670,7 +9640,7 @@ WHERE r.id = ?
     }
   });
 
-  app.put("/api/admin/draw-settings", async (req, res) => {
+  app.put("/api/admin/draw-settings", requireStrictSuperAdmin, async (req, res) => {
     let { draw_date } = req.body || {};
     try {
       if (!draw_date) {
@@ -9733,7 +9703,7 @@ WHERE r.id = ?
     }
   });
 
-  app.get("/api/admin/coupon-status", async (req, res) => {
+  app.get("/api/admin/coupon-status", authenticateToken, async (req, res) => {
     try {
       const scope = await resolveDashboardDiamondScope(req, pool);
       if (scope.error) {
@@ -9775,7 +9745,7 @@ WHERE r.id = ?
 
 
 
-  app.put("/api/admin/notifications/read", async (req, res) => {
+  app.put("/api/admin/notifications/read", authenticateToken, async (req, res) => {
     try {
 
       await pool.query(`
@@ -9801,7 +9771,7 @@ WHERE r.id = ?
   });
 
 
-  app.get("/api/admin/winners", async (req, res) => {
+  app.get("/api/admin/winners", authenticateToken, async (req, res) => {
     try {
       const { draw_level, prize_id, search } = req.query as any;
 
@@ -9885,7 +9855,7 @@ WHERE r.id = ?
     }
   });
 
-  app.get("/api/admin/prizes", async (req, res) => {
+  app.get("/api/admin/prizes", authenticateToken, async (req, res) => {
     try {
       const [prizes]: any = await pool.query(`
   SELECT
@@ -10302,7 +10272,7 @@ ${prize.name}`;
     }
   });
 
-  app.get("/api/admin/winners-by-prize/:prizeId", async (req, res) => {
+  app.get("/api/admin/winners-by-prize/:prizeId", authenticateToken, async (req, res) => {
     try {
 
       const { prizeId } = req.params;

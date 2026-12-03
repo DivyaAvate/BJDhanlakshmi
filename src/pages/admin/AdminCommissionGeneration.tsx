@@ -14,10 +14,17 @@ export function AdminCommissionGeneration() {
   const [searchTerm, setSearchTerm] = useState('');
   const { mrSearchTerm, hiSearchTerm, enSearchTerm } = useTransliteration(searchTerm);
 
+  const getAuthHeaders = (): Record<string, string> => {
+    const token = sessionStorage.getItem('admin_token') || localStorage.getItem('admin_token') || localStorage.getItem('token') || '';
+    return token ? { Authorization: `Bearer ${token}` } : {};
+  };
+
   const fetchCommissions = async () => {
     setLoading(true);
     try {
-      const res = await fetch('/api/admin/commissions');
+      const res = await fetch('/api/admin/commissions', {
+        headers: getAuthHeaders()
+      });
       if (res.ok) {
         const data = await res.json();
         setCommissions(data);
@@ -36,7 +43,10 @@ export function AdminCommissionGeneration() {
   const handlePay = async (id: number) => {
     if (!window.confirm("Mark this commission as paid?")) return;
     try {
-      const res = await fetch(`/api/admin/commissions/${id}/pay`, { method: 'POST' });
+      const res = await fetch(`/api/admin/commissions/${id}/pay`, {
+        method: 'POST',
+        headers: getAuthHeaders()
+      });
       if (res.ok) {
         fetchCommissions();
       }

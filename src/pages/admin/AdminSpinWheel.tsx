@@ -25,7 +25,9 @@ export function AdminSpinWheel() {
       try {
         const token = sessionStorage.getItem("admin_token") || localStorage.getItem("admin_token") || "";
         const [prizeRes, previewRes] = await Promise.all([
-          fetch('/api/admin/prizes'),
+          fetch('/api/admin/prizes', {
+            headers: token ? { 'Authorization': `Bearer ${token}` } : {}
+          }),
           fetch(`/api/draw/preview/${prizeId}`, {
             headers: { 'Authorization': `Bearer ${token}` }
           }).catch(() => null)

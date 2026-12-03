@@ -13,10 +13,17 @@ export function AdminResellerPayments() {
   const [searchTerm, setSearchTerm] = useState('');
   const { mrSearchTerm, hiSearchTerm, enSearchTerm } = useTransliteration(searchTerm);
 
+  const getAuthHeaders = (): Record<string, string> => {
+    const token = sessionStorage.getItem('admin_token') || localStorage.getItem('admin_token') || localStorage.getItem('token') || '';
+    return token ? { Authorization: `Bearer ${token}` } : {};
+  };
+
   const fetchPayments = async () => {
     setLoading(true);
     try {
-      const res = await fetch('/api/admin/reseller-payments');
+      const res = await fetch('/api/admin/reseller-payments', {
+        headers: getAuthHeaders()
+      });
       if (res.ok) {
         const data = await res.json();
         setPayments(data);
@@ -39,7 +46,8 @@ export function AdminResellerPayments() {
       const res = await fetch(`/api/admin/reseller-payments/${id}/pay`, { 
         method: 'POST',
         headers: {
-          'Content-Type': 'application/json'
+          'Content-Type': 'application/json',
+          ...getAuthHeaders()
         },
         body: JSON.stringify({ status: newStatus })
       });

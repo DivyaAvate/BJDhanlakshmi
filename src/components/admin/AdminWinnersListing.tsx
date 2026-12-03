@@ -66,7 +66,15 @@ export const AdminWinnersListing: React.FC = () => {
     try {
       setLoading(true);
       setError(null);
-      const res = await fetch('/api/admin/winners');
+      const token =
+        sessionStorage.getItem('admin_token') ||
+        localStorage.getItem('admin_token') ||
+        localStorage.getItem('token') ||
+        localStorage.getItem('adminToken') ||
+        '';
+      const res = await fetch('/api/admin/winners', {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
       if (!res.ok) {
         throw new Error(`Failed to load winners (HTTP ${res.status})`);
       }

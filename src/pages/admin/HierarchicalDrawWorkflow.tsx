@@ -105,19 +105,55 @@ export interface HierarchicalDrawWorkflowProps {
   onSwitchToLegacy?: () => void;
 }
 
-export default function HierarchicalDrawWorkflow({ onSwitchToLegacy }: HierarchicalDrawWorkflowProps) {
-  // --- AUTHENTICATION STATE ---
+const DEFAULT_SEGMENTS: WheelSegment[] = [
+  { id: '1', couponId: 'DM-01', customerName: 'Dhanlakshmi', color: '#b91c1c' },
+  { id: '2', couponId: 'DM-02', customerName: 'Dhanlakshmi', color: '#1d4ed8' },
+  { id: '3', couponId: 'DM-03', customerName: 'Dhanlakshmi', color: '#b45309' },
+  { id: '4', couponId: 'DM-04', customerName: 'Dhanlakshmi', color: '#047857' },
+  { id: '5', couponId: 'DM-05', customerName: 'Dhanlakshmi', color: '#6d28d9' },
+  { id: '6', couponId: 'DM-06', customerName: 'Dhanlakshmi', color: '#c2410c' },
+  { id: '7', couponId: 'DM-07', customerName: 'Dhanlakshmi', color: '#0f766e' },
+  { id: '8', couponId: 'DM-08', customerName: 'Dhanlakshmi', color: '#be185d' },
+];
+
+const getAuthToken = () => {
+  if (typeof window === 'undefined') return '';
+  return (
+    sessionStorage.getItem('draw_operator_token') ||
+    sessionStorage.getItem('admin_token') ||
+    localStorage.getItem('admin_token') ||
+    localStorage.getItem('token') ||
+    ''
+  );
+};
+
+const getPendingForLevel = (wf: WorkflowStatus | null, level: DrawLevel): any[] => {
+  if (!wf) return [];
+  if (level === 'BSM') return wf.bsm?.pendingLocations || [];
+  if (level === 'ASM') return wf.asm?.pendingScopes || [];
+  if (level === 'RSM') return wf.rsm?.pendingScopes || [];
+  return wf.zsm?.pendingScopes || [];
+};
+
+const getIdForLevelItem = (item: any, level: DrawLevel): number =>
+  Number(level === 'BSM' ? item?.location_id : item?.scope_id);
+
+const getNameForLevelItem = (item: any, level: DrawLevel): string =>
+  level === 'BSM' ? item?.location_name || 'Location' : item?.scope_name || 'Scope';
+
+export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflowProps) {
+  // --- SIMPLE ACCESS KEY STATE (START123) ---
   const [operator, setOperator] = useState<WorkflowOperator | null>(() => {
     try {
-      const saved = sessionStorage.getItem('workflow_operator') || localStorage.getItem('workflow_operator');
-      return saved ? JSON.parse(saved) : null;
+      const saved = sessionStorage.getItem('draw_access_verified');
+      const savedOp = sessionStorage.getItem('workflow_operator');
+      return saved === 'true' && savedOp ? JSON.parse(savedOp) : null;
     } catch {
       return null;
     }
   });
 
-  const [passcodeInput, setPasscodeInput] = useState<string>('');
-  const [mobileInput, setMobileInput] = useState<string>('');
+  const [keyInput, setKeyInput] = useState<string>('');
   const [authError, setAuthError] = useState<string>('');
   const [authLoading, setAuthLoading] = useState<boolean>(false);
 
@@ -179,213 +215,409 @@ export default function HierarchicalDrawWorkflow({ onSwitchToLegacy }: Hierarchi
   };
 
   // --- FETCH WORKFLOW STATUS ---
-  const fetchStatus = useCallback(async (currentOp = operator) => {
-    try {
-      setStatusLoading(true);
-      const zsmId = currentOp?.zsmId || 472;
-      const opId = currentOp?.id;
-      const opRole = currentOp?.role;
+  const fetchStatus = useCallback(
+    async (openPopupIfRequested = false, syncLevelToCurrent = false): Promise<WorkflowStatus | null> => {
+      try {
+        setStatusLoading(true);
+        const zsmId = operator?.zsmId || 472;
+        const token = getAuthToken();
+        const res = await fetch(`/api/draw/workflow/status?zsmId=${zsmId}`, {
+          headers: token ? { Authorization: `Bearer ${token}` } : {}
+        });
+        const data: WorkflowStatus = await res.json();
 
-      let url = `/api/draw/workflow/status?zsmId=${zsmId}`;
-      if (opId) url += `&operatorId=${opId}`;
-      if (opRole) url += `&role=${opRole}`;
+        if (data.success) {
+          setStatus(data);
 
-      const res = await fetch(url);
-      const data: WorkflowStatus = await res.json();
-      if (data.success) {
-        setStatus(data);
+          const isCurrentLocked =
+            (activeLevel === 'ASM' && !data.bsm.isCompleted) ||
+            (activeLevel === 'RSM' && (!data.bsm.isCompleted || !data.asm.isCompleted)) ||
+            (activeLevel === 'ZSM' && (!data.bsm.isCompleted || !data.asm.isCompleted || !data.rsm.isCompleted));
 
-        // Auto-synchronize active level if current level is complete
-        if (currentOp?.role === 'ADMIN') {
-          setActiveLevel(data.currentActiveLevel);
-        } else if (currentOp?.role && ['BSM', 'ASM', 'RSM', 'ZSM'].includes(currentOp.role)) {
-          setActiveLevel(currentOp.role as DrawLevel);
+          const shouldSync = syncLevelToCurrent || isCurrentLocked;
+          const targetLevel = shouldSync ? data.currentActiveLevel || 'BSM' : activeLevel;
+          if (shouldSync) {
+            setActiveLevel(targetLevel);
+          }
+
+          const targetPending = getPendingForLevel(data, targetLevel);
+          if (targetPending.length > 0) {
+            setSelectedScopeId(getIdForLevelItem(targetPending[0], targetLevel));
+          } else {
+            setSelectedScopeId(null);
+          }
+
+          if (openPopupIfRequested) {
+            setShowLocationPopup(true);
+          }
+          return data;
+        } else {
+          setErrorMessage('Failed to load draw workflow status.');
+          return null;
         }
-
-        // Auto-select first pending location/scope if none selected
-        if (data.bsm?.pendingLocations?.length > 0 && !selectedLocationId) {
-          setSelectedLocationId(data.bsm.pendingLocations[0].location_id);
-        }
-      } else {
-        setErrorMessage('Failed to load hierarchical workflow status.');
+      } catch (err: any) {
+        setErrorMessage(err.message || 'Network error loading draw status.');
+        return null;
+      } finally {
+        setStatusLoading(false);
       }
-    } catch (err: any) {
-      setErrorMessage(err.message || 'Network error fetching workflow status.');
-    } finally {
-      setStatusLoading(false);
-    }
-  }, [operator, selectedLocationId]);
+    },
+    [operator, activeLevel]
+  );
 
+  const initialFetchDoneRef = useRef<boolean>(false);
   useEffect(() => {
-    fetchStatus();
-  }, [fetchStatus]);
+    if (operator && !initialFetchDoneRef.current) {
+      initialFetchDoneRef.current = true;
+      fetchStatus(true, true);
+    }
+  }, [operator, fetchStatus]);
 
-  // --- HANDLE OPERATOR AUTHENTICATION ---
-  const handleAuthenticate = async (e?: React.FormEvent, directPasscode?: string, directMobile?: string) => {
-    if (e) e.preventDefault();
-    setAuthLoading(true);
+  // Load preview of allocated prizes when selectedScopeId changes inside Popup
+  useEffect(() => {
+    if (!operator || !showLocationPopup || !selectedScopeId) {
+      setPopupPrizesPreview([]);
+      return;
+    }
+    const token = getAuthToken();
+    const zsmId = operator.zsmId || 472;
+    fetch(`/api/draw/prizes?drawLevel=${activeLevel}&zsmId=${zsmId}&scopeId=${selectedScopeId}`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {}
+    })
+      .then((r) => r.json())
+      .then((d) => {
+        if (d?.success && Array.isArray(d.prizes)) {
+          setPopupPrizesPreview(d.prizes);
+        } else {
+          setPopupPrizesPreview([]);
+        }
+      })
+      .catch(() => setPopupPrizesPreview([]));
+  }, [operator, showLocationPopup, selectedScopeId, activeLevel]);
+
+  // --- HANDLE SIMPLE KEY ACCESS (START123 ONLY) ---
+  const handleEnterDraw = async (e: React.FormEvent) => {
+    e.preventDefault();
     setAuthError('');
+    const trimmed = keyInput.trim();
+    if (!trimmed) {
+      setAuthError('Please enter the draw access key.');
+      return;
+    }
 
-    const code = directPasscode || passcodeInput;
-    const mob = directMobile || mobileInput;
-
+    setAuthLoading(true);
     try {
       const res = await fetch('/api/draw/workflow/authenticate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ passcode: code, mobile: mob })
+        body: JSON.stringify({ passcode: trimmed })
       });
       const data = await res.json();
 
-      if (data.success && data.operator) {
-        setOperator(data.operator);
-        sessionStorage.setItem('workflow_operator', JSON.stringify(data.operator));
-        localStorage.setItem('workflow_operator', JSON.stringify(data.operator));
-        if (data.token) {
-          sessionStorage.setItem('admin_token', data.token);
-          localStorage.setItem('admin_token', data.token);
-        }
-        setPasscodeInput('');
-        setMobileInput('');
-        fetchStatus(data.operator);
-      } else {
-        setAuthError(data.message || 'Invalid passcode or hierarchy credentials.');
+      if (!res.ok || !data.success || !data.operator) {
+        setAuthError(data.message || 'Invalid draw key. Please enter the authorized passcode.');
+        return;
       }
+
+      sessionStorage.setItem('draw_access_verified', 'true');
+      sessionStorage.setItem('workflow_operator', JSON.stringify(data.operator));
+      if (data.token) {
+        sessionStorage.setItem('draw_operator_token', data.token);
+      }
+      setKeyInput('');
+      setStage('SELECTING_LOCATION');
+      setShowLocationPopup(false);
+      setOperator(data.operator);
     } catch (err: any) {
-      setAuthError(err.message || 'Network error during authentication.');
+      setAuthError(err.message || 'Unable to verify draw key.');
     } finally {
       setAuthLoading(false);
     }
   };
 
-  const handleLogout = () => {
-    setOperator(null);
+  const handleExitDraw = () => {
+    sessionStorage.removeItem('draw_access_verified');
     sessionStorage.removeItem('workflow_operator');
-    localStorage.removeItem('workflow_operator');
-    sessionStorage.removeItem('admin_token');
-    setIsLivePresentation(false);
-    setDrawResult(null);
-  };
-
-  // --- START LOCATION DRAW (BSM LEVEL) ---
-  const handleStartBsmDraw = async () => {
-    if (!selectedLocationId || !operator) return;
-
-    setIsExecutingDraw(true);
-    setErrorMessage('');
-
-    try {
-      const res = await fetch('/api/draw/workflow/execute-draw', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          operator,
-          drawLevel: 'BSM',
-          scopeId: selectedLocationId,
-          zsmId: operator.zsmId || 472
-        })
-      });
-
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        throw new Error(data.message || 'Failed to execute draw batch.');
-      }
-
-      setDrawResult(data);
-      if (data.wheel_segments && data.wheel_segments.length > 0) {
-        setWheelSegments(data.wheel_segments);
-      }
-      setWinningIndex(data.winning_index || 0);
-
-      // Open live presentation view
-      setIsLivePresentation(true);
-      setHasLanded(false);
-      setShowConfetti(false);
-
-      // Auto-trigger 25s wheel spin
-      setTimeout(() => {
-        setIsSpinning(true);
-        playSound('tick');
-      }, 500);
-
-    } catch (err: any) {
-      setErrorMessage(err.message || 'Failed to execute draw.');
-    } finally {
-      setIsExecutingDraw(false);
-    }
-  };
-
-  // --- START ASM / RSM / ZSM DRAW ---
-  const handleStartUpperDraw = async (level: DrawLevel, scopeId: number) => {
-    if (!operator) return;
-
-    setIsExecutingDraw(true);
-    setErrorMessage('');
-
-    try {
-      const res = await fetch('/api/draw/workflow/execute-draw', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          operator,
-          drawLevel: level,
-          scopeId,
-          zsmId: operator.zsmId || 472
-        })
-      });
-
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        throw new Error(data.message || `Failed to execute ${level} draw.`);
-      }
-
-      setDrawResult(data);
-      if (data.wheel_segments && data.wheel_segments.length > 0) {
-        setWheelSegments(data.wheel_segments);
-      }
-      setWinningIndex(data.winning_index || 0);
-
-      setIsLivePresentation(true);
-      setHasLanded(false);
-      setShowConfetti(false);
-
-      setTimeout(() => {
-        setIsSpinning(true);
-        playSound('tick');
-      }, 500);
-
-    } catch (err: any) {
-      setErrorMessage(err.message || `Failed to execute ${level} draw.`);
-    } finally {
-      setIsExecutingDraw(false);
-    }
-  };
-
-  // --- WHEEL SPIN END HANDLER ---
-  const handleSpinEnd = () => {
-    setIsSpinning(false);
-    setHasLanded(true);
-    setShowConfetti(true);
-    playSound('win');
-  };
-
-  // --- NEXT DRAW HANDLER ---
-  const handleNextDraw = () => {
-    setIsLivePresentation(false);
-    setHasLanded(false);
+    sessionStorage.removeItem('draw_operator_token');
+    initialFetchDoneRef.current = false;
+    drawExecutionLockRef.current = false;
+    setOperator(null);
+    setStage('SELECTING_LOCATION');
+    setActiveScope(null);
+    setActiveBatch(null);
+    setPrizesList([]);
+    setShowLocationPopup(false);
     setShowConfetti(false);
-    setDrawResult(null);
-
-    // Refresh workflow status so the completed location is excluded from dropdown
-    fetchStatus();
+    setIsSpinning(false);
+    setIsFinalizingDraw(false);
+    setLoadingNext(false);
   };
 
-  // --- RENDER 1: PASSCODE AUTHENTICATION MODAL ---
+  // --- SHARED SCOPE/LOCATION INITIALIZER FOR WHEEL-ONLY DRAW ---
+  const initializeScopeDraw = async (
+    targetLevel: DrawLevel,
+    targetScopeId: number,
+    workflowSnapshot?: WorkflowStatus | null
+  ) => {
+    if (!operator || !targetScopeId) return;
+    setStartingBatch(true);
+    setErrorMessage('');
+    drawExecutionLockRef.current = false;
+
+    try {
+      // Client-side progression guard (backed up by backend assertLevelUnlocked)
+      const wfCheck = workflowSnapshot || status;
+      if (wfCheck) {
+        if (targetLevel === 'ASM' && !wfCheck.bsm.isCompleted) {
+          throw new Error('Progression Blocked: Complete all BSM locations before starting ASM.');
+        }
+        if (targetLevel === 'RSM' && (!wfCheck.bsm.isCompleted || !wfCheck.asm.isCompleted)) {
+          throw new Error('Progression Blocked: Complete all ASM scopes before starting RSM.');
+        }
+        if (
+          targetLevel === 'ZSM' &&
+          (!wfCheck.bsm.isCompleted || !wfCheck.asm.isCompleted || !wfCheck.rsm.isCompleted)
+        ) {
+          throw new Error('Progression Blocked: Complete all RSM scopes before starting ZSM.');
+        }
+      }
+
+      const token = getAuthToken();
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {})
+      };
+      const zsmId = operator.zsmId || 472;
+      const wf = workflowSnapshot || status;
+
+      // Resolve display metadata for selected scope
+      const pendingAtLevel = getPendingForLevel(wf, targetLevel);
+      const matchedItem = pendingAtLevel.find((it) => getIdForLevelItem(it, targetLevel) === targetScopeId);
+      const scopeName = matchedItem ? getNameForLevelItem(matchedItem, targetLevel) : `Scope #${targetScopeId}`;
+      const bsmName = targetLevel === 'BSM' ? matchedItem?.bsm_name || null : null;
+
+      // 1. Fetch allocated prizes for this location/scope (needed to detect Thar exception and prizes)
+      const prizesRes = await fetch(
+        `/api/draw/prizes?drawLevel=${targetLevel}&zsmId=${zsmId}&scopeId=${targetScopeId}`,
+        { headers }
+      );
+      const prizesData = await prizesRes.json();
+      if (prizesData?.success && Array.isArray(prizesData.prizes)) {
+        setPrizesList(prizesData.prizes);
+      } else {
+        setPrizesList([]);
+      }
+
+      // 2. Create or Recover IN_PROGRESS preassigned draw batch
+      const batchRes = await fetch('/api/draw/batch/create', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          drawLevel: targetLevel,
+          zsmId,
+          scopeId: targetScopeId
+        })
+      });
+      const batchData = await batchRes.json();
+      if (!batchRes.ok || !batchData.success) {
+        throw new Error(batchData.message || 'Failed to initialize draw batch for this location.');
+      }
+
+      const revealed = Array.isArray(batchData.revealed_winners) ? batchData.revealed_winners : [];
+      const totalWinners = Number(batchData.total_winners_count || 0);
+      const revealedCount = Number(batchData.revealed_winners_count || revealed.length || 0);
+      const isDone = totalWinners > 0 && revealedCount >= totalWinners && !batchData.current_winner;
+
+      setActiveLevel(targetLevel);
+      setSelectedScopeId(targetScopeId);
+      setActiveScope({
+        drawLevel: targetLevel,
+        scopeId: targetScopeId,
+        scopeName,
+        bsmName
+      });
+      setActiveBatch({
+        batchId: batchData.batch_id,
+        totalWinnersCount: totalWinners,
+        revealedWinnersCount: revealedCount,
+        currentWinner: batchData.current_winner || null,
+        revealedWinners: revealed,
+        isCompleted: isDone
+      });
+      if (Array.isArray(batchData.wheel_segments) && batchData.wheel_segments.length > 0) {
+        setWheelSegments(batchData.wheel_segments);
+        setWinningIndex(batchData.winning_index ?? 0);
+      } else {
+        setWheelSegments(DEFAULT_SEGMENTS);
+        setWinningIndex(0);
+      }
+      setShowConfetti(false);
+      setShowLocationPopup(false);
+      setStage(isDone ? 'WINNERS_SCREEN' : 'WHEEL_READY');
+    } catch (err: any) {
+      setErrorMessage(err.message || 'Unable to initialize location draw.');
+      if (String(err?.message || '').includes('Progression Blocked')) {
+        await fetchStatus(true, true);
+      }
+    } finally {
+      setStartingBatch(false);
+    }
+  };
+
+  // --- START SELECTED LOCATION / SCOPE FROM POPUP ---
+  const handleStartSelectedDraw = async () => {
+    if (!selectedScopeId) return;
+    await initializeScopeDraw(activeLevel, selectedScopeId);
+  };
+
+  // --- ONE-CLICK DRAW: SPIN WHEEL & PREPARE TO DECLARE ALL ALLOCATED GIFTS ---
+  const handleClickDraw = async () => {
+    if (
+      !activeBatch ||
+      !activeScope ||
+      isSpinning ||
+      actionLoading ||
+      isFinalizingDraw ||
+      activeBatch.isCompleted ||
+      drawExecutionLockRef.current
+    ) {
+      return;
+    }
+
+    drawExecutionLockRef.current = true;
+    setActionLoading(true);
+    setErrorMessage('');
+    setShowConfetti(false);
+
+    try {
+      const token = getAuthToken();
+      const targetWinner = activeBatch.currentWinner;
+
+      await fetch('/api/draw/batch/spin', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {})
+        },
+        body: JSON.stringify({
+          batchId: activeBatch.batchId,
+          scopeName: activeScope.scopeName,
+          scopeId: activeScope.scopeId,
+          totalWinnersCount: activeBatch.totalWinnersCount,
+          wheelSegments,
+          winningIndex,
+          featuredWinner: targetWinner
+        })
+      });
+
+      setIsSpinning(true);
+      playSound('tick');
+    } catch (err: any) {
+      drawExecutionLockRef.current = false;
+      setErrorMessage(err.message || 'Failed to start spin wheel.');
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  // --- WHEEL STOPPED -> DECLARE ALL REMAINING GIFTS & TRANSITION TO WINNERS SCREEN ---
+  const handleSpinEnd = async () => {
+    setIsSpinning(false);
+    if (!activeBatch || !activeScope) {
+      drawExecutionLockRef.current = false;
+      return;
+    }
+
+    setIsFinalizingDraw(true);
+    try {
+      const token = getAuthToken();
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {})
+      };
+
+      const res = await fetch('/api/draw/batch/complete-all', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ batchId: activeBatch.batchId })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.message || 'Failed to declare all location gifts.');
+      }
+
+      const allDeclaredWinners = Array.isArray(data.revealed_winners) ? data.revealed_winners : [];
+      const totalCount = Number(data.total_winners_count || allDeclaredWinners.length || activeBatch.totalWinnersCount);
+      const featuredWinner = allDeclaredWinners[0] || activeBatch.currentWinner || null;
+
+      setActiveBatch({
+        ...activeBatch,
+        totalWinnersCount: totalCount,
+        revealedWinnersCount: Number(data.revealed_winners_count || allDeclaredWinners.length || totalCount),
+        revealedWinners: allDeclaredWinners,
+        currentWinner: null,
+        isCompleted: true
+      });
+
+      // Broadcast batch completion to Socket.IO / live audience channel
+      await fetch('/api/draw/batch/completed', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          batchId: activeBatch.batchId,
+          scopeName: activeScope.scopeName,
+          scopeId: activeScope.scopeId,
+          totalWinnersCount: totalCount,
+          winners: allDeclaredWinners,
+          featuredWinner,
+          wheelSegments,
+          winningIndex
+        })
+      });
+
+      await fetchStatus(false);
+
+      setShowConfetti(true);
+      playSound('win');
+      setStage('WINNERS_SCREEN');
+    } catch (err: any) {
+      drawExecutionLockRef.current = false;
+      setErrorMessage(err.message || 'Error declaring batch winners.');
+    } finally {
+      setIsFinalizingDraw(false);
+    }
+  };
+
+  // --- NEXT BUTTON FROM FULL-SCREEN WINNERS PAGE ---
+  const handleNextAfterWinners = async () => {
+    if (loadingNext) return;
+
+    // 1-4. Immediately hide winners screen, unmount wheel & DRAW button, and clear stale location state
+    setLoadingNext(true);
+    setErrorMessage('');
+    setStage('SELECTING_LOCATION');
+    setShowLocationPopup(false);
+    setShowConfetti(false);
+    setActiveScope(null);
+    setActiveBatch(null);
+    setPrizesList([]);
+    setWheelSegments(DEFAULT_SEGMENTS);
+    setWinningIndex(0);
+    drawExecutionLockRef.current = false;
+
+    try {
+      // 5. Fetch updated location/scope list first, then open location selection popup directly once ready
+      await fetchStatus(true);
+    } finally {
+      setLoadingNext(false);
+    }
+  };
+
+  // --- RENDER 1: SIMPLE ACCESS SCREEN ONLY (START123) ---
   if (!operator) {
     return (
-      <div className="min-h-screen bg-gradient-to-br from-[#060d1a] via-[#0c1829] to-[#040810] text-white flex items-center justify-center p-4">
-        <div className="w-full max-w-md bg-gradient-to-b from-[#132238] to-[#0d1726] border border-[#f59e0b]/40 rounded-3xl p-8 shadow-2xl shadow-black/80 relative overflow-hidden backdrop-blur-md">
-          {/* Decorative Gold Header Aura */}
+      <div className="w-screen h-screen overflow-hidden bg-gradient-to-br from-[#060d1a] via-[#0c1829] to-[#040810] text-white flex items-center justify-center p-4">
+        <div className="w-full max-w-md bg-gradient-to-b from-[#132238] to-[#0d1726] border border-[#f59e0b]/40 rounded-3xl p-8 shadow-2xl shadow-black/80 relative overflow-hidden">
           <div className="absolute top-0 left-0 right-0 h-1.5 bg-gradient-to-r from-[#f59e0b] via-[#fbbf24] to-[#f59e0b]" />
 
           <div className="text-center mb-6">
@@ -395,39 +627,17 @@ export default function HierarchicalDrawWorkflow({ onSwitchToLegacy }: Hierarchi
             <h1 className="text-2xl font-black tracking-wide text-transparent bg-clip-text bg-gradient-to-r from-amber-200 via-amber-400 to-amber-100">
               DHANLAKSHMI MAHAEVENTS
             </h1>
-            <p className="text-xs uppercase tracking-widest text-amber-300/80 font-bold mt-1">
-              Hierarchical Lucky Draw Portal
-            </p>
           </div>
 
-          <form onSubmit={(e) => handleAuthenticate(e)} className="space-y-4">
+          <form onSubmit={handleEnterDraw} className="space-y-4">
             <div>
-              <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1.5">
-                Passcode / 4-Digit Hierarchy PIN
-              </label>
-              <div className="relative">
-                <input
-                  type="password"
-                  value={passcodeInput}
-                  onChange={(e) => setPasscodeInput(e.target.value)}
-                  placeholder="Enter authorized PIN or Passcode"
-                  className="w-full bg-[#0a121e] border border-amber-500/30 focus:border-amber-400 rounded-xl px-4 py-3 text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-amber-500/30 text-center tracking-widest font-mono text-lg transition-all"
-                  autoFocus
-                />
-                <Lock className="w-4 h-4 text-amber-400/60 absolute right-4 top-3.5" />
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-1.5">
-                Operator Mobile Number (Optional for 2FA)
-              </label>
               <input
-                type="text"
-                value={mobileInput}
-                onChange={(e) => setMobileInput(e.target.value)}
-                placeholder="10-digit mobile (optional)"
-                className="w-full bg-[#0a121e] border border-slate-700 focus:border-amber-400 rounded-xl px-4 py-2.5 text-white placeholder-slate-600 focus:outline-none text-center font-mono text-sm transition-all"
+                type="password"
+                value={keyInput}
+                onChange={(e) => setKeyInput(e.target.value)}
+                placeholder="Enter draw key"
+                className="w-full bg-[#0a121e] border border-amber-500/30 focus:border-amber-400 rounded-xl px-4 py-3 text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-amber-500/30 text-center tracking-widest font-mono text-lg transition-all"
+                autoFocus
               />
             </div>
 
@@ -440,8 +650,8 @@ export default function HierarchicalDrawWorkflow({ onSwitchToLegacy }: Hierarchi
 
             <button
               type="submit"
-              disabled={authLoading || !passcodeInput.trim()}
-              className="w-full py-3.5 px-6 rounded-xl font-bold text-slate-900 bg-gradient-to-r from-amber-400 via-amber-300 to-amber-500 hover:from-amber-300 hover:to-amber-400 transition-all transform active:scale-[0.98] shadow-lg shadow-amber-500/20 disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
+              disabled={authLoading}
+              className="w-full py-3.5 px-6 rounded-xl font-black text-slate-950 bg-gradient-to-r from-amber-400 via-amber-300 to-amber-500 hover:from-amber-300 hover:to-amber-400 transition-all shadow-lg shadow-amber-500/20 disabled:opacity-50 cursor-pointer flex items-center justify-center gap-2"
             >
               {authLoading ? (
                 <>

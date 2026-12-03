@@ -17,7 +17,10 @@ export function AdminBatchDraw() {
   useEffect(() => {
     const fetchPrize = async () => {
       try {
-        const res = await fetch('/api/admin/prizes');
+        const token = sessionStorage.getItem("admin_token") || localStorage.getItem("admin_token") || "";
+        const res = await fetch('/api/admin/prizes', {
+          headers: token ? { 'Authorization': `Bearer ${token}` } : {}
+        });
         const prizes = await res.json();
         const p = prizes.find((x: any) => x.id === Number(prizeId));
         if (p) {
@@ -46,7 +49,7 @@ export function AdminBatchDraw() {
     setWinners([]);
     
     try {
-      const token = sessionStorage.getItem("admin_token") || "";
+      const token = sessionStorage.getItem("admin_token") || localStorage.getItem("admin_token") || "";
       const res = await fetch('/api/draw/batch', {
         method: 'POST',
         headers: { 

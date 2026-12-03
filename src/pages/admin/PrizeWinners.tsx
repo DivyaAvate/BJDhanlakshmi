@@ -23,7 +23,7 @@ export function PrizeWinners() {
     setLoading(true);
 
     fetch(
-      `/api/admin/winners-by-prize/${prizeId}?page=${page}&limit=20`
+      `/api/admin/winners-by-prize/${prizeId}?page=${page}&limit=20`, ...(() => { const t = sessionStorage.getItem('admin_token') || localStorage.getItem('admin_token') || localStorage.getItem('token') || ''; return [t ? { headers: { Authorization: `Bearer ${t}` } } : {}]; })()
     )
       .then((res) => res.json())
       .then((data) => {
@@ -40,7 +40,14 @@ export function PrizeWinners() {
   const handleExportPrizeWinnersExcel = async () => {
     setExportingPrizeExcel(true);
     try {
-      const res = await fetch(`/api/admin/winners-by-prize/${prizeId}?limit=1000`);
+      const token =
+        sessionStorage.getItem('admin_token') ||
+        localStorage.getItem('admin_token') ||
+        localStorage.getItem('token') ||
+        '';
+      const res = await fetch(`/api/admin/winners-by-prize/${prizeId}?limit=1000`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
       const data = await res.json();
       const exportList = data.winners || [];
 

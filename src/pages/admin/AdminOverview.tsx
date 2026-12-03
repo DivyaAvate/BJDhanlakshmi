@@ -185,9 +185,18 @@ export function AdminOverview() {
     setDrawDateLoading(true);
     setDrawDateMessage(null);
     try {
+      const token =
+        sessionStorage.getItem('admin_token') ||
+        localStorage.getItem('admin_token') ||
+        localStorage.getItem('token') ||
+        localStorage.getItem('adminToken') ||
+        '';
       const res = await fetch('/api/admin/draw-settings', {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
         body: JSON.stringify({ draw_date: drawDate }),
       });
       const resData = await res.json();
