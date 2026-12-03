@@ -45,6 +45,7 @@ export interface LocationItem {
   bsm_id: number | null;
   bsm_name: string | null;
   customer_assigned_coupons: number;
+  excluded_no_loan_number_count?: number;
   min_coupons_required: number;
   meets_threshold: boolean;
   condition_name: string;
@@ -61,9 +62,12 @@ export interface ScopeItem {
   scope_name: string;
   total_gifts: number;
   prize_name: string;
+  customer_assigned_coupons: number;
+  excluded_no_loan_number_count?: number;
   is_completed: boolean;
-  completed_at?: string | null;
-  batch_id?: string | null;
+  is_eligible: boolean;
+  active_batch?: any | null;
+  completed_batch?: any | null;
 }
 
 export interface WorkflowStatus {
@@ -946,372 +950,361 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
             </div>
           </div>
 
-          <div className="flex gap-4 justify-center">
+          {/* Bottom Prominent NEXT Button */}
+          <div className="shrink-0 py-4 px-6 bg-[#071122] border-t border-amber-500/30 flex items-center justify-center">
             <button
-              onClick={handleLogout}
-              className="px-6 py-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-sm transition-all"
+              id="winners-next-button"
+              type="button"
+              onClick={handleNextAfterWinners}
+              disabled={loadingNext}
+              className="px-14 py-4 rounded-2xl font-black text-slate-950 bg-gradient-to-r from-amber-400 via-amber-300 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-lg sm:text-xl tracking-widest uppercase shadow-2xl shadow-amber-500/30 disabled:opacity-50 cursor-pointer flex items-center justify-center gap-3 transition-transform active:scale-95"
             >
-              Log Out Operator
-            </button>
-            {onSwitchToLegacy && (
-              <button
-                onClick={onSwitchToLegacy}
-                className="px-6 py-3 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 font-bold text-sm transition-all"
-              >
-                View Complete Batches History
-              </button>
-            )}
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  // Check if BSM Level Completed and Operator is on BSM level
-  if (activeLevel === 'BSM' && status?.bsm?.isCompleted) {
-    return (
-      <div className="min-h-screen bg-gradient-to-br from-[#060d1a] via-[#0c1829] to-[#040810] text-white flex items-center justify-center p-6">
-        <div className="w-full max-w-xl bg-gradient-to-b from-[#132238] to-[#0d1726] border-2 border-amber-400/60 rounded-3xl p-8 shadow-2xl text-center relative">
-          <div className="w-16 h-16 rounded-full bg-emerald-500/20 border border-emerald-500/40 text-emerald-400 flex items-center justify-center mx-auto mb-4">
-            <CheckCircle2 className="w-8 h-8" />
-          </div>
-          <h1 className="text-3xl font-black text-transparent bg-clip-text bg-gradient-to-r from-amber-200 via-amber-400 to-yellow-100 mb-2">
-            BSM LEVEL COMPLETED
-          </h1>
-          <p className="text-slate-300 text-sm max-w-md mx-auto mb-6">
-            All eligible locations assigned for BSM scope have completed their draws and declared their allocated gifts.
-          </p>
-
-          <div className="p-4 bg-slate-900/60 rounded-2xl border border-slate-800 mb-6 flex justify-around">
-            <div>
-              <span className="block text-2xl font-black text-amber-400">{status.bsm.completedCount}</span>
-              <span className="text-xs text-slate-400 uppercase font-bold">Locations Completed</span>
-            </div>
-            <div>
-              <span className="block text-2xl font-black text-emerald-400">100%</span>
-              <span className="text-xs text-slate-400 uppercase font-bold">BSM Completion</span>
-            </div>
-          </div>
-
-          <div className="flex gap-4 justify-center">
-            {operator.role === 'ADMIN' ? (
-              <button
-                onClick={() => setActiveLevel('ASM')}
-                className="px-8 py-3.5 rounded-2xl font-black text-slate-950 bg-gradient-to-r from-amber-400 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-sm shadow-lg shadow-amber-500/20 flex items-center gap-2"
-              >
-                <span>PROCEED TO ASM LEVEL</span>
-                <ChevronRight className="w-5 h-5" />
-              </button>
-            ) : (
-              <button
-                onClick={handleLogout}
-                className="px-6 py-3 rounded-xl bg-amber-500 text-slate-950 font-bold text-sm"
-              >
-                LOG OUT (NEXT LEVEL OPERATOR LOGIN)
-              </button>
-            )}
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  // Check if ASM Level Completed and Operator is on ASM level
-  if (activeLevel === 'ASM' && status?.asm?.isCompleted) {
-    return (
-      <div className="min-h-screen bg-gradient-to-br from-[#060d1a] via-[#0c1829] to-[#040810] text-white flex items-center justify-center p-6">
-        <div className="w-full max-w-xl bg-gradient-to-b from-[#132238] to-[#0d1726] border-2 border-amber-400/60 rounded-3xl p-8 shadow-2xl text-center">
-          <div className="w-16 h-16 rounded-full bg-emerald-500/20 border border-emerald-500/40 text-emerald-400 flex items-center justify-center mx-auto mb-4">
-            <CheckCircle2 className="w-8 h-8" />
-          </div>
-          <h1 className="text-3xl font-black text-transparent bg-clip-text bg-gradient-to-r from-amber-200 via-amber-400 to-yellow-100 mb-2">
-            ASM LEVEL COMPLETED
-          </h1>
-          <p className="text-slate-300 text-sm max-w-md mx-auto mb-6">
-            All ASM Gold draws (Honda Activa) have been officially declared.
-          </p>
-
-          <div className="flex gap-4 justify-center">
-            {operator.role === 'ADMIN' ? (
-              <button
-                onClick={() => setActiveLevel('RSM')}
-                className="px-8 py-3.5 rounded-2xl font-black text-slate-950 bg-gradient-to-r from-amber-400 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-sm shadow-lg shadow-amber-500/20 flex items-center gap-2"
-              >
-                <span>PROCEED TO RSM LEVEL</span>
-                <ChevronRight className="w-5 h-5" />
-              </button>
-            ) : (
-              <button
-                onClick={handleLogout}
-                className="px-6 py-3 rounded-xl bg-amber-500 text-slate-950 font-bold text-sm"
-              >
-                LOG OUT (NEXT LEVEL OPERATOR LOGIN)
-              </button>
-            )}
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  // Check if RSM Level Completed and Operator is on RSM level
-  if (activeLevel === 'RSM' && status?.rsm?.isCompleted) {
-    return (
-      <div className="min-h-screen bg-gradient-to-br from-[#060d1a] via-[#0c1829] to-[#040810] text-white flex items-center justify-center p-6">
-        <div className="w-full max-w-xl bg-gradient-to-b from-[#132238] to-[#0d1726] border-2 border-amber-400/60 rounded-3xl p-8 shadow-2xl text-center">
-          <div className="w-16 h-16 rounded-full bg-emerald-500/20 border border-emerald-500/40 text-emerald-400 flex items-center justify-center mx-auto mb-4">
-            <CheckCircle2 className="w-8 h-8" />
-          </div>
-          <h1 className="text-3xl font-black text-transparent bg-clip-text bg-gradient-to-r from-amber-200 via-amber-400 to-yellow-100 mb-2">
-            RSM LEVEL COMPLETED
-          </h1>
-          <p className="text-slate-300 text-sm max-w-md mx-auto mb-6">
-            All RSM Platinum draws (Maruti Alto Car) have been officially declared.
-          </p>
-
-          <div className="flex gap-4 justify-center">
-            {operator.role === 'ADMIN' ? (
-              <button
-                onClick={() => setActiveLevel('ZSM')}
-                className="px-8 py-3.5 rounded-2xl font-black text-slate-950 bg-gradient-to-r from-amber-400 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-sm shadow-lg shadow-amber-500/20 flex items-center gap-2"
-              >
-                <span>PROCEED TO ZSM LEVEL</span>
-                <ChevronRight className="w-5 h-5" />
-              </button>
-            ) : (
-              <button
-                onClick={handleLogout}
-                className="px-6 py-3 rounded-xl bg-amber-500 text-slate-950 font-bold text-sm"
-              >
-                LOG OUT (NEXT LEVEL OPERATOR LOGIN)
-              </button>
-            )}
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  // --- RENDER 2: STEP 2 LOCATION SELECTION POPUP / SCREEN ---
-  return (
-    <div className="min-h-screen bg-gradient-to-br from-[#060d1a] via-[#0c1829] to-[#040810] text-white p-6 flex flex-col items-center justify-center">
-      <div className="w-full max-w-3xl bg-gradient-to-b from-[#132238] to-[#0d1726] border border-amber-500/40 rounded-3xl p-8 shadow-2xl relative overflow-hidden backdrop-blur-md">
-        {/* Top Gold Accent Strip */}
-        <div className="absolute top-0 left-0 right-0 h-1.5 bg-gradient-to-r from-amber-500 via-yellow-400 to-amber-500" />
-
-        {/* Header Bar */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-6 border-b border-slate-800 gap-4">
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="px-3 py-1 rounded-full text-xs font-black uppercase tracking-wider bg-amber-500 text-slate-950 shadow">
-                LEVEL: {activeLevel}
-              </span>
-              <span className="text-xs text-amber-300 font-bold">
-                {activeLevel === 'BSM' && 'Location-Wise Gifts Draw'}
-                {activeLevel === 'ASM' && 'Gold Draw (Honda Activa)'}
-                {activeLevel === 'RSM' && 'Platinum Draw (Alto Car)'}
-                {activeLevel === 'ZSM' && 'Diamond Draw (117 Prizes)'}
-              </span>
-            </div>
-            <h1 className="text-2xl font-black text-transparent bg-clip-text bg-gradient-to-r from-amber-200 via-amber-400 to-yellow-100 mt-1">
-              DHANLAKSHMI LUCKY DRAW WORKFLOW
-            </h1>
-          </div>
-
-          <div className="flex items-center gap-3">
-            <div className="text-right">
-              <span className="block text-xs font-bold text-amber-200">{operator.fullName}</span>
-              <span className="block text-[11px] text-slate-400 font-mono">Role: {operator.role}</span>
-            </div>
-            <button
-              onClick={handleLogout}
-              className="p-2.5 rounded-xl bg-slate-800 hover:bg-red-950/60 hover:text-red-300 border border-slate-700 transition-colors"
-              title="Log out operator"
-            >
-              <LogOut className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-
-        {/* Level Progression Tabs (Available for Admin) */}
-        {operator.role === 'ADMIN' && (
-          <div className="flex gap-2 my-6 p-1.5 bg-slate-950/60 rounded-2xl border border-slate-800">
-            {(['BSM', 'ASM', 'RSM', 'ZSM'] as DrawLevel[]).map((lvl) => {
-              const isActive = activeLevel === lvl;
-              const isLocked =
-                (lvl === 'ASM' && !status?.bsm?.isCompleted) ||
-                (lvl === 'RSM' && !status?.asm?.isCompleted) ||
-                (lvl === 'ZSM' && !status?.rsm?.isCompleted);
-
-              return (
-                <button
-                  key={lvl}
-                  onClick={() => !isLocked && setActiveLevel(lvl)}
-                  disabled={isLocked}
-                  className={`flex-1 py-2.5 px-3 rounded-xl text-xs font-black transition-all flex items-center justify-center gap-1.5 ${
-                    isActive
-                      ? 'bg-amber-500 text-slate-950 shadow-md'
-                      : isLocked
-                      ? 'text-slate-600 cursor-not-allowed'
-                      : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
-                  }`}
-                >
-                  {isLocked && <Lock className="w-3 h-3 text-slate-600" />}
-                  <span>{lvl} LEVEL</span>
-                </button>
-              );
-            })}
-          </div>
-        )}
-
-        {/* MAIN SELECTION BODY */}
-        <div className="my-6">
-          {activeLevel === 'BSM' && (
-            <div className="space-y-6">
-              {/* Location Dropdown */}
-              <div>
-                <label className="block text-xs font-bold text-amber-300 uppercase tracking-wider mb-2">
-                  Select Eligible Location (Assigned to {operator.fullName})
-                </label>
-                {status?.bsm?.pendingLocations && status.bsm.pendingLocations.length > 0 ? (
-                  <select
-                    value={selectedLocationId || ''}
-                    onChange={(e) => setSelectedLocationId(Number(e.target.value))}
-                    className="w-full bg-[#0a121e] border-2 border-amber-500/40 focus:border-amber-400 rounded-2xl px-4 py-3.5 text-white font-bold text-base focus:outline-none focus:ring-2 focus:ring-amber-500/30 transition-all cursor-pointer"
-                  >
-                    {status.bsm.pendingLocations.map((loc) => (
-                      <option key={loc.location_id} value={loc.location_id}>
-                        {loc.location_name} — {loc.customer_assigned_coupons} Coupons — {loc.total_gifts} Gifts Pending
-                      </option>
-                    ))}
-                  </select>
-                ) : (
-                  <div className="p-4 bg-amber-500/10 border border-amber-500/30 rounded-2xl text-amber-300 text-xs">
-                    No pending eligible locations found for this operator. All assigned locations have completed their draws!
-                  </div>
-                )}
-              </div>
-
-              {/* Location Details Card */}
-              {selectedLocation && (
-                <div className="p-6 bg-gradient-to-b from-[#0f1d33] to-[#091220] border border-amber-500/30 rounded-2xl shadow-inner space-y-4">
-                  <div className="flex items-center justify-between pb-3 border-b border-slate-800">
-                    <div className="flex items-center gap-2">
-                      <MapPin className="w-5 h-5 text-amber-400" />
-                      <span className="text-lg font-black text-white">{selectedLocation.location_name}</span>
-                    </div>
-                    <span className="px-3 py-1 rounded-full text-xs font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30">
-                      Location #{selectedLocation.location_id}
-                    </span>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                    <div className="p-3 bg-slate-900/60 rounded-xl border border-slate-800">
-                      <span className="text-[11px] text-slate-400 uppercase font-semibold block">Customer Coupons</span>
-                      <span className="text-xl font-black text-amber-300 font-mono">
-                        {selectedLocation.customer_assigned_coupons.toLocaleString()}
-                      </span>
-                    </div>
-                    <div className="p-3 bg-slate-900/60 rounded-xl border border-slate-800">
-                      <span className="text-[11px] text-slate-400 uppercase font-semibold block">Applicable Tier</span>
-                      <span className="text-xs font-bold text-slate-200 mt-1 block">
-                        {selectedLocation.condition_name}
-                      </span>
-                    </div>
-                    <div className="p-3 bg-slate-900/60 rounded-xl border border-slate-800">
-                      <span className="text-[11px] text-slate-400 uppercase font-semibold block">Pending Gifts</span>
-                      <span className="text-xl font-black text-emerald-400 font-mono">
-                        {selectedLocation.total_gifts} Gifts
-                      </span>
-                    </div>
-                  </div>
-                </div>
+              {loadingNext ? (
+                <>
+                  <RotateCw className="w-6 h-6 animate-spin text-slate-950" />
+                  <span>LOADING NEXT...</span>
+                </>
+              ) : (
+                <>
+                  <span>NEXT</span>
+                  <ArrowRight className="w-6 h-6" />
+                </>
               )}
+            </button>
+          </div>
+        </div>
+      ) : stage === 'WHEEL_READY' && activeBatch && !activeBatch.isCompleted ? (
+        /* VIEW B: CLEAN WHEEL-ONLY STAGE (CENTERED WHEEL + ONE CLEAR DRAW BUTTON) */
+        <main
+          id="wheel-only-stage"
+          className="flex-1 min-h-0 flex flex-col items-center justify-center px-4 py-2 overflow-hidden"
+        >
+          <div className="flex flex-col items-center justify-center w-full max-w-4xl">
+            <SpinWheel
+              segments={wheelSegments}
+              winningIndex={winningIndex}
+              isSpinning={isSpinning}
+              onSpinEnd={handleSpinEnd}
+              prizeName={activePrizeName}
+              size={wheelSize}
+              spinDurationMs={25000}
+              variant="broadcast"
+              showSlotMachine={isTharPrize}
+              winningLoanNumber={
+                isTharPrize
+                  ? activeBatch?.currentWinner?.loan_number || activeBatch?.currentWinner?.coupon_id || null
+                  : null
+              }
+              winnerCustomerName={isTharPrize ? activeBatch?.currentWinner?.customer_name || null : null}
+            />
 
-              {/* Prominent START DRAW Button */}
+            {/* Single Centered DRAW Action Button */}
+            <div className="mt-5 flex flex-col items-center justify-center shrink-0">
               <button
+                id="wheel-draw-button"
                 type="button"
-                onClick={handleStartBsmDraw}
-                disabled={isExecutingDraw || !selectedLocation}
-                className="w-full py-4 px-6 rounded-2xl font-black text-slate-950 bg-gradient-to-r from-amber-400 via-amber-300 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-lg shadow-xl shadow-amber-500/30 disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-3 transform active:scale-[0.99] transition-all"
+                onClick={handleClickDraw}
+                disabled={isSpinning || actionLoading || isFinalizingDraw}
+                className="px-14 py-3.5 sm:py-4 rounded-2xl font-black text-slate-950 bg-gradient-to-r from-amber-400 via-amber-300 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-lg sm:text-xl tracking-widest uppercase shadow-2xl shadow-amber-500/35 disabled:opacity-70 disabled:cursor-not-allowed cursor-pointer flex items-center justify-center gap-3 transition-transform active:scale-95"
               >
-                {isExecutingDraw ? (
+                {isSpinning || actionLoading || isFinalizingDraw ? (
                   <>
-                    <RotateCw className="w-5 h-5 animate-spin text-slate-950" />
-                    <span>INITIALIZING LOCATION DRAW...</span>
+                    <RotateCw className="w-6 h-6 animate-spin text-slate-950" />
+                    <span>{isFinalizingDraw ? 'DECLARING ALL WINNERS...' : 'DRAWING ALL PRIZES...'}</span>
                   </>
                 ) : (
                   <>
                     <Play className="w-6 h-6 fill-slate-950 text-slate-950" />
-                    <span>START DRAW FOR {selectedLocation?.location_name.toUpperCase()}</span>
+                    <span>DRAW</span>
                   </>
                 )}
               </button>
             </div>
-          )}
-
-          {/* ASM LEVEL SCOPE SELECTION */}
-          {activeLevel === 'ASM' && (
-            <div className="space-y-6">
-              <div>
-                <label className="block text-xs font-bold text-amber-300 uppercase tracking-wider mb-2">
-                  Select Pending ASM Scope (Gold Draw: Honda Activa)
-                </label>
-                {status?.asm?.pendingScopes && status.asm.pendingScopes.length > 0 ? (
-                  <select
-                    value={selectedScopeId || status.asm.pendingScopes[0].scope_id}
-                    onChange={(e) => setSelectedScopeId(Number(e.target.value))}
-                    className="w-full bg-[#0a121e] border-2 border-amber-500/40 focus:border-amber-400 rounded-2xl px-4 py-3.5 text-white font-bold text-base focus:outline-none"
-                  >
-                    {status.asm.pendingScopes.map((scope) => (
-                      <option key={scope.scope_id} value={scope.scope_id}>
-                        {scope.scope_name} — 1 Honda Activa
-                      </option>
-                    ))}
-                  </select>
-                ) : (
-                  <div className="p-4 bg-emerald-500/10 border border-emerald-500/30 rounded-2xl text-emerald-300 text-xs">
-                    All ASM level draws completed!
-                  </div>
-                )}
-              </div>
-
-              {selectedUpperScope && (
-                <button
-                  type="button"
-                  onClick={() => handleStartUpperDraw('ASM', selectedUpperScope.scope_id)}
-                  disabled={isExecutingDraw}
-                  className="w-full py-4 px-6 rounded-2xl font-black text-slate-950 bg-gradient-to-r from-amber-400 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-lg shadow-xl shadow-amber-500/30 flex items-center justify-center gap-3"
-                >
-                  <Play className="w-6 h-6 fill-slate-950 text-slate-950" />
-                  <span>START ASM DRAW FOR {selectedUpperScope.scope_name}</span>
-                </button>
-              )}
+          </div>
+        </main>
+      ) : (
+        /* VIEW C: INTERMEDIATE SELECTING_LOCATION STATE (NO WHEEL, NO DRAW BUTTON, NO STALE DATA) */
+        <main
+          id="selecting-location-stage"
+          className="flex-1 min-h-0 flex flex-col items-center justify-center px-4 py-2 overflow-hidden"
+        >
+          {(statusLoading || loadingNext) && !showLocationPopup && (
+            <div className="flex flex-col items-center gap-3 text-amber-200/80">
+              <RotateCw className="w-8 h-8 animate-spin text-amber-400" />
+              <span className="text-sm font-bold tracking-wider uppercase">
+                Loading Available {activeLevel === 'BSM' ? 'Locations' : `${activeLevel} Scopes`}...
+              </span>
             </div>
           )}
+        </main>
+      )}
 
-          {/* RSM LEVEL SCOPE SELECTION */}
-          {activeLevel === 'RSM' && (
-            <div className="space-y-6">
-              <div>
-                <label className="block text-xs font-bold text-amber-300 uppercase tracking-wider mb-2">
-                  Select Pending RSM Scope (Platinum Draw: Maruti Alto Car)
-                </label>
-                {status?.rsm?.pendingScopes && status.rsm.pendingScopes.length > 0 ? (
-                  <select
-                    value={selectedScopeId || status.rsm.pendingScopes[0].scope_id}
-                    onChange={(e) => setSelectedScopeId(Number(e.target.value))}
-                    className="w-full bg-[#0a121e] border-2 border-amber-500/40 focus:border-amber-400 rounded-2xl px-4 py-3.5 text-white font-bold text-base focus:outline-none"
-                  >
-                    {status.rsm.pendingScopes.map((scope) => (
-                      <option key={scope.scope_id} value={scope.scope_id}>
-                        {scope.scope_name} — 1 Maruti Alto Car
-                      </option>
-                    ))}
-                  </select>
+      {/* --- LOCATION / LEVEL SELECTION POPUP MODAL --- */}
+      {showLocationPopup && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-2xl bg-gradient-to-b from-[#132238] to-[#0d1726] border border-amber-500/50 rounded-3xl p-6 sm:p-7 shadow-2xl relative overflow-hidden">
+            <div className="absolute top-0 left-0 right-0 h-1.5 bg-gradient-to-r from-amber-500 via-yellow-400 to-amber-500" />
+
+            {/* Close button only when switching from an already-loaded active batch */}
+            {stage === 'WHEEL_READY' && activeBatch && !activeBatch.isCompleted && (
+              <button
+                type="button"
+                onClick={() => setShowLocationPopup(false)}
+                className="absolute right-5 top-5 p-2 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+                title="Close popup"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            )}
+
+            {/* Unmapped Retailers Warning Banner */}
+            {(status?.unmapped_retailers_count || 0) > 0 && (
+              <div className="mb-4 p-3 rounded-2xl bg-amber-500/15 border border-amber-400/50 text-amber-200 text-xs flex items-start gap-2.5">
+                <AlertCircle className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
+                <div>
+                  <span className="font-bold text-amber-100">
+                    {status?.unmapped_retailers_count} unmapped paid retailer{status?.unmapped_retailers_count === 1 ? '' : 's'}
+                  </span>{' '}
+                  ({Number(status?.unmapped_coupons_count || 0).toLocaleString('en-IN')} assigned coupon{status?.unmapped_coupons_count === 1 ? '' : 's'})
+                  {' '}excluded from draw eligibility (missing active BSM / bsm_locations mapping).
+                </div>
+              </div>
+            )}
+
+            {/* Case A: ALL 4 LEVELS COMPLETED */}
+            {status?.allLevelsCompleted ? (
+              <div className="text-center py-4 space-y-4">
+                <div className="w-16 h-16 rounded-full bg-amber-400 text-slate-950 flex items-center justify-center mx-auto shadow-lg">
+                  <Trophy className="w-8 h-8" />
+                </div>
+                <h2 className="text-2xl sm:text-3xl font-black text-transparent bg-clip-text bg-gradient-to-r from-amber-200 via-amber-400 to-yellow-100">
+                  ALL DRAW LEVELS COMPLETED!
+                </h2>
+                <p className="text-sm text-slate-300">
+                  All eligible BSM, ASM, RSM, and ZSM draws have been declared and saved.
+                </p>
+                <div className="grid grid-cols-4 gap-3 pt-2">
+                  <div className="p-3 bg-slate-900/70 rounded-xl border border-slate-800">
+                    <span className="block text-xl font-black text-amber-400">{status.bsm.completedCount}</span>
+                    <span className="text-[10px] text-slate-400 uppercase font-bold">BSM Locations</span>
+                  </div>
+                  <div className="p-3 bg-slate-900/70 rounded-xl border border-slate-800">
+                    <span className="block text-xl font-black text-amber-400">{status.asm.completedCount}</span>
+                    <span className="text-[10px] text-slate-400 uppercase font-bold">ASM Draws</span>
+                  </div>
+                  <div className="p-3 bg-slate-900/70 rounded-xl border border-slate-800">
+                    <span className="block text-xl font-black text-amber-400">{status.rsm.completedCount}</span>
+                    <span className="text-[10px] text-slate-400 uppercase font-bold">RSM Draws</span>
+                  </div>
+                  <div className="p-3 bg-slate-900/70 rounded-xl border border-slate-800">
+                    <span className="block text-xl font-black text-amber-400">{status.zsm.completedCount}</span>
+                    <span className="text-[10px] text-slate-400 uppercase font-bold">ZSM Draws</span>
+                  </div>
+                </div>
+              </div>
+            ) : isCurrentLevelCompleted && nextSequentialLevel ? (
+              /* Case B: CURRENT LEVEL COMPLETED -> ADVANCE TO NEXT LEVEL */
+              <div className="text-center py-4 space-y-5">
+                <div className="w-16 h-16 rounded-full bg-emerald-500/20 border border-emerald-500/40 text-emerald-400 flex items-center justify-center mx-auto">
+                  <CheckCircle2 className="w-8 h-8" />
+                </div>
+                <div>
+                  <h2 className="text-2xl sm:text-3xl font-black text-transparent bg-clip-text bg-gradient-to-r from-amber-200 via-amber-400 to-yellow-100">
+                    {activeLevel} LEVEL COMPLETED
+                  </h2>
+                  <p className="text-sm text-slate-300 mt-1">
+                    All eligible {activeLevel} draws and allocated gifts have been declared.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (nextSequentialLevel === 'ASM' && !status?.bsm.isCompleted) return;
+                    if (nextSequentialLevel === 'RSM' && (!status?.bsm.isCompleted || !status?.asm.isCompleted)) return;
+                    if (
+                      nextSequentialLevel === 'ZSM' &&
+                      (!status?.bsm.isCompleted || !status?.asm.isCompleted || !status?.rsm.isCompleted)
+                    ) {
+                      return;
+                    }
+                    setActiveLevel(nextSequentialLevel);
+                    const nextPending = getPendingForLevel(status, nextSequentialLevel);
+                    if (nextPending.length > 0) {
+                      setSelectedScopeId(getIdForLevelItem(nextPending[0], nextSequentialLevel));
+                    } else {
+                      setSelectedScopeId(null);
+                    }
+                  }}
+                  className="w-full py-3.5 px-6 rounded-2xl font-black text-slate-950 bg-gradient-to-r from-amber-400 via-amber-300 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-base shadow-xl flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <span>PROCEED TO {nextSequentialLevel} LEVEL</span>
+                  <ChevronRight className="w-5 h-5" />
+                </button>
+              </div>
+            ) : (
+              /* Case C: SELECT PENDING LOCATION / SCOPE */
+              <div className="space-y-5">
+                {/* Sequential Hierarchy Progress Bar: BSM -> ASM -> RSM -> ZSM */}
+                <div className="flex items-center justify-between gap-1.5 bg-[#0a121e] px-3 py-2 rounded-2xl border border-slate-800">
+                  {(['BSM', 'ASM', 'RSM', 'ZSM'] as DrawLevel[]).map((lvl, idx) => {
+                    const lvlDone =
+                      (lvl === 'BSM' && status?.bsm.isCompleted) ||
+                      (lvl === 'ASM' && status?.asm.isCompleted) ||
+                      (lvl === 'RSM' && status?.rsm.isCompleted) ||
+                      (lvl === 'ZSM' && status?.zsm.isCompleted);
+                    const lvlLocked =
+                      (lvl === 'ASM' && !status?.bsm.isCompleted) ||
+                      (lvl === 'RSM' && (!status?.bsm.isCompleted || !status?.asm.isCompleted)) ||
+                      (lvl === 'ZSM' &&
+                        (!status?.bsm.isCompleted || !status?.asm.isCompleted || !status?.rsm.isCompleted));
+                    const isCurr = activeLevel === lvl;
+                    return (
+                      <React.Fragment key={lvl}>
+                        {idx > 0 && <ChevronRight className="w-3.5 h-3.5 text-slate-600 shrink-0" />}
+                        <div
+                          className={`flex-1 py-1 px-2 rounded-xl text-[11px] font-black uppercase tracking-wider flex items-center justify-center gap-1 ${isCurr
+                            ? 'bg-amber-500 text-slate-950 shadow'
+                            : lvlDone
+                              ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
+                              : lvlLocked
+                                ? 'text-slate-600 bg-slate-900/50'
+                                : 'text-slate-300 bg-slate-800/60'
+                            }`}
+                        >
+                          {lvlLocked && <Lock className="w-3 h-3 shrink-0" />}
+                          {lvlDone && <CheckCircle2 className="w-3 h-3 shrink-0" />}
+                          <span>{lvl}</span>
+                        </div>
+                      </React.Fragment>
+                    );
+                  })}
+                </div>
+
+                <div className="flex items-center justify-between border-b border-slate-800 pb-4">
+                  <div>
+                    <span className="px-3 py-1 rounded-full text-xs font-black uppercase tracking-wider bg-amber-500 text-slate-950">
+                      {activeLevel} LEVEL
+                    </span>
+                    <h2 className="text-xl font-black text-amber-200 mt-2">
+                      {activeLevel === 'BSM' ? 'Select BSM Location for Draw' : `Select Pending ${activeLevel} Scope`}
+                    </h2>
+                  </div>
+                  <div className="text-right text-xs text-slate-400">
+                    <span className="block font-bold text-amber-300">{pendingItems.length} Pending</span>
+                    {status && (
+                      <span>
+                        {activeLevel === 'BSM'
+                          ? status.bsm.completedCount
+                          : activeLevel === 'ASM'
+                            ? status.asm.completedCount
+                            : activeLevel === 'RSM'
+                              ? status.rsm.completedCount
+                              : status.zsm.completedCount}{' '}
+                        Completed
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                {statusLoading ? (
+                  <div className="py-8 text-center text-slate-400 text-sm flex items-center justify-center gap-2">
+                    <RotateCw className="w-5 h-5 animate-spin text-amber-400" />
+                    <span>Loading eligible {activeLevel} scopes...</span>
+                  </div>
+                ) : pendingItems.length > 0 ? (
+                  <>
+                    <div>
+                      <label className="block text-xs font-bold text-amber-300 uppercase tracking-wider mb-2">
+                        {activeLevel === 'BSM'
+                          ? 'Available Locations (Pending Gifts)'
+                          : `Available ${activeLevel} Draw Scopes`}
+                      </label>
+                      <select
+                        value={selectedScopeId || getIdForLevelItem(pendingItems[0], activeLevel)}
+                        onChange={(e) => setSelectedScopeId(Number(e.target.value))}
+                        className="w-full bg-[#0a121e] border-2 border-amber-500/40 focus:border-amber-400 rounded-2xl px-4 py-3 text-white font-bold text-sm sm:text-base focus:outline-none cursor-pointer"
+                      >
+                        {pendingItems.map((item) => {
+                          const id = getIdForLevelItem(item, activeLevel);
+                          const name = getNameForLevelItem(item, activeLevel);
+                          const bsmTag = activeLevel === 'BSM' && item.bsm_name ? ` — BSM: ${item.bsm_name}` : '';
+                          const prog = item.active_batch
+                            ? ` [In Progress: ${item.active_batch.revealed_winners_count}/${item.active_batch.total_winners_count} Declared]`
+                            : ` — ${item.total_gifts} Gifts`;
+                          return (
+                            <option key={id} value={id}>
+                              {name}
+                              {bsmTag} — {item.customer_assigned_coupons} Coupons
+                              {prog}
+                            </option>
+                          );
+                        })}
+                      </select>
+                    </div>
+
+                    {selectedItem && (
+                      <div className="p-4 bg-[#0a121e] border border-amber-500/25 rounded-2xl space-y-3">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="text-slate-400">
+                            Selected:{' '}
+                            <strong className="text-white">{getNameForLevelItem(selectedItem, activeLevel)}</strong>
+                          </span>
+                          <span className="text-emerald-400 font-bold">{selectedItem.total_gifts} Total Gifts</span>
+                        </div>
+
+                        {popupPrizesPreview.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5 pt-2 border-t border-slate-800/80">
+                            {popupPrizesPreview.slice(0, 8).map((p: any, i: number) => (
+                              <span
+                                key={i}
+                                className="px-2 py-0.5 rounded-lg bg-slate-900 border border-slate-800 text-[11px] text-amber-200"
+                              >
+                                {p.name} x{p.quantity || p.total_quantity || 1}
+                              </span>
+                            ))}
+                            {popupPrizesPreview.length > 8 && (
+                              <span className="px-2 py-0.5 text-[11px] text-slate-400">
+                                +{popupPrizesPreview.length - 8} more prizes
+                              </span>
+                            )}
+                          </div>
+                        )}
+
+                        {Number(selectedItem?.excluded_no_loan_number_count || 0) > 0 && (
+                          <div className="p-2.5 bg-amber-950/60 border border-amber-500/40 rounded-xl text-amber-200 text-xs flex items-center gap-2">
+                            <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" />
+                            <span>
+                              Warning: {selectedItem.excluded_no_loan_number_count} customer(s) in this scope are excluded because their loan number is missing.
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={handleStartSelectedDraw}
+                      disabled={startingBatch || !selectedItem}
+                      className="w-full py-3.5 px-6 rounded-2xl font-black text-slate-950 bg-gradient-to-r from-amber-400 via-amber-300 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-base shadow-xl shadow-amber-500/25 disabled:opacity-50 cursor-pointer flex items-center justify-center gap-2"
+                    >
+                      {startingBatch ? (
+                        <>
+                          <RotateCw className="w-5 h-5 animate-spin text-slate-950" />
+                          <span>LOADING LOCATION DRAW...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Play className="w-5 h-5 fill-slate-950 text-slate-950" />
+                          <span>
+                            START DRAW FOR {getNameForLevelItem(selectedItem, activeLevel).toUpperCase()}
+                          </span>
+                        </>
+                      )}
+                    </button>
+                  </>
                 ) : (
-                  <div className="p-4 bg-emerald-500/10 border border-emerald-500/30 rounded-2xl text-emerald-300 text-xs">
-                    All RSM level draws completed!
+                  <div className="p-4 bg-amber-500/10 border border-amber-500/30 rounded-2xl text-amber-200 text-xs text-center">
+                    No pending eligible scopes found at {activeLevel} level.
                   </div>
                 )}
               </div>

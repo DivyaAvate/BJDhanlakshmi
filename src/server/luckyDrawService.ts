@@ -14,6 +14,7 @@
  * ============================================================================
  */
 
+import crypto from 'crypto';
 import { Pool, PoolConnection, RowDataPacket } from 'mysql2/promise';
 import {
   verifyTestEnvironmentSafety,
@@ -79,7 +80,7 @@ const WHEEL_COLORS = [
 function fisherYatesShuffle<T>(array: T[]): T[] {
   const arr = [...array];
   for (let i = arr.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
+    const j = randInt(i + 1);
     [arr[i], arr[j]] = [arr[j], arr[i]];
   }
   return arr;
@@ -451,8 +452,11 @@ export async function validateScopeBelongsToZsm(
  */
 function buildScopeCondition(
   drawLevel: DrawLevel,
-  scopeId: number | null
-): { joinSql: string; whereSql: string; params: any[] } {
+  scopeId: number | null,
+  zsmId: number
+): { joinSql: string; whereSql: string; scopeGroupExpr: string; params: any[] } {
+  const baseJoin = `JOIN hierarchy_users bsm ON r.bsm_id = bsm.id`;
+
   switch (drawLevel) {
     case 'BSM':
       return {
@@ -460,19 +464,17 @@ function buildScopeCondition(
         whereSql: 'COALESCE(cou.location_id, r.location_id) = ?',
         params: [scopeId]
       };
+
     case 'ASM':
-      return {
-        joinSql: 'JOIN hierarchy_users asm ON asm.id = ? JOIN hierarchy_users bsm ON r.bsm_id = bsm.id',
-        whereSql: "bsm.path LIKE CONCAT(asm.path, '%')",
-        params: [scopeId]
-      };
     case 'RSM':
       return {
         joinSql: 'JOIN hierarchy_users rsm ON rsm.id = ? JOIN hierarchy_users bsm ON r.bsm_id = bsm.id',
         whereSql: "bsm.path LIKE CONCAT(rsm.path, '%')",
         params: [scopeId]
       };
-    case 'ZSM':
+
+    case 'ZSM': {
+      const targetZsmId = scopeId !== null && scopeId !== undefined ? scopeId : zsmId;
       return {
         joinSql: 'JOIN hierarchy_users zsm ON zsm.id = ? JOIN hierarchy_users bsm ON r.bsm_id = bsm.id',
         whereSql: "bsm.path LIKE CONCAT(zsm.path, '%')",
@@ -484,6 +486,51 @@ function buildScopeCondition(
 /**
  * Lists all draw scopes for a given draw level and ZSM.
  */
+const isBatchFullyCompleted = (b: any): boolean =>
+  Boolean(
+    b &&
+      String(b.status || '').toUpperCase() === 'COMPLETED' &&
+      Number(b.total_winners_count || 0) > 0 &&
+      Number(b.revealed_winners_count || 0) >= Number(b.total_winners_count || 0)
+  );
+
+/**
+ * Enforces strict sequential level ordering: BSM -> ASM -> RSM -> ZSM.
+ * Never permits starting an upper level while any eligible location/scope or
+ * active batch at a prior level remains incomplete.
+ */
+export async function assertLevelUnlocked(
+  pool: Pool,
+  drawLevel: DrawLevel,
+  zsmId: number
+): Promise<void> {
+  const order: DrawLevel[] = ['BSM', 'ASM', 'RSM', 'ZSM'];
+  const targetIdx = order.indexOf(drawLevel);
+  if (targetIdx <= 0) return;
+
+  for (let i = 0; i < targetIdx; i++) {
+    const priorLevel = order[i];
+    const priorScopes = await getDrawScopes(pool, priorLevel, zsmId);
+    const pendingPrior = priorScopes.filter(
+      (s: any) => !s.is_completed && (s.is_eligible || Boolean(s.active_batch))
+    );
+
+    if (pendingPrior.length > 0) {
+      throw new Error(
+        `Progression Blocked: ${pendingPrior.length} eligible ${priorLevel} ${
+          priorLevel === 'BSM' ? 'location(s)' : 'scope(s)'
+        } remain pending. Complete all ${priorLevel} draws and gifts before proceeding to ${drawLevel}.`
+      );
+    }
+
+    if (priorLevel === 'BSM' && priorScopes.filter((s: any) => s.is_completed).length === 0) {
+      throw new Error(
+        `Progression Blocked: Complete at least one eligible BSM location before proceeding to ${drawLevel}.`
+      );
+    }
+  }
+}
+
 export async function getDrawScopes(
   pool: Pool,
   drawLevel: DrawLevel,
@@ -528,19 +575,34 @@ export async function getDrawScopes(
                LEFT JOIN customer_coupons w_cc ON w.coupon_id = w_cc.coupon_id
                WHERE COALESCE(NULLIF(TRIM(w.loan_number), ''), NULLIF(TRIM(w_c.loan_number), ''), NULLIF(TRIM(w_cc.loan_number), '')) IS NOT NULL
              )
-           THEN COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), ''))
-           ELSE NULL 
-         END) AS eligible_unique_customers
-       FROM locations l
-       LEFT JOIN retailers r ON r.location_id = l.id AND r.role = 'Retailer' AND r.payment_status = 'Paid' AND r.is_disqualified = FALSE
-       LEFT JOIN coupons cou ON cou.retailer_id = r.id AND COALESCE(cou.location_id, r.location_id) = l.id
-       LEFT JOIN customer_coupons cc ON cc.coupon_id = cou.id
-       LEFT JOIN customers c ON cc.customer_id = c.id AND c.is_disqualified = FALSE
-       WHERE l.zsm_id = ?
-       GROUP BY l.id, l.location_name, l.display_order, l.zsm_id
-       ORDER BY l.display_order ASC, l.location_name ASC`,
-      [zsmId]
-    );
+           )
+         THEN COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), ''))
+         ELSE NULL
+       END) AS previously_excluded_winners,
+       COUNT(DISTINCT CASE
+         WHEN c.id IS NOT NULL
+           AND COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), '')) IS NOT NULL
+           AND c.id NOT IN (SELECT DISTINCT customer_id FROM winners WHERE customer_id IS NOT NULL)
+           AND cc.coupon_id NOT IN (SELECT coupon_id FROM winners)
+           AND COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), '')) NOT IN (
+             SELECT DISTINCT COALESCE(NULLIF(TRIM(w.loan_number), ''), NULLIF(TRIM(w_c.loan_number), ''), NULLIF(TRIM(w_cc.loan_number), ''))
+             FROM winners w
+             JOIN customers w_c ON w.customer_id = w_c.id
+             LEFT JOIN customer_coupons w_cc ON w.coupon_id = w_cc.coupon_id
+             WHERE COALESCE(NULLIF(TRIM(w.loan_number), ''), NULLIF(TRIM(w_c.loan_number), ''), NULLIF(TRIM(w_cc.loan_number), '')) IS NOT NULL
+           )
+         THEN COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), ''))
+         ELSE NULL
+       END) AS eligible_unique_customers
+     FROM coupons cou
+     JOIN retailers r ON cou.retailer_id = r.id
+     ${scopeCond.joinSql}
+     LEFT JOIN customer_coupons cc ON cc.coupon_id = cou.id
+     LEFT JOIN customers c ON cc.customer_id = c.id AND c.is_disqualified = FALSE
+     WHERE ${scopeCond.whereSql}
+     GROUP BY ${scopeCond.scopeGroupExpr}`,
+    scopeCond.params
+  );
 
     // 2. Fetch all batches (both IN_PROGRESS and COMPLETED) for this ZSM & level
     const [allBatches]: any = await pool.query(
@@ -561,22 +623,31 @@ export async function getDrawScopes(
         }
       }
     }
+  }
+
+  if (drawLevel === 'BSM') {
+    const [locRows]: any = await pool.query(
+      `SELECT id AS location_id, location_name, display_order, zsm_id
+       FROM locations
+       WHERE zsm_id = ?
+       ORDER BY display_order ASC, location_name ASC`,
+      [zsmId]
+    );
 
     const isDiamond1 = await isDiamond1Zsm(pool, zsmId);
     const bsmRules = await getZsmDrawRules(pool, zsmId, 'BSM');
     const minRequired = bsmRules[0]?.min_coupons || 250;
 
-    // 3. Resolve rule and lock status for each location
     const result = [];
-
-    for (const loc of locRows) {
-      const issued = Number(loc.issued_coupons || 0);
-      const eligibleCustomers = Number(loc.eligible_unique_customers || 0);
+    for (const loc of locRows || []) {
+      const counts = countsByScope.get(Number(loc.location_id)) || {};
+      const issued = Number(counts.issued_coupons || 0);
+      const eligibleCustomers = Number(counts.eligible_unique_customers || 0);
       const ruleCheck = await resolveApplicableRule(pool, zsmId, 'BSM', issued, bsmRules);
 
-      const activeBatch = activeBatchMap.get(loc.location_id) || null;
-      const completedBatch = !activeBatch ? (completedBatchMap.get(loc.location_id) || null) : null;
-      const isCompleted = Boolean(completedBatch);
+      const activeBatch = activeBatchMap.get(Number(loc.location_id)) || null;
+      const completedBatch = !activeBatch ? (completedBatchMap.get(Number(loc.location_id)) || null) : null;
+      const isCompleted = isBatchFullyCompleted(completedBatch);
 
       let isLocked = !ruleCheck.isEligible;
       let lockReason = ruleCheck.lockReason;
@@ -608,9 +679,10 @@ export async function getDrawScopes(
         display_order: loc.display_order,
         issued_coupons: issued,
         customer_assigned_coupons: issued,
-        total_retailer_coupons: Number(loc.total_retailer_coupons || 0),
-        total_customers: Number(loc.total_customers || 0),
-        previously_excluded_winners: Number(loc.previously_excluded_winners || 0),
+        total_retailer_coupons: Number(counts.total_retailer_coupons || 0),
+        total_customers: Number(counts.total_customers || 0),
+        excluded_no_loan_number_count: Number(counts.excluded_no_loan_number_count || 0),
+        previously_excluded_winners: Number(counts.previously_excluded_winners || 0),
         eligible_unique_customers: eligibleCustomers,
         min_coupons_required: minRequired,
         is_locked: isLocked,
@@ -628,332 +700,77 @@ export async function getDrawScopes(
     return result;
   }
 
-  // ASM Level (Gold)
-  if (drawLevel === 'ASM') {
-    const [asmRows]: any = await pool.query(
-      `SELECT 
-         asm.id AS scope_id,
-         asm.name AS scope_name,
-         asm.full_name,
-         COUNT(DISTINCT CASE WHEN c.id IS NOT NULL THEN cc.coupon_id ELSE NULL END) AS issued_coupons,
-         COUNT(DISTINCT CASE WHEN c.id IS NOT NULL THEN cc.coupon_id ELSE NULL END) AS customer_assigned_coupons,
-         COUNT(DISTINCT cou.id) AS total_retailer_coupons,
-         COUNT(DISTINCT CASE 
-           WHEN c.id IS NOT NULL 
-             AND COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), '')) IS NOT NULL
-             AND (
-               c.id IN (SELECT DISTINCT customer_id FROM winners WHERE customer_id IS NOT NULL)
-               OR COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), '')) IN (
-                 SELECT DISTINCT COALESCE(NULLIF(TRIM(w.loan_number), ''), NULLIF(TRIM(w_c.loan_number), ''), NULLIF(TRIM(w_cc.loan_number), ''))
-                 FROM winners w
-                 JOIN customers w_c ON w.customer_id = w_c.id
-                 LEFT JOIN customer_coupons w_cc ON w.coupon_id = w_cc.coupon_id
-                 WHERE COALESCE(NULLIF(TRIM(w.loan_number), ''), NULLIF(TRIM(w_c.loan_number), ''), NULLIF(TRIM(w_cc.loan_number), '')) IS NOT NULL
-               )
-             )
-           THEN COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), ''))
-           ELSE NULL 
-         END) AS previously_excluded_winners,
-         COUNT(DISTINCT CASE 
-           WHEN c.id IS NOT NULL 
-             AND COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), '')) IS NOT NULL
-             AND c.id NOT IN (SELECT DISTINCT customer_id FROM winners WHERE customer_id IS NOT NULL)
-             AND COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), '')) NOT IN (
-               SELECT DISTINCT COALESCE(NULLIF(TRIM(w.loan_number), ''), NULLIF(TRIM(w_c.loan_number), ''), NULLIF(TRIM(w_cc.loan_number), ''))
-               FROM winners w
-               JOIN customers w_c ON w.customer_id = w_c.id
-               LEFT JOIN customer_coupons w_cc ON w.coupon_id = w_cc.coupon_id
-               WHERE COALESCE(NULLIF(TRIM(w.loan_number), ''), NULLIF(TRIM(w_c.loan_number), ''), NULLIF(TRIM(w_cc.loan_number), '')) IS NOT NULL
-             )
-           THEN COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), ''))
-           ELSE NULL 
-         END) AS eligible_unique_customers
-       FROM hierarchy_users asm
-       JOIN hierarchy_users zsm ON zsm.id = ?
-       LEFT JOIN hierarchy_users bsm ON bsm.path LIKE CONCAT(asm.path, '%') AND bsm.role = 'BSM'
-       LEFT JOIN retailers r ON r.bsm_id = bsm.id AND r.role = 'Retailer' AND r.payment_status = 'Paid' AND r.is_disqualified = FALSE
-       LEFT JOIN customer_coupons cc ON cc.retailer_id = r.id
-       LEFT JOIN coupons cou ON cou.id = cc.coupon_id
-       LEFT JOIN customers c ON cc.customer_id = c.id AND c.is_disqualified = FALSE
-       WHERE asm.role = 'ASM' AND asm.path LIKE CONCAT(zsm.path, '%') AND asm.status = 'Active'
-       GROUP BY asm.id, asm.name, asm.full_name
-       ORDER BY asm.name ASC`,
-      [zsmId]
-    );
+  // ASM, RSM, ZSM hierarchy scopes using the exact same unified countsByScope
+  const [scopeUsers]: any = drawLevel === 'ZSM'
+    ? await pool.query(
+        `SELECT id AS scope_id, name AS scope_name, full_name
+         FROM hierarchy_users
+         WHERE id = ?`,
+        [zsmId]
+      )
+    : await pool.query(
+        `SELECT hu.id AS scope_id, hu.name AS scope_name, hu.full_name
+         FROM hierarchy_users hu
+         JOIN hierarchy_users zsm ON zsm.id = ?
+         WHERE hu.role = ? AND hu.path LIKE CONCAT(zsm.path, '%') AND hu.status = 'Active'
+         ORDER BY hu.name ASC`,
+        [zsmId, drawLevel]
+      );
 
-    const [allBatches]: any = await pool.query(
-      `SELECT batch_id, scope_id, total_winners_count, revealed_winners_count, status, created_at, completed_at
-       FROM draw_batches
-       WHERE zsm_id = ? AND draw_level = 'ASM'
-       ORDER BY created_at DESC`,
-      [zsmId]
-    );
-    const activeMap = new Map<number, any>();
-    const completedMap = new Map<number, any>();
-    for (const b of allBatches) {
-      if (b.scope_id) {
-        if (b.status === 'IN_PROGRESS' && !activeMap.has(b.scope_id)) {
-          activeMap.set(b.scope_id, b);
-        } else if (b.status === 'COMPLETED' && !completedMap.has(b.scope_id)) {
-          completedMap.set(b.scope_id, b);
-        }
-      }
+  const levelRules = await getZsmDrawRules(pool, zsmId, drawLevel);
+  const levelRule = levelRules[0] || null;
+  const fallbackNames: Record<Exclude<DrawLevel, 'BSM'>, { condition: string; gifts: number }> = {
+    ASM: { condition: 'ASM Gold Draw (Honda Activa)', gifts: 1 },
+    RSM: { condition: 'RSM Platinum Draw (Alto Car)', gifts: 1 },
+    ZSM: { condition: 'ZSM Diamond Draw (117 Prizes)', gifts: 117 },
+  };
+  const fallback = fallbackNames[drawLevel];
+
+  return (scopeUsers || []).map((u: any) => {
+    const sid = Number(u.scope_id);
+    const counts = countsByScope.get(sid) || {};
+    const eligible = Number(counts.eligible_unique_customers || 0);
+    const activeBatch = activeBatchMap.get(sid) || null;
+    const completedBatch = !activeBatch ? (completedBatchMap.get(sid) || null) : null;
+    const isCompleted = isBatchFullyCompleted(completedBatch);
+
+    const isLocked = !levelRule || eligible === 0 || isCompleted;
+    const lockReason = !levelRule
+      ? `No rules configured for ${drawLevel} level`
+      : (isCompleted
+          ? `Draw already completed on ${new Date(completedBatch.completed_at || completedBatch.created_at).toLocaleDateString('en-IN')}`
+          : (eligible === 0 ? 'No eligible participants (all previous winners or unassigned coupons)' : null));
+
+    let exclusionReason: string | null = null;
+    if (isCompleted) {
+      exclusionReason = `Draw already completed (Batch: ${completedBatch.batch_id} with ${completedBatch.total_winners_count} winners)`;
+    } else if (!levelRule) {
+      exclusionReason = `No applicable rule configured for ${drawLevel} level`;
+    } else if (eligible === 0) {
+      exclusionReason = 'No eligible customer-assigned coupons (all previous winners or unassigned)';
     }
 
-    const asmRules = await getZsmDrawRules(pool, zsmId, 'ASM');
-    const asmRule = asmRules[0] || null;
-    return (asmRows || []).map((a: any) => {
-      const eligible = Number(a.eligible_unique_customers || 0);
-      const activeBatch = activeMap.get(a.scope_id) || null;
-      const completedBatch = !activeBatch ? (completedMap.get(a.scope_id) || null) : null;
-      const isCompleted = Boolean(completedBatch);
-
-      let isLocked = !asmRule || eligible === 0 || isCompleted;
-      let lockReason = !asmRule
-        ? 'No rules configured for ASM level'
-        : (isCompleted ? `Draw already completed on ${new Date(completedBatch.completed_at || completedBatch.created_at).toLocaleDateString('en-IN')}` : (eligible === 0 ? 'No eligible participants (all previous winners or unassigned coupons)' : null));
-      let exclusionReason: string | null = null;
-      if (isCompleted) {
-        exclusionReason = `Draw already completed (Batch: ${completedBatch.batch_id} with ${completedBatch.total_winners_count} winners)`;
-      } else if (!asmRule) {
-        exclusionReason = 'No applicable rule configured for ASM level';
-      } else if (eligible === 0) {
-        exclusionReason = 'No eligible customer-assigned coupons (all previous winners or unassigned)';
-      }
-
-      return {
-        scope_id: a.scope_id,
-        scope_name: `${a.scope_name} (${a.full_name || 'ASM'})`,
-        issued_coupons: Number(a.issued_coupons || 0),
-        customer_assigned_coupons: Number(a.customer_assigned_coupons || 0),
-        total_retailer_coupons: Number(a.total_retailer_coupons || 0),
-        eligible_unique_customers: eligible,
-        previously_excluded_winners: Number(a.previously_excluded_winners || 0),
-        min_coupons_required: 1,
-        is_locked: isLocked,
-        is_completed: isCompleted,
-        is_eligible: !isLocked && !isCompleted,
-        lock_reason: lockReason,
-        exclusion_reason: exclusionReason,
-        condition_name: asmRule?.condition_name || 'ASM Gold Draw (Honda Activa)',
-        total_gifts: asmRule?.total_gifts || 1,
-        active_batch: activeBatch,
-        completed_batch: completedBatch
-      };
-    });
-  }
-
-  // RSM Level (Platinum)
-  if (drawLevel === 'RSM') {
-    const [rsmRows]: any = await pool.query(
-      `SELECT 
-         rsm.id AS scope_id,
-         rsm.name AS scope_name,
-         rsm.full_name,
-         COUNT(DISTINCT CASE WHEN c.id IS NOT NULL THEN cc.coupon_id ELSE NULL END) AS issued_coupons,
-         COUNT(DISTINCT CASE WHEN c.id IS NOT NULL THEN cc.coupon_id ELSE NULL END) AS customer_assigned_coupons,
-         COUNT(DISTINCT cou.id) AS total_retailer_coupons,
-         COUNT(DISTINCT CASE 
-           WHEN c.id IS NOT NULL 
-             AND COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), '')) IS NOT NULL
-             AND (
-               c.id IN (SELECT DISTINCT customer_id FROM winners WHERE customer_id IS NOT NULL)
-               OR COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), '')) IN (
-                 SELECT DISTINCT COALESCE(NULLIF(TRIM(w.loan_number), ''), NULLIF(TRIM(w_c.loan_number), ''), NULLIF(TRIM(w_cc.loan_number), ''))
-                 FROM winners w
-                 JOIN customers w_c ON w.customer_id = w_c.id
-                 LEFT JOIN customer_coupons w_cc ON w.coupon_id = w_cc.coupon_id
-                 WHERE COALESCE(NULLIF(TRIM(w.loan_number), ''), NULLIF(TRIM(w_c.loan_number), ''), NULLIF(TRIM(w_cc.loan_number), '')) IS NOT NULL
-               )
-             )
-           THEN COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), ''))
-           ELSE NULL 
-         END) AS previously_excluded_winners,
-         COUNT(DISTINCT CASE 
-           WHEN c.id IS NOT NULL 
-             AND COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), '')) IS NOT NULL
-             AND c.id NOT IN (SELECT DISTINCT customer_id FROM winners WHERE customer_id IS NOT NULL)
-             AND COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), '')) NOT IN (
-               SELECT DISTINCT COALESCE(NULLIF(TRIM(w.loan_number), ''), NULLIF(TRIM(w_c.loan_number), ''), NULLIF(TRIM(w_cc.loan_number), ''))
-               FROM winners w
-               JOIN customers w_c ON w.customer_id = w_c.id
-               LEFT JOIN customer_coupons w_cc ON w.coupon_id = w_cc.coupon_id
-               WHERE COALESCE(NULLIF(TRIM(w.loan_number), ''), NULLIF(TRIM(w_c.loan_number), ''), NULLIF(TRIM(w_cc.loan_number), '')) IS NOT NULL
-             )
-           THEN COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), ''))
-           ELSE NULL 
-         END) AS eligible_unique_customers
-       FROM hierarchy_users rsm
-       JOIN hierarchy_users zsm ON zsm.id = ?
-       LEFT JOIN hierarchy_users bsm ON bsm.path LIKE CONCAT(rsm.path, '%') AND bsm.role = 'BSM'
-       LEFT JOIN retailers r ON r.bsm_id = bsm.id AND r.role = 'Retailer' AND r.payment_status = 'Paid' AND r.is_disqualified = FALSE
-       LEFT JOIN customer_coupons cc ON cc.retailer_id = r.id
-       LEFT JOIN coupons cou ON cou.id = cc.coupon_id
-       LEFT JOIN customers c ON cc.customer_id = c.id AND c.is_disqualified = FALSE
-       WHERE rsm.role = 'RSM' AND rsm.path LIKE CONCAT(zsm.path, '%') AND rsm.status = 'Active'
-       GROUP BY rsm.id, rsm.name, rsm.full_name
-       ORDER BY rsm.name ASC`,
-      [zsmId]
-    );
-
-    const [allBatches]: any = await pool.query(
-      `SELECT batch_id, scope_id, total_winners_count, revealed_winners_count, status, created_at, completed_at
-       FROM draw_batches
-       WHERE zsm_id = ? AND draw_level = 'RSM'
-       ORDER BY created_at DESC`,
-      [zsmId]
-    );
-    const activeMap = new Map<number, any>();
-    const completedMap = new Map<number, any>();
-    for (const b of allBatches) {
-      if (b.scope_id) {
-        if (b.status === 'IN_PROGRESS' && !activeMap.has(b.scope_id)) {
-          activeMap.set(b.scope_id, b);
-        } else if (b.status === 'COMPLETED' && !completedMap.has(b.scope_id)) {
-          completedMap.set(b.scope_id, b);
-        }
-      }
-    }
-
-    const rsmRules = await getZsmDrawRules(pool, zsmId, 'RSM');
-    const rsmRule = rsmRules[0] || null;
-    return (rsmRows || []).map((r: any) => {
-      const eligible = Number(r.eligible_unique_customers || 0);
-      const activeBatch = activeMap.get(r.scope_id) || null;
-      const completedBatch = !activeBatch ? (completedMap.get(r.scope_id) || null) : null;
-      const isCompleted = Boolean(completedBatch);
-
-      let isLocked = !rsmRule || eligible === 0 || isCompleted;
-      let lockReason = !rsmRule
-        ? 'No rules configured for RSM level'
-        : (isCompleted ? `Draw already completed on ${new Date(completedBatch.completed_at || completedBatch.created_at).toLocaleDateString('en-IN')}` : (eligible === 0 ? 'No eligible participants (all previous winners or unassigned coupons)' : null));
-      let exclusionReason: string | null = null;
-      if (isCompleted) {
-        exclusionReason = `Draw already completed (Batch: ${completedBatch.batch_id} with ${completedBatch.total_winners_count} winners)`;
-      } else if (!rsmRule) {
-        exclusionReason = 'No applicable rule configured for RSM level';
-      } else if (eligible === 0) {
-        exclusionReason = 'No eligible customer-assigned coupons (all previous winners or unassigned)';
-      }
-
-      return {
-        scope_id: r.scope_id,
-        scope_name: `${r.scope_name} (${r.full_name || 'RSM'})`,
-        issued_coupons: Number(r.issued_coupons || 0),
-        customer_assigned_coupons: Number(r.customer_assigned_coupons || 0),
-        total_retailer_coupons: Number(r.total_retailer_coupons || 0),
-        eligible_unique_customers: eligible,
-        previously_excluded_winners: Number(r.previously_excluded_winners || 0),
-        min_coupons_required: 1,
-        is_locked: isLocked,
-        is_completed: isCompleted,
-        is_eligible: !isLocked && !isCompleted,
-        lock_reason: lockReason,
-        exclusion_reason: exclusionReason,
-        condition_name: rsmRule?.condition_name || 'RSM Platinum Draw (Alto Car)',
-        total_gifts: rsmRule?.total_gifts || 1,
-        active_batch: activeBatch,
-        completed_batch: completedBatch
-      };
-    });
-  }
-
-  // ZSM Level (Diamond)
-  const [[zsmRow]]: any = await pool.query(
-    `SELECT 
-       zsm.id AS scope_id,
-       zsm.name AS scope_name,
-       zsm.full_name,
-       COUNT(DISTINCT CASE WHEN c.id IS NOT NULL THEN cc.coupon_id ELSE NULL END) AS issued_coupons,
-       COUNT(DISTINCT CASE WHEN c.id IS NOT NULL THEN cc.coupon_id ELSE NULL END) AS customer_assigned_coupons,
-       COUNT(DISTINCT cou.id) AS total_retailer_coupons,
-       COUNT(DISTINCT CASE 
-         WHEN c.id IS NOT NULL 
-           AND COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), '')) IS NOT NULL
-           AND (
-             c.id IN (SELECT DISTINCT customer_id FROM winners WHERE customer_id IS NOT NULL)
-             OR COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), '')) IN (
-               SELECT DISTINCT COALESCE(NULLIF(TRIM(w.loan_number), ''), NULLIF(TRIM(w_c.loan_number), ''), NULLIF(TRIM(w_cc.loan_number), ''))
-               FROM winners w
-               JOIN customers w_c ON w.customer_id = w_c.id
-               LEFT JOIN customer_coupons w_cc ON w.coupon_id = w_cc.coupon_id
-               WHERE COALESCE(NULLIF(TRIM(w.loan_number), ''), NULLIF(TRIM(w_c.loan_number), ''), NULLIF(TRIM(w_cc.loan_number), '')) IS NOT NULL
-             )
-           )
-         THEN COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), ''))
-         ELSE NULL 
-       END) AS previously_excluded_winners,
-       COUNT(DISTINCT CASE 
-         WHEN c.id IS NOT NULL 
-           AND COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), '')) IS NOT NULL
-           AND c.id NOT IN (SELECT DISTINCT customer_id FROM winners WHERE customer_id IS NOT NULL)
-           AND COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), '')) NOT IN (
-             SELECT DISTINCT COALESCE(NULLIF(TRIM(w.loan_number), ''), NULLIF(TRIM(w_c.loan_number), ''), NULLIF(TRIM(w_cc.loan_number), ''))
-             FROM winners w
-             JOIN customers w_c ON w.customer_id = w_c.id
-             LEFT JOIN customer_coupons w_cc ON w.coupon_id = w_cc.coupon_id
-             WHERE COALESCE(NULLIF(TRIM(w.loan_number), ''), NULLIF(TRIM(w_c.loan_number), ''), NULLIF(TRIM(w_cc.loan_number), '')) IS NOT NULL
-           )
-         THEN COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), ''))
-         ELSE NULL 
-       END) AS eligible_unique_customers
-     FROM hierarchy_users zsm
-     LEFT JOIN hierarchy_users bsm ON bsm.path LIKE CONCAT(zsm.path, '%') AND bsm.role = 'BSM'
-     LEFT JOIN retailers r ON r.bsm_id = bsm.id AND r.role = 'Retailer' AND r.payment_status = 'Paid' AND r.is_disqualified = FALSE
-     LEFT JOIN coupons cou ON cou.retailer_id = r.id
-     LEFT JOIN customer_coupons cc ON cc.coupon_id = cou.id
-     LEFT JOIN customers c ON cc.customer_id = c.id AND c.is_disqualified = FALSE
-     WHERE zsm.id = ?
-     GROUP BY zsm.id, zsm.name, zsm.full_name`,
-    [zsmId]
-  );
-
-  const [allZsmBatches]: any = await pool.query(
-    `SELECT batch_id, scope_id, total_winners_count, revealed_winners_count, status, created_at, completed_at
-     FROM draw_batches
-     WHERE zsm_id = ? AND draw_level = 'ZSM'
-     ORDER BY created_at DESC`,
-    [zsmId]
-  );
-  const activeZsmBatch = allZsmBatches?.find((b: any) => b.status === 'IN_PROGRESS') || null;
-  const completedZsmBatch = !activeZsmBatch ? (allZsmBatches?.find((b: any) => b.status === 'COMPLETED') || null) : null;
-  const isZsmCompleted = Boolean(completedZsmBatch);
-
-  const zsmRules = await getZsmDrawRules(pool, zsmId, 'ZSM');
-  const zsmRule = zsmRules[0] || null;
-  const zsmEligible = Number(zsmRow?.eligible_unique_customers || 0);
-  let zsmIsLocked = !zsmRule || zsmEligible === 0 || isZsmCompleted;
-  let zsmLockReason = !zsmRule
-    ? 'No rules configured for ZSM level'
-    : (isZsmCompleted ? `Draw already completed on ${new Date(completedZsmBatch.completed_at || completedZsmBatch.created_at).toLocaleDateString('en-IN')}` : (zsmEligible === 0 ? 'No eligible participants (all previous winners or unassigned coupons)' : null));
-  let zsmExclusionReason: string | null = null;
-  if (isZsmCompleted) {
-    zsmExclusionReason = `Draw already completed (Batch: ${completedZsmBatch.batch_id} with ${completedZsmBatch.total_winners_count} winners)`;
-  } else if (!zsmRule) {
-    zsmExclusionReason = 'No applicable rule configured for ZSM level';
-  } else if (zsmEligible === 0) {
-    zsmExclusionReason = 'No eligible customer-assigned coupons (all previous winners or unassigned)';
-  }
-
-  return [{
-    scope_id: zsmId,
-    scope_name: `${zsmRow?.scope_name || 'Diamond'} (${zsmRow?.full_name || 'ZSM'})`,
-    issued_coupons: Number(zsmRow?.issued_coupons || 0),
-    customer_assigned_coupons: Number(zsmRow?.customer_assigned_coupons || 0),
-    total_retailer_coupons: Number(zsmRow?.total_retailer_coupons || 0),
-    eligible_unique_customers: zsmEligible,
-    previously_excluded_winners: Number(zsmRow?.previously_excluded_winners || 0),
-    min_coupons_required: 1,
-    is_locked: zsmIsLocked,
-    is_completed: isZsmCompleted,
-    is_eligible: !zsmIsLocked && !isZsmCompleted,
-    lock_reason: zsmLockReason,
-    exclusion_reason: zsmExclusionReason,
-    condition_name: zsmRule?.condition_name || 'ZSM Diamond Draw (117 Prizes)',
-    total_gifts: zsmRule?.total_gifts || 117,
-    active_batch: activeZsmBatch,
-    completed_batch: completedZsmBatch
-  }];
+    return {
+      scope_id: u.scope_id,
+      scope_name: `${u.scope_name || (drawLevel === 'ZSM' ? 'Diamond' : drawLevel)} (${u.full_name || drawLevel})`,
+      issued_coupons: Number(counts.issued_coupons || 0),
+      customer_assigned_coupons: Number(counts.customer_assigned_coupons || 0),
+      total_retailer_coupons: Number(counts.total_retailer_coupons || 0),
+      eligible_unique_customers: eligible,
+      excluded_no_loan_number_count: Number(counts.excluded_no_loan_number_count || 0),
+      previously_excluded_winners: Number(counts.previously_excluded_winners || 0),
+      min_coupons_required: 1,
+      is_locked: isLocked,
+      is_completed: isCompleted,
+      is_eligible: !isLocked && !isCompleted,
+      lock_reason: lockReason,
+      exclusion_reason: exclusionReason,
+      condition_name: levelRule?.condition_name || fallback.condition,
+      total_gifts: levelRule?.total_gifts || fallback.gifts,
+      active_batch: activeBatch,
+      completed_batch: completedBatch
+    };
+  });
 }
 
 /**
@@ -975,7 +792,9 @@ export async function previewDrawScope(
       scope_name: validation.scopeName || `Invalid Scope #${scopeId}`,
       issued_coupons: 0,
       customer_assigned_coupons: 0,
+      total_tickets: 0,
       eligible_unique_customers: 0,
+      excluded_no_loan_number_count: 0,
       previously_excluded_winners: 0,
       is_locked: true,
       lock_reason: validation.error || 'Scope does not belong to authorized ZSM hierarchy.',
@@ -985,6 +804,7 @@ export async function previewDrawScope(
       gift_breakdown: [],
       inventory_status: [],
       has_inventory_shortage: false,
+      missing_inventory_error: null,
       active_batch: null,
       rule: null
     };
@@ -998,6 +818,27 @@ export async function previewDrawScope(
        COUNT(DISTINCT CASE WHEN c.id IS NOT NULL THEN cc.coupon_id ELSE NULL END) AS issued_coupons,
        COUNT(DISTINCT CASE WHEN c.id IS NOT NULL THEN cc.coupon_id ELSE NULL END) AS customer_assigned_coupons,
        COUNT(DISTINCT cou.id) AS total_retailer_coupons,
+       COUNT(DISTINCT CASE
+         WHEN c.id IS NOT NULL
+           AND COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), '')) IS NULL
+         THEN c.id
+         ELSE NULL
+       END) AS excluded_no_loan_number_count,
+       COUNT(DISTINCT CASE
+         WHEN c.id IS NOT NULL
+           AND COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), '')) IS NOT NULL
+           AND c.id NOT IN (SELECT DISTINCT customer_id FROM winners WHERE customer_id IS NOT NULL)
+           AND cc.coupon_id NOT IN (SELECT coupon_id FROM winners)
+           AND COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), '')) NOT IN (
+             SELECT DISTINCT COALESCE(NULLIF(TRIM(w.loan_number), ''), NULLIF(TRIM(w_c.loan_number), ''), NULLIF(TRIM(w_cc.loan_number), ''))
+             FROM winners w
+             JOIN customers w_c ON w.customer_id = w_c.id
+             LEFT JOIN customer_coupons w_cc ON w.coupon_id = w_cc.coupon_id
+             WHERE COALESCE(NULLIF(TRIM(w.loan_number), ''), NULLIF(TRIM(w_c.loan_number), ''), NULLIF(TRIM(w_cc.loan_number), '')) IS NOT NULL
+           )
+         THEN cc.coupon_id
+         ELSE NULL
+       END) AS total_tickets,
        COUNT(DISTINCT CASE 
          WHEN c.id IS NOT NULL 
            AND COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), '')) IS NOT NULL
@@ -1029,7 +870,7 @@ export async function previewDrawScope(
          ELSE NULL 
        END) AS previously_excluded_winners
      FROM coupons cou
-     JOIN retailers r ON cou.retailer_id = r.id AND r.role = 'Retailer' AND r.payment_status = 'Paid' AND r.is_disqualified = FALSE
+     JOIN retailers r ON cou.retailer_id = r.id
      ${scopeCond.joinSql}
      LEFT JOIN customer_coupons cc ON cc.coupon_id = cou.id
      LEFT JOIN customers c ON cc.customer_id = c.id AND c.is_disqualified = FALSE
@@ -1038,7 +879,9 @@ export async function previewDrawScope(
   );
 
   const issuedCoupons = Number(counts?.issued_coupons || 0);
+  const totalTickets = Number(counts?.total_tickets || 0);
   const eligibleUniqueCustomers = Number(counts?.eligible_unique_customers || 0);
+  const excludedNoLoanNumberCount = Number(counts?.excluded_no_loan_number_count || 0);
   const previouslyExcluded = Number(counts?.previously_excluded_winners || 0);
 
   const isDiamond1 = await isDiamond1Zsm(pool, zsmId);
@@ -1088,46 +931,58 @@ export async function previewDrawScope(
   }
   const inventoryStatus: any[] = [];
   let hasInventoryShortage = false;
+  let missingInventoryError: string | null = null;
 
   if (giftBreakdown.length > 0) {
     const prizeIds = giftBreakdown.map(g => g.prize_id);
 
-    // Check ZSM-specific allocated inventory first
-    let zsmInvMap = new Map<number, any>();
-    try {
-      const [zsmRows]: any = await pool.query(
-        `SELECT prize_id, allocated_quantity, drawn_quantity, (allocated_quantity - drawn_quantity) AS remaining_quantity
-         FROM zsm_prize_inventory
-         WHERE zsm_id = ? AND prize_id IN (?)`,
-        [zsmId, prizeIds]
-      );
-      for (const zi of (zsmRows || [])) zsmInvMap.set(zi.prize_id, zi);
-    } catch (e) {
-      // Fallback if table not present in mock environments
-    }
-
-    const [prizes]: any = await pool.query(
-      `SELECT id, name, total_quantity, drawn_quantity, (total_quantity - drawn_quantity) AS remaining_quantity
-       FROM prizes WHERE id IN (?)`,
-      [prizeIds]
+    const [[zsmInfo]]: any = await pool.query(
+      "SELECT id, name, full_name FROM hierarchy_users WHERE id = ? AND role = 'ZSM'",
+      [zsmId]
     );
-    const prizeMap = new Map<number, any>();
-    for (const p of prizes) prizeMap.set(p.id, p);
+    const zsmLabel = zsmInfo?.full_name
+      ? `${zsmInfo.full_name} (ID ${zsmId})`
+      : (zsmInfo?.name ? `${zsmInfo.name} (ID ${zsmId})` : String(zsmId));
+
+    // Strictly require ZSM-specific inventory rows (never fall back to global prizes stock)
+    const [zsmRows]: any = await pool.query(
+      `SELECT prize_id, allocated_quantity, drawn_quantity, (allocated_quantity - drawn_quantity) AS remaining_quantity
+       FROM zsm_prize_inventory
+       WHERE zsm_id = ? AND prize_id IN (?)`,
+      [zsmId, prizeIds]
+    );
+    const zsmInvMap = new Map<number, any>();
+    for (const zi of (zsmRows || [])) zsmInvMap.set(zi.prize_id, zi);
 
     for (const g of giftBreakdown) {
-      const p = prizeMap.get(g.prize_id);
       const zsmRow = zsmInvMap.get(g.prize_id);
-      const remaining = zsmRow !== undefined
-        ? Math.max(0, Number(zsmRow.remaining_quantity || 0))
-        : Math.max(0, Number(p?.remaining_quantity || 0));
+      if (!zsmRow) {
+        hasInventoryShortage = true;
+        const msg = `No inventory allocated for prize ${g.name} in ZSM ${zsmLabel}`;
+        if (!missingInventoryError) missingInventoryError = msg;
+        inventoryStatus.push({
+          prize_id: g.prize_id,
+          name: g.name,
+          requested_quantity: g.quantity,
+          available_quantity: 0,
+          shortage: true,
+          missing_allocation: true,
+          error: msg
+        });
+        continue;
+      }
+
+      const remaining = Math.max(0, Number(zsmRow.remaining_quantity || 0));
       const shortage = remaining < g.quantity;
       if (shortage) hasInventoryShortage = true;
       inventoryStatus.push({
+    
         prize_id: g.prize_id,
         name: g.name,
         requested_quantity: g.quantity,
         available_quantity: remaining,
-        shortage
+        shortage,
+        missing_allocation: false
       });
     }
   }
@@ -1173,9 +1028,6 @@ export async function previewDrawScope(
        JOIN retailers r ON cou.retailer_id = r.id
        ${scopeCond.joinSql}
        WHERE c.is_disqualified = FALSE
-         AND r.role = 'Retailer'
-         AND r.is_disqualified = FALSE
-         AND r.payment_status = 'Paid'
          AND ${scopeCond.whereSql}
          AND COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), '')) IS NOT NULL
          AND cc.customer_id NOT IN (SELECT DISTINCT customer_id FROM winners WHERE customer_id IS NOT NULL)
@@ -1207,6 +1059,8 @@ export async function previewDrawScope(
           shop_name: row.shop_name || 'Retailer',
           coupon_count: 0,
           coupons_count: 0,
+          chances: 0,
+          chance_percentage: 0,
           coupons: [],
           coupon_codes: []
         });
@@ -1214,6 +1068,10 @@ export async function previewDrawScope(
       const item = loanMap.get(loanNo);
       item.coupon_count += 1;
       item.coupons_count += 1;
+      item.chances = item.coupon_count;
+      item.chance_percentage = totalTickets > 0
+        ? Number(((item.coupon_count / totalTickets) * 100).toFixed(2))
+        : 0;
       item.coupons.push(row.coupon_id);
       item.coupon_codes.push(row.coupon_id);
     }
@@ -1228,8 +1086,10 @@ export async function previewDrawScope(
     issued_coupons: issuedCoupons,
     customer_assigned_coupons: issuedCoupons,
     total_issued_coupons: issuedCoupons,
+    total_tickets: totalTickets,
     total_retailer_coupons: Number(counts?.total_retailer_coupons || 0),
     eligible_unique_customers: eligibleUniqueCustomers,
+    excluded_no_loan_number_count: excludedNoLoanNumberCount,
     previously_excluded_winners: previouslyExcluded,
     is_locked: isLocked,
     lock_reason: lockReason,
@@ -1242,6 +1102,7 @@ export async function previewDrawScope(
     gift_breakdown: giftBreakdown,
     inventory_status: inventoryStatus,
     has_inventory_shortage: hasInventoryShortage,
+    missing_inventory_error: missingInventoryError,
     active_batch: activeBatches[0] || null,
     rule: ruleCheck.rule,
     participants: sampleParticipants
@@ -1258,6 +1119,8 @@ export interface ScopeParticipantItem {
   shop_name: string;
   coupon_count: number;
   coupons_count: number;
+  chances: number;
+  chance_percentage: number;
   coupons: string[];
   coupon_codes: string[];
 }
@@ -1291,8 +1154,10 @@ export async function getScopeParticipants(
   min_coupons_required: number;
   total_assigned_coupons: number;
   customer_assigned_coupons: number;
+  total_tickets: number;
   eligible_coupons_count: number;
   eligible_unique_customers: number;
+  excluded_no_loan_number_count: number;
   requires_issue: boolean;
   participants: ScopeParticipantItem[];
   total_participants_count: number;
@@ -1330,9 +1195,6 @@ export async function getScopeParticipants(
      JOIN retailers r ON cou.retailer_id = r.id
      ${scopeCond.joinSql}
      WHERE c.is_disqualified = FALSE
-       AND r.role = 'Retailer'
-       AND r.is_disqualified = FALSE
-       AND r.payment_status = 'Paid'
        AND ${scopeCond.whereSql}
        AND COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), '')) IS NOT NULL
        AND cc.customer_id NOT IN (SELECT DISTINCT customer_id FROM winners WHERE customer_id IS NOT NULL)
@@ -1348,11 +1210,13 @@ export async function getScopeParticipants(
     scopeCond.params
   );
 
-  // Group by unique loan number
+  // Group by unique loan number while tracking exact ticket weight (coupon_count / chances)
   const loanMap = new Map<string, ScopeParticipantItem>();
+  let totalTickets = 0;
   for (const row of coupons) {
     const loanNo = String(row.loan_number || '').trim();
     if (!loanNo) continue; // Safely exclude missing/empty loan numbers
+    totalTickets += 1;
     if (!loanMap.has(loanNo)) {
       loanMap.set(loanNo, {
         customer_id: row.customer_id,
@@ -1364,6 +1228,8 @@ export async function getScopeParticipants(
         shop_name: row.shop_name || 'Retailer',
         coupon_count: 0,
         coupons_count: 0,
+        chances: 0,
+        chance_percentage: 0,
         coupons: [],
         coupon_codes: []
       });
@@ -1371,8 +1237,15 @@ export async function getScopeParticipants(
     const item = loanMap.get(loanNo)!;
     item.coupon_count += 1;
     item.coupons_count += 1;
+    item.chances = item.coupon_count;
     item.coupons.push(row.coupon_id);
     item.coupon_codes.push(row.coupon_id);
+  }
+
+  for (const item of loanMap.values()) {
+    item.chance_percentage = totalTickets > 0
+      ? Number(((item.coupon_count / totalTickets) * 100).toFixed(2))
+      : 0;
   }
 
   let allParticipants = Array.from(loanMap.values());
@@ -1421,8 +1294,10 @@ export async function getScopeParticipants(
     min_coupons_required: minRequired,
     total_assigned_coupons: totalAssigned,
     customer_assigned_coupons: totalAssigned,
-    eligible_coupons_count: coupons.length,
+    total_tickets: totalTickets,
+    eligible_coupons_count: totalTickets,
     eligible_unique_customers: preview.eligible_unique_customers,
+    excluded_no_loan_number_count: preview.excluded_no_loan_number_count || 0,
     requires_issue: requiresIssue,
     participants: paginated,
     total_participants_count: totalParticipantsCount
@@ -1471,7 +1346,10 @@ export async function createDrawBatch(
     }
     lockAcquired = true;
 
-    // 2. Validate scope belongs to authorized ZSM hierarchy
+    // 2. Enforce strict sequential level progression (BSM -> ASM -> RSM -> ZSM)
+    await assertLevelUnlocked(pool, drawLevel, zsmId);
+
+    // 2b. Validate scope belongs to authorized ZSM hierarchy
     const validation = await validateScopeBelongsToZsm(pool, drawLevel, zsmId, scopeId);
     if (!validation.valid) {
       throw new Error(validation.error || 'Scope does not belong to authorized ZSM hierarchy.');
@@ -1545,6 +1423,9 @@ export async function createDrawBatch(
     if (preview.is_locked) {
       throw new Error(preview.lock_reason || 'This scope is locked for lucky draw.');
     }
+    if (preview.missing_inventory_error) {
+      throw new Error(preview.missing_inventory_error);
+    }
     if (preview.has_inventory_shortage) {
       throw new Error('Insufficient prize inventory to complete this draw.');
     }
@@ -1557,12 +1438,19 @@ export async function createDrawBatch(
     try {
       await connection.beginTransaction();
 
-      // Lock prize rows with FOR UPDATE to prevent concurrency inventory races
-      const prizeIds = preview.gift_breakdown.map((g: GiftItem) => g.prize_id);
+      // Fetch ZSM label for strict inventory error messages
+      const [[zsmInfo]]: any = await connection.query(
+        "SELECT id, name, full_name FROM hierarchy_users WHERE id = ? AND role = 'ZSM'",
+        [zsmId]
+      );
+      const zsmLabel = zsmInfo?.full_name
+        ? `${zsmInfo.full_name} (ID ${zsmId})`
+        : (zsmInfo?.name ? `${zsmInfo.name} (ID ${zsmId})` : String(zsmId));
 
-      // Lock ZSM-specific inventory rows if present
-      let zsmLockedMap = new Map<number, any>();
-      try {
+      // Lock ZSM-specific inventory rows strictly (no fallback to global prizes stock)
+      const prizeIds = preview.gift_breakdown.map((g: GiftItem) => g.prize_id);
+      const zsmLockedMap = new Map<number, any>();
+      if (prizeIds.length > 0) {
         const [lockedZsmInv]: any = await connection.query(
           `SELECT prize_id, allocated_quantity, drawn_quantity, (allocated_quantity - drawn_quantity) AS remaining_quantity
            FROM zsm_prize_inventory
@@ -1570,26 +1458,16 @@ export async function createDrawBatch(
           [zsmId, prizeIds]
         );
         for (const zi of (lockedZsmInv || [])) zsmLockedMap.set(zi.prize_id, zi);
-      } catch (e) {
-        // Fallback if table not present in test mocks
       }
 
-      const [lockedPrizes]: any = await connection.query(
-        `SELECT id, name, total_quantity, drawn_quantity, (total_quantity - drawn_quantity) AS remaining_quantity
-         FROM prizes WHERE id IN (?) FOR UPDATE`,
-        [prizeIds]
-      );
-      const lockedMap = new Map<number, any>();
-      for (const p of lockedPrizes) lockedMap.set(p.id, p);
-
       for (const g of preview.gift_breakdown) {
-        const p = lockedMap.get(g.prize_id);
         const zsmRow = zsmLockedMap.get(g.prize_id);
-        const rem = zsmRow !== undefined
-          ? Math.max(0, Number(zsmRow.remaining_quantity || 0))
-          : Math.max(0, Number(p?.remaining_quantity || 0));
+        if (!zsmRow) {
+          throw new Error(`No inventory allocated for prize ${g.name} in ZSM ${zsmLabel}`);
+        }
+        const rem = Math.max(0, Number(zsmRow.remaining_quantity || 0));
         if (rem < g.quantity) {
-          throw new Error(`Prize inventory shortage for ${g.name}. Available: ${rem}, Needed: ${g.quantity}`);
+          throw new Error(`Prize inventory shortage for ${g.name} in ZSM ${zsmLabel}. Available: ${rem}, Needed: ${g.quantity}`);
         }
       }
 
@@ -1610,9 +1488,6 @@ export async function createDrawBatch(
          JOIN retailers r ON cou.retailer_id = r.id
          ${scopeCond.joinSql}
          WHERE c.is_disqualified = FALSE
-           AND r.role = 'Retailer'
-           AND r.is_disqualified = FALSE
-           AND r.payment_status = 'Paid'
            AND ${scopeCond.whereSql}
            AND COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), '')) IS NOT NULL
            AND cc.customer_id NOT IN (SELECT DISTINCT customer_id FROM winners WHERE customer_id IS NOT NULL)
@@ -1631,8 +1506,9 @@ export async function createDrawBatch(
         throw new Error('No eligible coupons found after excluding previous winners.');
       }
 
-      // Group by UNIQUE LOAN NUMBER: A customer loan number with multiple coupons gets exactly 1 ticket
-      const loanTicketsMap = new Map<string, any[]>();
+      // Track unique loan numbers (each eligible coupon remains its own weighted ticket)
+      const uniqueEligibleLoanNumbers = new Set<string>();
+      const validTickets: any[] = [];
       let invalidLoanCount = 0;
       for (const row of eligibleCoupons) {
         const loanNo = String(row.loan_number || '').trim();
@@ -1640,25 +1516,13 @@ export async function createDrawBatch(
           invalidLoanCount++;
           continue; // Safely exclude records with missing or empty loan numbers
         }
-        if (!loanTicketsMap.has(loanNo)) {
-          loanTicketsMap.set(loanNo, []);
-        }
-        loanTicketsMap.get(loanNo)!.push(row);
+        uniqueEligibleLoanNumbers.add(loanNo);
+        validTickets.push({ ...row, loan_number: loanNo });
       }
 
       if (invalidLoanCount > 0) {
         console.warn(`[DrawBatch:Create] Excluded ${invalidLoanCount} records with missing/empty loan numbers.`);
       }
-
-      const uniqueLoanCandidates: any[] = [];
-      for (const [, tickets] of loanTicketsMap.entries()) {
-        // Pick 1 random coupon for this loan number
-        const chosenTicket = tickets[Math.floor(Math.random() * tickets.length)];
-        uniqueLoanCandidates.push(chosenTicket);
-      }
-
-      // Unbiased Fisher-Yates shuffle of unique loan candidates
-      const shuffledCandidates = fisherYatesShuffle(uniqueLoanCandidates);
 
       // Prioritize prize slots by tier (Tier 1 grand prizes first, then Tier 2, then Tier 3)
       const sortedGiftBreakdown = [...preview.gift_breakdown].sort((a: any, b: any) => {
@@ -1668,10 +1532,16 @@ export async function createDrawBatch(
       });
 
       // Expand sorted gifts breakdown into sequential ordered prize slots
-      const prizeSlots: { prize_id: number; name: string }[] = [];
+      const prizeSlots: { prize_id: number; name: string; tier: number; reveal_order: number }[] = [];
+      let slotOrder = 1;
       for (const g of sortedGiftBreakdown) {
         for (let i = 0; i < g.quantity; i++) {
-          prizeSlots.push({ prize_id: g.prize_id, name: g.name });
+          prizeSlots.push({
+            prize_id: g.prize_id,
+            name: g.name,
+            tier: typeof g.tier === 'number' ? g.tier : 3,
+            reveal_order: slotOrder++
+          });
         }
       }
 
@@ -1717,7 +1587,7 @@ export async function createDrawBatch(
           preview.scope_name,
           JSON.stringify(ruleSnapshot),
           preview.issued_coupons,
-          shuffledCandidates.length,
+          uniqueEligibleLoanNumbers.size,
           totalWinnersToAward,
           adminUserId
         ]
@@ -1728,8 +1598,7 @@ export async function createDrawBatch(
       const prizeQuantityUsed = new Map<number, number>();
 
       for (let i = 0; i < totalWinnersToAward; i++) {
-        const winnerCandidate = shuffledCandidates[i];
-        const slot = prizeSlots[i];
+        const { winner: winnerCandidate, slot } = selectedWinners[i];
         const revealOrder = i + 1;
 
         winnersToInsert.push([
@@ -1754,12 +1623,13 @@ export async function createDrawBatch(
 
       // Update drawn_quantity for prizes in both zsm_prize_inventory and prizes
       for (const [pId, qty] of prizeQuantityUsed.entries()) {
-        try {
-          await connection.query(
-            'UPDATE zsm_prize_inventory SET drawn_quantity = drawn_quantity + ? WHERE zsm_id = ? AND prize_id = ?',
-            [qty, zsmId, pId]
-          );
-        } catch (e) {}
+        const [zsmUpd]: any = await connection.query(
+          'UPDATE zsm_prize_inventory SET drawn_quantity = drawn_quantity + ? WHERE zsm_id = ? AND prize_id = ?',
+          [qty, zsmId, pId]
+        );
+        if (!zsmUpd || zsmUpd.affectedRows === 0) {
+          throw new Error(`No inventory allocated for prize #${pId} in ZSM ${zsmLabel}`);
+        }
         await connection.query(
           'UPDATE prizes SET drawn_quantity = drawn_quantity + ? WHERE id = ?',
           [qty, pId]
@@ -1872,7 +1742,10 @@ export async function executeCompleteDrawBatch(
     }
     lockAcquired = true;
 
-    // 2. Validate scope belongs to authorized ZSM hierarchy
+    // 2. Enforce strict sequential level progression (BSM -> ASM -> RSM -> ZSM)
+    await assertLevelUnlocked(pool, drawLevel, zsmId);
+
+    // 2b. Validate scope belongs to authorized ZSM hierarchy
     const validation = await validateScopeBelongsToZsm(pool, drawLevel, zsmId, scopeId);
     if (!validation.valid) {
       throw new Error(validation.error || 'Scope does not belong to authorized ZSM hierarchy.');
@@ -1993,10 +1866,13 @@ export async function executeCompleteDrawBatch(
     if (preview.is_locked) {
       throw new Error(preview.lock_reason || 'This scope is locked for lucky draw.');
     }
+    if (preview.missing_inventory_error) {
+      throw new Error(preview.missing_inventory_error);
+    }
     if (preview.has_inventory_shortage) {
       const shortages = preview.inventory_status
         .filter((i: any) => i.shortage)
-        .map((i: any) => `${i.name}: ${i.available_quantity} in stock, ${i.requested_quantity} needed`)
+        .map((i: any) => i.error || `${i.name}: ${i.available_quantity} in stock, ${i.requested_quantity} needed`)
         .join('; ');
       throw new Error(`Insufficient prize inventory to complete this draw: ${shortages}`);
     }
@@ -2011,12 +1887,18 @@ export async function executeCompleteDrawBatch(
     try {
       await connection.beginTransaction();
 
-      // Lock prize rows with FOR UPDATE to prevent inventory races
-      const prizeIds = preview.gift_breakdown.map((g: GiftItem) => g.prize_id);
+      const [[zsmInfo]]: any = await connection.query(
+        "SELECT id, name, full_name FROM hierarchy_users WHERE id = ? AND role = 'ZSM'",
+        [zsmId]
+      );
+      const zsmLabel = zsmInfo?.full_name
+        ? `${zsmInfo.full_name} (ID ${zsmId})`
+        : (zsmInfo?.name ? `${zsmInfo.name} (ID ${zsmId})` : String(zsmId));
 
-      // Lock ZSM-specific inventory rows if present
-      let zsmLockedMap = new Map<number, any>();
-      try {
+      // Lock ZSM-specific inventory rows strictly (never fall back to global prizes stock)
+      const prizeIds = preview.gift_breakdown.map((g: GiftItem) => g.prize_id);
+      const zsmLockedMap = new Map<number, any>();
+      if (prizeIds.length > 0) {
         const [lockedZsmInv]: any = await connection.query(
           `SELECT prize_id, allocated_quantity, drawn_quantity, (allocated_quantity - drawn_quantity) AS remaining_quantity
            FROM zsm_prize_inventory
@@ -2024,26 +1906,16 @@ export async function executeCompleteDrawBatch(
           [zsmId, prizeIds]
         );
         for (const zi of (lockedZsmInv || [])) zsmLockedMap.set(zi.prize_id, zi);
-      } catch (e) {
-        // Fallback if table not present in test mocks
       }
 
-      const [lockedPrizes]: any = await connection.query(
-        `SELECT id, name, total_quantity, drawn_quantity, (total_quantity - drawn_quantity) AS remaining_quantity
-         FROM prizes WHERE id IN (?) FOR UPDATE`,
-        [prizeIds]
-      );
-      const lockedMap = new Map<number, any>();
-      for (const p of lockedPrizes) lockedMap.set(p.id, p);
-
       for (const g of preview.gift_breakdown) {
-        const p = lockedMap.get(g.prize_id);
         const zsmRow = zsmLockedMap.get(g.prize_id);
-        const rem = zsmRow !== undefined
-          ? Math.max(0, Number(zsmRow.remaining_quantity || 0))
-          : Math.max(0, Number(p?.remaining_quantity || 0));
+        if (!zsmRow) {
+          throw new Error(`No inventory allocated for prize ${g.name} in ZSM ${zsmLabel}`);
+        }
+        const rem = Math.max(0, Number(zsmRow.remaining_quantity || 0));
         if (rem < g.quantity) {
-          throw new Error(`Prize inventory shortage for ${g.name}. Available: ${rem}, Needed: ${g.quantity}`);
+          throw new Error(`Prize inventory shortage for ${g.name} in ZSM ${zsmLabel}. Available: ${rem}, Needed: ${g.quantity}`);
         }
       }
 
@@ -2064,9 +1936,6 @@ export async function executeCompleteDrawBatch(
          JOIN retailers r ON cou.retailer_id = r.id
          ${scopeCond.joinSql}
          WHERE c.is_disqualified = FALSE
-           AND r.role = 'Retailer'
-           AND r.is_disqualified = FALSE
-           AND r.payment_status = 'Paid'
            AND ${scopeCond.whereSql}
            AND COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), '')) IS NOT NULL
            AND cc.customer_id NOT IN (SELECT DISTINCT customer_id FROM winners WHERE customer_id IS NOT NULL)
@@ -2085,8 +1954,9 @@ export async function executeCompleteDrawBatch(
         throw new Error('No eligible coupons found after excluding previous winners.');
       }
 
-      // Group by UNIQUE LOAN NUMBER: A customer loan number with multiple coupons gets exactly 1 ticket
-      const loanTicketsMap = new Map<string, any[]>();
+      // Keep every eligible coupon as its own weighted ticket while counting unique loan numbers
+      const uniqueEligibleLoanNumbers = new Set<string>();
+      const validTickets: any[] = [];
       let invalidLoanCount = 0;
       for (const row of eligibleCoupons) {
         const loanNo = String(row.loan_number || '').trim();
@@ -2094,30 +1964,19 @@ export async function executeCompleteDrawBatch(
           invalidLoanCount++;
           continue; // Safely exclude records with missing or empty loan numbers
         }
-        if (!loanTicketsMap.has(loanNo)) {
-          loanTicketsMap.set(loanNo, []);
-        }
-        loanTicketsMap.get(loanNo)!.push(row);
+        uniqueEligibleLoanNumbers.add(loanNo);
+        validTickets.push({ ...row, loan_number: loanNo });
       }
 
       if (invalidLoanCount > 0) {
         console.warn(`[DrawBatch:ExecuteComplete] Excluded ${invalidLoanCount} records with missing/empty loan numbers.`);
       }
 
-      const uniqueLoanCandidates: any[] = [];
-      for (const [, tickets] of loanTicketsMap.entries()) {
-        const chosenTicket = tickets[Math.floor(Math.random() * tickets.length)];
-        uniqueLoanCandidates.push(chosenTicket);
-      }
-
-      if (uniqueLoanCandidates.length < preview.total_gifts) {
+      if (uniqueEligibleLoanNumbers.size < preview.total_gifts) {
         throw new Error(
-          `Insufficient eligible loan numbers: Found only ${uniqueLoanCandidates.length} eligible unique loan number(s), but ${preview.total_gifts} prizes are configured for this draw.`
+          `Insufficient eligible loan numbers: Found only ${uniqueEligibleLoanNumbers.size} eligible unique loan number(s), but ${preview.total_gifts} prizes are configured for this draw.`
         );
       }
-
-      // Unbiased Fisher-Yates shuffle
-      const shuffledCandidates = fisherYatesShuffle(uniqueLoanCandidates);
 
       // Prioritize prize slots by tier (Tier 1 Grand Prizes first, then Tier 2, then Tier 3)
       const sortedGiftBreakdown = [...preview.gift_breakdown].sort((a: any, b: any) => {
@@ -2127,10 +1986,16 @@ export async function executeCompleteDrawBatch(
       });
 
       // Expand sorted gifts breakdown into sequential ordered prize slots
-      const prizeSlots: { prize_id: number; name: string; tier: number }[] = [];
+      const prizeSlots: { prize_id: number; name: string; tier: number; reveal_order: number }[] = [];
+      let slotOrder = 1;
       for (const g of sortedGiftBreakdown) {
         for (let i = 0; i < g.quantity; i++) {
-          prizeSlots.push({ prize_id: g.prize_id, name: g.name, tier: g.tier });
+          prizeSlots.push({
+            prize_id: g.prize_id,
+            name: g.name,
+            tier: typeof g.tier === 'number' ? g.tier : 3,
+            reveal_order: slotOrder++
+          });
         }
       }
 
@@ -2171,7 +2036,7 @@ export async function executeCompleteDrawBatch(
           preview.scope_name,
           JSON.stringify(ruleSnapshot),
           preview.issued_coupons,
-          shuffledCandidates.length,
+          uniqueEligibleLoanNumbers.size,
           totalWinnersToAward,
           totalWinnersToAward,
           adminUserId
@@ -2183,8 +2048,7 @@ export async function executeCompleteDrawBatch(
       const prizeQuantityUsed = new Map<number, number>();
 
       for (let i = 0; i < totalWinnersToAward; i++) {
-        const winnerCandidate = shuffledCandidates[i];
-        const slot = prizeSlots[i];
+        const { winner: winnerCandidate, slot } = selectedWinners[i];
         const revealOrder = i + 1;
 
         winnersToInsert.push([
@@ -2209,12 +2073,13 @@ export async function executeCompleteDrawBatch(
 
       // Update drawn_quantity for prizes in both zsm_prize_inventory and prizes
       for (const [pId, qty] of prizeQuantityUsed.entries()) {
-        try {
-          await connection.query(
-            'UPDATE zsm_prize_inventory SET drawn_quantity = drawn_quantity + ? WHERE zsm_id = ? AND prize_id = ?',
-            [qty, zsmId, pId]
-          );
-        } catch (e) {}
+        const [zsmUpd]: any = await connection.query(
+          'UPDATE zsm_prize_inventory SET drawn_quantity = drawn_quantity + ? WHERE zsm_id = ? AND prize_id = ?',
+          [qty, zsmId, pId]
+        );
+        if (!zsmUpd || zsmUpd.affectedRows === 0) {
+          throw new Error(`No inventory allocated for prize #${pId} in ZSM ${zsmLabel}`);
+        }
         await connection.query(
           'UPDATE prizes SET drawn_quantity = drawn_quantity + ? WHERE id = ?',
           [qty, pId]
@@ -2449,77 +2314,110 @@ export async function revealNextWinner(
 
 /**
  * Atomically marks all remaining winners in a batch as announced and completes the batch.
+ * Transactional & Idempotent: locks the batch row FOR UPDATE so concurrent or duplicate
+ * calls cannot double-execute or return partial/duplicate winner rows.
  */
 export async function completeBatchAllWinners(
   pool: Pool,
   batchId: string
 ): Promise<{
   success: boolean;
+  already_completed?: boolean;
   total_winners_count: number;
   revealed_winners_count: number;
   revealed_winners: any[];
   message: string;
 }> {
-  // Verify batch safety for Diamond1
-  const [[batchRow]]: any = await pool.query(
-    'SELECT zsm_id, draw_level, total_winners_count FROM draw_batches WHERE batch_id = ?',
-    [batchId]
-  );
-  if (batchRow) {
+  const connection = await pool.getConnection();
+  let alreadyCompleted = false;
+  let totalCount = 0;
+
+  try {
+    await connection.beginTransaction();
+
+    // Lock batch row to serialize concurrent complete-all / double-click calls
+    const [[batchRow]]: any = await connection.query(
+      'SELECT batch_id, zsm_id, draw_level, status, total_winners_count FROM draw_batches WHERE batch_id = ? FOR UPDATE',
+      [batchId]
+    );
+    if (!batchRow) {
+      throw new Error(`Draw batch ${batchId} not found.`);
+    }
+
+    // Verify batch safety for Diamond1
     const isDiamond1 = await isDiamond1Zsm(pool, batchRow.zsm_id);
     if (isDiamond1 && batchRow.draw_level === 'BSM' && batchRow.total_winners_count > 141) {
       throw new Error(
         `Unsafe batch execution blocked: Draw batch ${batchId} has ${batchRow.total_winners_count} planned gifts, which exceeds the Diamond1 maximum limit of 141 gifts. Discrepancy reported; execution halted.`
       );
     }
+
+    alreadyCompleted = String(batchRow.status || '').toUpperCase() === 'COMPLETED';
+
+    if (!alreadyCompleted) {
+      // 1. Mark ALL winners for this batch announced = 1
+      await connection.query(
+        'UPDATE winners SET announced = 1 WHERE batch_id = ?',
+        [batchId]
+      );
+    }
+
+    // 2. Count total winners in this batch
+    const [[countRow]]: any = await connection.query(
+      'SELECT COUNT(*) AS total_count FROM winners WHERE batch_id = ?',
+      [batchId]
+    );
+    totalCount = Number(countRow?.total_count || 0);
+
+    if (!alreadyCompleted) {
+      // 3. Mark batch as COMPLETED inside the same transaction
+      await connection.query(
+        "UPDATE draw_batches SET status = 'COMPLETED', completed_at = NOW(), revealed_winners_count = ? WHERE batch_id = ?",
+        [totalCount, batchId]
+      );
+    }
+
+    // 4. Query all declared winners cleanly with exact 1:1 row cardinality per winner
+    const [revealedWinners]: any = await connection.query(
+      `SELECT 
+         w.*, 
+         p.name AS prize_name, 
+         p.image_url AS prize_image, 
+         c.name AS customer_name, 
+         c.mobile AS customer_mobile, 
+         COALESCE(
+           NULLIF(TRIM(w.loan_number), ''),
+           NULLIF(TRIM(c.loan_number), ''),
+           (SELECT NULLIF(TRIM(cc.loan_number), '') FROM customer_coupons cc WHERE cc.coupon_id = w.coupon_id LIMIT 1)
+         ) AS loan_number,
+         r.shop_name
+       FROM winners w
+       JOIN prizes p ON w.prize_id = p.id
+       JOIN customers c ON w.customer_id = c.id
+       JOIN retailers r ON w.retailer_id = r.id
+       WHERE w.batch_id = ?
+       ORDER BY w.reveal_order ASC`,
+      [batchId]
+    );
+
+    await connection.commit();
+
+    return {
+      success: true,
+      already_completed: alreadyCompleted,
+      total_winners_count: totalCount,
+      revealed_winners_count: totalCount,
+      revealed_winners: revealedWinners,
+      message: alreadyCompleted
+        ? `Batch ${batchId} was already completed with ${totalCount} winners.`
+        : `All ${totalCount} winners in batch ${batchId} completed successfully.`
+    };
+  } catch (err) {
+    await connection.rollback();
+    throw err;
+  } finally {
+    connection.release();
   }
-
-  // 1. Mark ALL winners for this batch announced = 1
-  await pool.query(
-    'UPDATE winners SET announced = 1 WHERE batch_id = ?',
-    [batchId]
-  );
-
-  // 2. Count total winners in this batch
-  const [[countRow]]: any = await pool.query(
-    'SELECT COUNT(*) AS total_count FROM winners WHERE batch_id = ?',
-    [batchId]
-  );
-  const totalCount = Number(countRow?.total_count || 0);
-
-  // 3. Mark batch as COMPLETED
-  await pool.query(
-    "UPDATE draw_batches SET status = 'COMPLETED', completed_at = NOW(), revealed_winners_count = ? WHERE batch_id = ?",
-    [totalCount, batchId]
-  );
-
-  // 4. Query all revealed winners with full customer, coupon, and loan details
-  const [revealedWinners]: any = await pool.query(
-    `SELECT 
-       w.*, 
-       p.name AS prize_name, 
-       p.image_url AS prize_image, 
-       c.name AS customer_name, 
-       c.mobile AS customer_mobile, 
-       COALESCE(NULLIF(TRIM(w.loan_number), ''), NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), '')) AS loan_number,
-       r.shop_name
-     FROM winners w
-     JOIN prizes p ON w.prize_id = p.id
-     JOIN customers c ON w.customer_id = c.id
-     LEFT JOIN customer_coupons cc ON w.coupon_id = cc.coupon_id
-     JOIN retailers r ON w.retailer_id = r.id
-     WHERE w.batch_id = ?
-     ORDER BY w.reveal_order ASC`,
-    [batchId]
-  );
-
-  return {
-    success: true,
-    total_winners_count: totalCount,
-    revealed_winners_count: totalCount,
-    revealed_winners: revealedWinners,
-    message: `All ${totalCount} winners in batch ${batchId} completed successfully.`
-  };
 }
 
 /**
@@ -2617,7 +2515,8 @@ export async function getBatchWinners(
        r.shop_name,
        r.city AS retailer_city,
        COALESCE(b.scope_name, loc.location_name, r.city, 'General') AS location_name,
-       COALESCE(b.draw_level, 'BSM') AS draw_level
+       COALESCE(b.draw_level, 'BSM') AS draw_level,
+       'winners' AS source_table
      FROM winners w
      JOIN prizes p ON w.prize_id = p.id
      JOIN customers c ON w.customer_id = c.id
@@ -2691,7 +2590,7 @@ export async function getDrawBatchesHistory(
         GROUP_CONCAT(CONCAT(p_name, ' (x', prize_count, ')') ORDER BY min_tier ASC, prize_count DESC SEPARATOR ', ') AS prize_summary
       FROM (
         SELECT 
-          w.batch_id,
+          w_all.batch_id,
           p.name AS p_name,
           MIN(p.tier) AS min_tier,
           COUNT(w.id) AS prize_count
@@ -2850,8 +2749,18 @@ export async function getScopePrizes(
            COUNT(DISTINCT CASE WHEN c.id IS NOT NULL THEN cc.coupon_id ELSE NULL END) AS customer_assigned_coupons,
            COUNT(DISTINCT cou.id) AS total_retailer_coupons,
            COUNT(DISTINCT CASE 
-             WHEN c.id NOT IN (SELECT DISTINCT customer_id FROM winners WHERE customer_id IS NOT NULL) 
-             THEN c.id 
+             WHEN c.id IS NOT NULL
+               AND COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), '')) IS NOT NULL
+               AND c.id NOT IN (SELECT DISTINCT customer_id FROM winners WHERE customer_id IS NOT NULL)
+               AND cc.coupon_id NOT IN (SELECT coupon_id FROM winners)
+               AND COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), '')) NOT IN (
+                 SELECT DISTINCT COALESCE(NULLIF(TRIM(w.loan_number), ''), NULLIF(TRIM(w_c.loan_number), ''), NULLIF(TRIM(w_cc.loan_number), ''))
+                 FROM winners w
+                 JOIN customers w_c ON w.customer_id = w_c.id
+                 LEFT JOIN customer_coupons w_cc ON w.coupon_id = w_cc.coupon_id
+                 WHERE COALESCE(NULLIF(TRIM(w.loan_number), ''), NULLIF(TRIM(w_c.loan_number), ''), NULLIF(TRIM(w_cc.loan_number), '')) IS NOT NULL
+               )
+             THEN COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), ''))
              ELSE NULL 
            END) AS eligible_unique_customers,
            COUNT(DISTINCT CASE 
@@ -2860,7 +2769,7 @@ export async function getScopePrizes(
              ELSE NULL 
            END) AS previously_excluded_winners
          FROM coupons cou
-         JOIN retailers r ON cou.retailer_id = r.id AND r.role = 'Retailer' AND r.payment_status = 'Paid' AND r.is_disqualified = FALSE
+         JOIN retailers r ON cou.retailer_id = r.id
          ${scopeCond.joinSql}
          LEFT JOIN customer_coupons cc ON cc.coupon_id = cou.id
          LEFT JOIN customers c ON cc.customer_id = c.id AND c.is_disqualified = FALSE
@@ -3025,7 +2934,7 @@ export async function getScopePrizes(
          FROM draw_batches
          WHERE zsm_id = ? AND draw_level = 'ASM' AND scope_id = ? AND status = 'COMPLETED'
          ORDER BY created_at DESC LIMIT 1`,
-        [zsmId, scopeId]
+        [effectiveZsmId, scopeId]
       );
       completedBatch = completedBatches?.[0] || null;
       isCompleted = Boolean(completedBatch);
@@ -3035,12 +2944,22 @@ export async function getScopePrizes(
         `SELECT 
            COUNT(DISTINCT CASE WHEN c.id IS NOT NULL THEN cc.coupon_id ELSE NULL END) AS issued_coupons,
            COUNT(DISTINCT CASE 
-             WHEN c.id NOT IN (SELECT DISTINCT customer_id FROM winners WHERE customer_id IS NOT NULL) 
-             THEN c.id 
+             WHEN c.id IS NOT NULL
+               AND COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), '')) IS NOT NULL
+               AND c.id NOT IN (SELECT DISTINCT customer_id FROM winners WHERE customer_id IS NOT NULL)
+               AND cc.coupon_id NOT IN (SELECT coupon_id FROM winners)
+               AND COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), '')) NOT IN (
+                 SELECT DISTINCT COALESCE(NULLIF(TRIM(w.loan_number), ''), NULLIF(TRIM(w_c.loan_number), ''), NULLIF(TRIM(w_cc.loan_number), ''))
+                 FROM winners w
+                 JOIN customers w_c ON w.customer_id = w_c.id
+                 LEFT JOIN customer_coupons w_cc ON w.coupon_id = w_cc.coupon_id
+                 WHERE COALESCE(NULLIF(TRIM(w.loan_number), ''), NULLIF(TRIM(w_c.loan_number), ''), NULLIF(TRIM(w_cc.loan_number), '')) IS NOT NULL
+               )
+             THEN COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), ''))
              ELSE NULL 
            END) AS eligible_unique_customers
          FROM coupons cou
-         JOIN retailers r ON cou.retailer_id = r.id AND r.role = 'Retailer' AND r.payment_status = 'Paid' AND r.is_disqualified = FALSE
+         JOIN retailers r ON cou.retailer_id = r.id
          ${scopeCond.joinSql}
          LEFT JOIN customer_coupons cc ON cc.coupon_id = cou.id
          LEFT JOIN customers c ON cc.customer_id = c.id AND c.is_disqualified = FALSE
@@ -3124,7 +3043,7 @@ export async function getScopePrizes(
          FROM draw_batches
          WHERE zsm_id = ? AND draw_level = 'RSM' AND scope_id = ? AND status = 'COMPLETED'
          ORDER BY created_at DESC LIMIT 1`,
-        [zsmId, scopeId]
+        [effectiveZsmId, scopeId]
       );
       completedBatch = completedBatches?.[0] || null;
       isCompleted = Boolean(completedBatch);
@@ -3134,12 +3053,22 @@ export async function getScopePrizes(
         `SELECT 
            COUNT(DISTINCT CASE WHEN c.id IS NOT NULL THEN cc.coupon_id ELSE NULL END) AS issued_coupons,
            COUNT(DISTINCT CASE 
-             WHEN c.id NOT IN (SELECT DISTINCT customer_id FROM winners WHERE customer_id IS NOT NULL) 
-             THEN c.id 
+             WHEN c.id IS NOT NULL
+               AND COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), '')) IS NOT NULL
+               AND c.id NOT IN (SELECT DISTINCT customer_id FROM winners WHERE customer_id IS NOT NULL)
+               AND cc.coupon_id NOT IN (SELECT coupon_id FROM winners)
+               AND COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), '')) NOT IN (
+                 SELECT DISTINCT COALESCE(NULLIF(TRIM(w.loan_number), ''), NULLIF(TRIM(w_c.loan_number), ''), NULLIF(TRIM(w_cc.loan_number), ''))
+                 FROM winners w
+                 JOIN customers w_c ON w.customer_id = w_c.id
+                 LEFT JOIN customer_coupons w_cc ON w.coupon_id = w_cc.coupon_id
+                 WHERE COALESCE(NULLIF(TRIM(w.loan_number), ''), NULLIF(TRIM(w_c.loan_number), ''), NULLIF(TRIM(w_cc.loan_number), '')) IS NOT NULL
+               )
+             THEN COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), ''))
              ELSE NULL 
            END) AS eligible_unique_customers
          FROM coupons cou
-         JOIN retailers r ON cou.retailer_id = r.id AND r.role = 'Retailer' AND r.payment_status = 'Paid' AND r.is_disqualified = FALSE
+         JOIN retailers r ON cou.retailer_id = r.id
          ${scopeCond.joinSql}
          LEFT JOIN customer_coupons cc ON cc.coupon_id = cou.id
          LEFT JOIN customers c ON cc.customer_id = c.id AND c.is_disqualified = FALSE
@@ -3230,6 +3159,7 @@ export async function getScopePrizes(
          WHEN c.id IS NOT NULL 
            AND COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), '')) IS NOT NULL
            AND c.id NOT IN (SELECT DISTINCT customer_id FROM winners WHERE customer_id IS NOT NULL)
+           AND cc.coupon_id NOT IN (SELECT coupon_id FROM winners)
            AND COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), '')) NOT IN (
              SELECT DISTINCT COALESCE(NULLIF(TRIM(w.loan_number), ''), NULLIF(TRIM(w_c.loan_number), ''), NULLIF(TRIM(w_cc.loan_number), ''))
              FROM winners w
@@ -3257,7 +3187,7 @@ export async function getScopePrizes(
          ELSE NULL 
        END) AS previously_excluded_winners
      FROM coupons cou
-     JOIN retailers r ON cou.retailer_id = r.id AND r.role = 'Retailer' AND r.payment_status = 'Paid' AND r.is_disqualified = FALSE
+     JOIN retailers r ON cou.retailer_id = r.id
      ${scopeCond.joinSql}
      LEFT JOIN customer_coupons cc ON cc.coupon_id = cou.id
      LEFT JOIN customers c ON cc.customer_id = c.id AND c.is_disqualified = FALSE
@@ -3350,6 +3280,8 @@ export async function revertDrawBatch(
   scope_name: string;
   reverted_winners_count: number;
   revealed_winners_count: number;
+  affected_winner_ids: number[];
+  affected_allocation_ids: number[];
   message: string;
 }> {
   // 1. Find the batch first to get draw_level and scope_id for locking
@@ -3392,10 +3324,10 @@ export async function revertDrawBatch(
         [batchId]
       );
       if (!lockedBatch) {
-        throw new Error(`Draw batch "${batchId}" was already removed by another transaction.`);
+        throw new Error(`Draw batch "${batchId}" was not found inside transaction.`);
       }
 
-      // Query all winners and prizes used in this batch
+      // Query prize usage and inventory allocation IDs for restoration
       const [winners]: any = await connection.query(
         `SELECT prize_id, COUNT(*) AS quantity_used
          FROM winners
@@ -3414,19 +3346,28 @@ export async function revertDrawBatch(
       const totalWinners = Number(counts?.total_winners || 0);
       const announcedWinners = Number(counts?.announced_winners || 0);
 
-      // Restore prize quantities in prizes table and zsm_prize_inventory
+      const affectedWinnerIds: number[] = (winnerSnapshots || []).map((w: any) => Number(w.id));
+      const affectedAllocationIds: number[] = [];
+
+      // Restore prize quantities in zsm_prize_inventory and prizes table
       for (const w of winners) {
         const qtyUsed = Number(w.quantity_used || 0);
-        if (batch.zsm_id) {
+        if (lockedBatch.zsm_id) {
           try {
+            const [[zsmInv]]: any = await connection.query(
+              `SELECT id FROM zsm_prize_inventory WHERE zsm_id = ? AND prize_id = ?`,
+              [lockedBatch.zsm_id, w.prize_id]
+            );
+            if (zsmInv?.id) affectedAllocationIds.push(Number(zsmInv.id));
             await connection.query(
               `UPDATE zsm_prize_inventory 
                SET drawn_quantity = GREATEST(0, drawn_quantity - ?) 
                WHERE zsm_id = ? AND prize_id = ?`,
-              [qtyUsed, batch.zsm_id, w.prize_id]
+              [qtyUsed, lockedBatch.zsm_id, w.prize_id]
             );
           } catch (e) {}
         }
+        affectedAllocationIds.push(Number(w.prize_id));
         await connection.query(
           `UPDATE prizes 
            SET drawn_quantity = GREATEST(0, drawn_quantity - ?) 
@@ -3435,7 +3376,17 @@ export async function revertDrawBatch(
         );
       }
 
-      // Write audit trail entry in draw_audits (storing reason in both reason column and draw_source)
+      const uniqueAllocationIds = Array.from(new Set(affectedAllocationIds));
+
+      // Resolve campaign display name for audit log
+      const [[zsmUser]]: any = await connection.query(
+        `SELECT CONCAT(name, IF(full_name IS NOT NULL AND full_name != '', CONCAT(' (', full_name, ')'), '')) AS campaign_name
+         FROM hierarchy_users WHERE id = ?`,
+        [lockedBatch.zsm_id]
+      );
+      const campaignName = zsmUser?.campaign_name || `Campaign #${lockedBatch.zsm_id}`;
+
+      // Write audit trail entry in draw_audits (existing mechanism)
       const auditSource = reason ? `REVERT: ${reason.slice(0, 40)}` : 'ADMIN_REVERT';
       try {
         await connection.query(
@@ -3477,9 +3428,8 @@ export async function revertDrawBatch(
         [batchId]
       );
 
-      // Delete the batch record
       await connection.query(
-        `DELETE FROM draw_batches WHERE batch_id = ?`,
+        `DELETE FROM winners WHERE batch_id = ?`,
         [batchId]
       );
 
@@ -3488,9 +3438,9 @@ export async function revertDrawBatch(
       return {
         success: true,
         batch_id: batchId,
-        draw_level: batch.draw_level,
-        scope_id: batch.scope_id,
-        scope_name: batch.scope_name,
+        draw_level: lockedBatch.draw_level,
+        scope_id: lockedBatch.scope_id,
+        scope_name: lockedBatch.scope_name,
         reverted_winners_count: totalWinners,
         revealed_winners_count: announcedWinners,
         message: `Draw batch ${batchId} for ${batch.scope_name} reverted successfully. ${totalWinners} winner records removed, prize inventory restored, and customer eligibility reinstated.`
@@ -3517,7 +3467,8 @@ export async function revertDrawBatch(
 export async function getScopeRetailers(
   pool: Pool,
   drawLevel: DrawLevel,
-  scopeId: number
+  scopeId: number,
+  zsmId?: number
 ): Promise<{ id: number; shop_name: string; owner_name: string; contact_no: string; unassigned_coupons: number; total_coupons: number }[]> {
   if (drawLevel === 'BSM') {
     const [rows]: any = await pool.query(
@@ -3559,8 +3510,7 @@ export async function getScopeRetailers(
      ${scopeCond.joinSql}
      LEFT JOIN coupons cou ON cou.retailer_id = r.id
      LEFT JOIN customer_coupons cc ON cc.coupon_id = cou.id
-     WHERE r.role = 'Retailer' AND r.payment_status = 'Paid' AND r.is_disqualified = FALSE
-       AND ${scopeCond.whereSql}
+     WHERE ${scopeCond.whereSql}
      GROUP BY r.id, r.shop_name, r.owner_name, r.contact_no
      ORDER BY unassigned_coupons DESC, r.shop_name ASC
      LIMIT 50`,
@@ -3669,8 +3619,7 @@ export async function issueTestCustomerCoupons(
       `SELECT r.id, r.shop_name, r.owner_name, r.location_id, r.bsm_id
        FROM retailers r
        ${scopeCond.joinSql}
-       WHERE r.role = 'Retailer' AND r.payment_status = 'Paid' AND r.is_disqualified = FALSE
-         AND ${scopeCond.whereSql}
+       WHERE ${scopeCond.whereSql}
        ORDER BY r.id ASC
        LIMIT 1`,
       scopeCond.params
@@ -3720,10 +3669,11 @@ export async function issueTestCustomerCoupons(
   try {
     await connection.beginTransaction();
 
-    // 5. Query unassigned coupons for this retailer
+    // 5. Query unassigned sandbox test coupons ONLY (never use genuine DM* production coupons)
     const [availableCoupons]: any = await connection.query(
       `SELECT id FROM coupons 
        WHERE retailer_id = ? 
+         AND id LIKE 'CPN-TEST-%'
          AND id NOT IN (SELECT coupon_id FROM customer_coupons)
        LIMIT ? FOR UPDATE`,
       [targetRetailer.id, countToIssue]

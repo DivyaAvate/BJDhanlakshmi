@@ -935,6 +935,12 @@ export default function AdminLiveScreenControlRoom() {
                   <span>{scopePreview.lock_reason}</span>
                 </div>
               )}
+              {Number(scopePreview?.excluded_no_loan_number_count || 0) > 0 && (
+                <div className="text-[11px] text-amber-300 mt-1.5 flex items-start gap-1">
+                  <AlertTriangle className="w-3 h-3 mt-0.5 text-amber-400 shrink-0" />
+                  <span>{scopePreview.excluded_no_loan_number_count} customer(s) excluded (no loan number)</span>
+                </div>
+              )}
             </div>
           </div>
 

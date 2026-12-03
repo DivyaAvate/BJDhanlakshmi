@@ -57,6 +57,7 @@ interface ScopeItem {
   customer_assigned_coupons: number;
   total_retailer_coupons?: number;
   total_customers?: number;
+  excluded_no_loan_number_count?: number;
   previously_excluded_winners: number;
   eligible_unique_customers: number;
   min_coupons_required?: number;
@@ -86,7 +87,10 @@ export interface ScopeParticipantItem {
   loan_number: string | null;
   retailer_id: number;
   shop_name: string;
+  coupon_count?: number;
   coupons_count: number;
+  chances?: number;
+  chance_percentage?: number;
   coupon_codes: string[];
 }
 
@@ -97,7 +101,9 @@ interface PreviewData {
   scope_name: string;
   issued_coupons: number;
   customer_assigned_coupons: number;
+  total_tickets?: number;
   eligible_unique_customers: number;
+  excluded_no_loan_number_count?: number;
   previously_excluded_winners: number;
   is_locked: boolean;
   lock_reason: string | null;
@@ -768,7 +774,9 @@ export function AdminDrawsDashboard() {
           scope_id: data.scope_id,
           scope_name: data.scope_name,
           customer_assigned_coupons: data.customer_assigned_coupons,
+          total_tickets: data.total_tickets ?? data.eligible_coupons_count,
           eligible_unique_customers: data.eligible_unique_customers,
+          excluded_no_loan_number_count: data.excluded_no_loan_number_count || 0,
           total_retailer_coupons: data.total_retailer_coupons,
           total_customers: data.total_customers,
           min_coupons_required: data.min_coupons_required,
@@ -1811,7 +1819,7 @@ export function AdminDrawsDashboard() {
     })();
 
     return (
-      <div className="min-h-screen bg-[#f4f5f9] -m-4 sm:-m-6 lg:-m-8 p-4 sm:p-6 lg:p-8 space-y-6">
+      <div className="min-h-screen w-full bg-[#f4f5f9] p-4 sm:p-6 lg:p-8 space-y-6">
         <div className="max-w-[1280px] mx-auto space-y-6 pb-12">
           {/* Toast Notification Banner */}
           {toastMessage && (
@@ -2002,7 +2010,7 @@ export function AdminDrawsDashboard() {
 
   // Normal Dashboard Overview (Legacy Management View)
   return (
-    <div className="min-h-screen bg-[#f4f5f9] -m-4 sm:-m-6 lg:-m-8 p-4 sm:p-6 lg:p-8 space-y-6">
+    <div className="min-h-screen w-full bg-[#f4f5f9] p-4 sm:p-6 lg:p-8 space-y-6">
       <div className="max-w-[1280px] mx-auto space-y-6 pb-12">
         {/* Banner to switch back to Sequential Hierarchical Workflow */}
         <div className="bg-gradient-to-r from-[#0B1F3A] to-[#154e96] text-white p-4 rounded-2xl flex items-center justify-between shadow-lg">
@@ -2998,7 +3006,12 @@ export function AdminDrawsDashboard() {
                           </p>
                         </div>
 
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          {locationDetails.total_tickets !== undefined && (
+                            <span className="px-3 py-1 bg-amber-50 text-amber-800 border border-amber-200 rounded-xl text-xs font-bold shrink-0">
+                              Total Tickets: {Number(locationDetails.total_tickets || 0).toLocaleString()}
+                            </span>
+                          )}
                           <span className="px-3 py-1 bg-[#f0f5fe] text-[#1a5fb4] border border-[#d0e1fd] rounded-xl text-xs font-bold shrink-0 self-start sm:self-center">
                             {filteredLocationParticipants.length} of {locationParticipants.length} Customers
                           </span>
@@ -3119,14 +3132,33 @@ export function AdminDrawsDashboard() {
                                     </div>
                                   </td>
                                   <td className="py-3 px-4 text-right">
-                                    <span className="font-mono font-bold text-xs bg-[#f1f3f8] px-2 py-1 rounded text-[#0f2040]">
-                                      {p.coupons_count}
+                                    <span className="font-mono font-bold text-xs bg-[#f1f3f8] px-2 py-1 rounded text-[#0f2040] whitespace-nowrap">
+                                      Coupons: {p.coupon_count ?? p.coupons_count}
                                     </span>
+                                    {typeof p.chance_percentage === 'number' && (
+                                      <span className="block text-[10px] text-[#6b7280] font-mono mt-0.5">
+                                        {p.chance_percentage}% weight
+                                      </span>
+                                    )}
                                   </td>
                                 </tr>
                               ))}
                             </tbody>
                           </table>
+                        </div>
+                      )}
+
+                      {Number(locationDetails.excluded_no_loan_number_count || 0) > 0 && (
+                        <div className="p-3 bg-amber-50 border border-amber-300 rounded-xl text-xs text-amber-900 flex items-start gap-2">
+                          <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                          <div>
+                            <strong>
+                              {locationDetails.excluded_no_loan_number_count} customer(s) excluded due to missing loan number
+                            </strong>
+                            <div className="text-[11px] text-amber-800 mt-0.5">
+                              Customers without a verified loan number cannot enter lucky draws until their loan number is updated.
+                            </div>
+                          </div>
                         </div>
                       )}
                     </div>
@@ -3347,6 +3379,15 @@ export function AdminDrawsDashboard() {
                                   </>
                                 )}
                               </button>
+                            )}
+
+                            {Number(scope.excluded_no_loan_number_count || 0) > 0 && (
+                              <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-xl text-[11px] text-amber-800 flex items-start gap-2">
+                                <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                                <span>
+                                  <strong>{scope.excluded_no_loan_number_count}</strong> customer(s) excluded (missing loan number).
+                                </span>
+                              </div>
                             )}
                           </div>
                         </div>

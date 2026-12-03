@@ -55,7 +55,8 @@ import {
   completeBatchAllWinners,
   executeCompleteDrawBatch,
   getScopeParticipants,
-  generateWheelSegments
+  generateWheelSegments,
+  fisherYatesShuffle
 } from "./src/server/luckyDrawService";
 import {
   authenticateWorkflowOperator,
@@ -971,6 +972,7 @@ async function startServer() {
         apply_revenue_adjustment: settings.apply_revenue_adjustment,
         revenue_adjustment_percentage: settings.revenue_adjustment_percentage,
         revenue_adjustment_factor: settings.revenue_adjustment_factor,
+        legacy_draw_enabled: process.env.LEGACY_DRAW_ENABLED === 'true',
         updated_at: settings.updated_at
       });
     } catch (err: any) {
@@ -1519,8 +1521,15 @@ async function startServer() {
     });
   });
 
+  const requireLegacyDrawEnabled = (_req: any, res: any, next: any) => {
+    if (process.env.LEGACY_DRAW_ENABLED !== 'true') {
+      return res.status(410).json({ success: false, message: 'Legacy draw disabled' });
+    }
+    return next();
+  };
+
   // Preview Draw Participants / Segments before Draw execution
-  app.get("/api/draw/preview/:prizeId", authenticateToken, async (req, res) => {
+  app.get("/api/draw/preview/:prizeId", authenticateToken, requireLegacyDrawEnabled, async (req, res) => {
     try {
       const { prizeId } = req.params;
 
@@ -1582,7 +1591,7 @@ async function startServer() {
   });
 
   // Lucky Draw Execution APIs
-  app.post("/api/draw/execute", authenticateToken, async (req, res) => {
+  app.post("/api/draw/execute", authenticateToken, requireLegacyDrawEnabled, async (req, res) => {
     if (isDrawInProgress) {
       return res.status(409).json({ success: false, message: "Another draw is currently in progress. Please wait a moment and try again." });
     }
@@ -1647,7 +1656,7 @@ async function startServer() {
       }
 
       // Select 1 random coupon
-      const randomIndex = Math.floor(Math.random() * eligibleCoupons.length);
+      const randomIndex = crypto.randomInt(eligibleCoupons.length);
       const winner = eligibleCoupons[randomIndex];
 
       // Insert winner
@@ -1676,8 +1685,8 @@ async function startServer() {
 
       const targetSegmentCount = Math.min(12, Math.max(8, eligibleCoupons.length));
       const otherEligibles = eligibleCoupons.filter((c: any) => c.coupon_id !== winner.coupon_id);
-      const shuffledOthers = [...otherEligibles].sort(() => 0.5 - Math.random());
-      
+      const shuffledOthers = fisherYatesShuffle(otherEligibles);
+
       const candidatePool: any[] = [];
       for (let i = 0; i < Math.min(targetSegmentCount - 1, shuffledOthers.length); i++) {
         candidatePool.push(shuffledOthers[i]);
@@ -1687,7 +1696,7 @@ async function startServer() {
       }
 
       // Combine winner with other candidates and shuffle
-      const combined = [winner, ...candidatePool].sort(() => 0.5 - Math.random());
+      const combined = fisherYatesShuffle([winner, ...candidatePool]);
       const winningIndex = combined.findIndex((c: any) => c.coupon_id === winner.coupon_id);
 
       const wheelSegments = combined.map((c: any, idx: number) => ({
@@ -1720,13 +1729,13 @@ async function startServer() {
         remainingCount: 0,
         updatedAt: Date.now()
       };
-      io.emit('DRAW_TRIGGERED', { 
-        type: 'SPIN', 
-        prize, 
-        winners: [winner], 
-        wheelSegments, 
-        winningIndex, 
-        drawId 
+      io.emit('DRAW_TRIGGERED', {
+        type: 'SPIN',
+        prize,
+        winners: [winner],
+        wheelSegments,
+        winningIndex,
+        drawId
       });
 
     } catch (err: any) {
@@ -1744,7 +1753,7 @@ async function startServer() {
   });
 
   // Batch Draw Execution for Tier 2 and Tier 3
-  app.post("/api/draw/batch", authenticateToken, async (req, res) => {
+  app.post("/api/draw/batch", authenticateToken, requireLegacyDrawEnabled, async (req, res) => {
     if (isDrawInProgress) {
       return res.status(409).json({ success: false, message: "Another draw is currently in progress. Please wait a moment and try again." });
     }
@@ -1818,7 +1827,7 @@ async function startServer() {
         let availableLength = availableCoupons.length;
 
         while (winners.length < numToDraw && availableLength > 0) {
-          const rIndex = Math.floor(Math.random() * availableLength);
+          const rIndex = crypto.randomInt(availableLength);
           const candidate = availableCoupons[rIndex];
 
           if (!usedRetailers.has(candidate.retailer_id)) {
@@ -1840,7 +1849,7 @@ async function startServer() {
           throw new Error(`Only ${availableLength} eligible coupons found. Cannot draw ${numToDraw}.`);
         }
         for (let i = 0; i < numToDraw; i++) {
-          const rIndex = Math.floor(Math.random() * availableLength);
+          const rIndex = crypto.randomInt(availableLength);
           winners.push(availableCoupons[rIndex]);
 
           // Fast Swap (Fisher-Yates style) instead of splice O(N)
@@ -2104,7 +2113,8 @@ async function startServer() {
       res.json(result);
     } catch (err: any) {
       console.error("POST /api/draw/batch/create error:", err);
-      res.status(400).json({ success: false, message: err.message || "Failed to create draw batch" });
+      const statusCode = String(err?.message || '').startsWith('Progression Blocked:') ? 403 : 400;
+      res.status(statusCode).json({ success: false, message: err.message || "Failed to create draw batch" });
     }
   });
 
@@ -9976,7 +9986,7 @@ WHERE r.id = ?
     }
   });
 
-  app.post("/api/admin/generate-prize-winners", async (req, res) => {
+  app.post("/api/admin/generate-prize-winners", requireStrictSuperAdmin, requireLegacyDrawEnabled, async (req, res) => {
 
     const connection = await pool.getConnection();
 
@@ -10045,7 +10055,7 @@ WHERE r.id = ?
         });
       }
 
-      const shuffled = participants.sort(() => Math.random() - 0.5);
+      const shuffled = fisherYatesShuffle<any>(participants);
 
       const selectedWinners = [];
       const usedCustomers = new Set();

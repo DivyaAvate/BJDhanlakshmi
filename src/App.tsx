@@ -11,6 +11,7 @@ import LoginPage from './pages/LoginPage';
 import DashboardPage from './pages/DashboardPage';
 import AdminDashboardPage from './pages/admin/AdminDashboardPage';
 import AdminLoginPage from './pages/admin/AdminLoginPage';
+import { AdminDrawsDashboard } from './pages/admin/AdminDrawsDashboard';
 import AdminLiveScreenControlRoom from './pages/admin/AdminLiveScreenControlRoom';
 import ResellerDashboardPage from './pages/reseller/ResellerDashboardPage';
 import LiveScreen from './pages/LiveScreen';
@@ -105,6 +106,16 @@ function AppContent() {
             element={
               <ProtectedRoute role="ADMIN">
                 <AdminLiveScreenControlRoom />
+              </ProtectedRoute>
+            }
+          />
+
+          {/* Dedicated Full-Screen Admin Lucky Draw Screen (No Sidebar) */}
+          <Route
+            path="/admin/draws"
+            element={
+              <ProtectedRoute role="ADMIN">
+                <AdminDrawsDashboard />
               </ProtectedRoute>
             }
           />

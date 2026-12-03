@@ -806,3 +806,59 @@
     border: none !important;
   }
 }
+
+/* Full-Screen Winners Declared Responsive Grid */
+.winners-card-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-auto-rows: 1fr;
+  gap: 1rem;
+  width: 100%;
+  max-width: 1800px;
+  margin-left: auto;
+  margin-right: auto;
+}
+
+.winners-card-grid > * {
+  width: 100%;
+  min-width: 0;
+}
+
+@media (min-width: 768px) {
+  .winners-card-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 1440px) {
+  .winners-card-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 1800px) {
+  .winners-card-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+.winners-card-grid.winners-card-grid--single {
+  grid-template-columns: minmax(0, 1fr);
+  max-width: 680px;
+}
+
+.winners-card-grid.winners-card-grid--two {
+  max-width: 1120px;
+}
+
+@media (min-width: 1440px) {
+  .winners-card-grid.winners-card-grid--two {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 1440px) {
+  .winners-card-grid.winners-card-grid--three {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}

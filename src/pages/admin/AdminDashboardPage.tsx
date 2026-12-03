@@ -81,7 +81,7 @@ import { SystemSettingsTab } from './SystemSettingsTab';
 import { useSystemSettings } from '../../context/SystemSettingsContext';
 import SearchableSelect from '../../components/SearchableSelect';
 import { useTransliteration, matchSearch } from '../../hooks/useTransliteration';
-import { RESELLER_FEATURE_ENABLED } from '../../config/features';
+import { RESELLER_FEATURE_ENABLED, LEGACY_DRAW_ENABLED } from '../../config/features';
 import { DiamondScopeProvider } from '../../context/DiamondScopeContext';
 import GlobalDiamondSelector from '../../components/admin/GlobalDiamondSelector';
 
@@ -203,10 +203,26 @@ export default function AdminDashboardPage() {
     { name: t('adminDashboard.navGallery'), path: '/admin/gallery', icon: Award }
   ];
 
+  const [legacyDrawEnabled, setLegacyDrawEnabled] = useState<boolean>(LEGACY_DRAW_ENABLED);
+
+  useEffect(() => {
+    fetch('/api/system-status')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data && typeof data.legacy_draw_enabled === 'boolean') {
+          setLegacyDrawEnabled(LEGACY_DRAW_ENABLED || data.legacy_draw_enabled);
+        }
+      })
+      .catch(() => { });
+  }, []);
+
   const resellerNavPaths = ['/admin/resellers', '/admin/reseller-payments', '/admin/commissions', '/admin/commission-generation'];
-  const navItems = RESELLER_FEATURE_ENABLED
-    ? rawNavItems
-    : rawNavItems.filter(item => !resellerNavPaths.includes(item.path));
+  const legacyDrawNavPaths = ['/admin/draws/spin', '/admin/draws/batch'];
+  const navItems = rawNavItems.filter((item) => {
+    if (!RESELLER_FEATURE_ENABLED && resellerNavPaths.includes(item.path)) return false;
+    if (!legacyDrawEnabled && legacyDrawNavPaths.some((p) => item.path.startsWith(p))) return false;
+    return true;
+  });
 
   if (!adminId) {
     return null; // Prevents the dashboard from rendering before redirect
@@ -215,252 +231,253 @@ export default function AdminDashboardPage() {
   return (
     <DiamondScopeProvider>
       <div className="min-h-screen bg-[#F5F6FA] flex font-sans">
-      {/* Sidebar Overlay (Mobile) */}
-      {sidebarOpen && (
-        <div
-          className="fixed inset-0 bg-black/60 z-40 lg:hidden backdrop-blur-sm transition-opacity"
-          onClick={() => setSidebarOpen(false)}
-        />
-      )}
+        {/* Sidebar Overlay (Mobile) */}
+        {sidebarOpen && (
+          <div
+            className="fixed inset-0 bg-black/60 z-40 lg:hidden backdrop-blur-sm transition-opacity"
+            onClick={() => setSidebarOpen(false)}
+          />
+        )}
 
-      {/* ── Sidebar ── */}
-      <aside className={`
+        {/* ── Sidebar ── */}
+        <aside className={`
         fixed lg:sticky top-0 left-0 z-50 h-screen w-64
         bg-[#0B1F3A] border-r border-[#162B4D]
         text-white flex flex-col transition-transform duration-300 shadow-2xl
         ${sidebarOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'}
       `}>
-        {/* Brand */}
-        <div className="px-6 py-5 border-b border-[#162B4D] flex justify-between items-center bg-[#071426]/50">
-          <div>
-            <div className="flex items-center gap-2.5 mb-0.5">
-              <div className="w-8 h-8 rounded-lg bg-[#1557B0]/25 border border-[#1557B0]/50 flex items-center justify-center text-[#C79A3B] shrink-0">
-                <ShieldAlert className="w-4 h-4" />
+          {/* Brand */}
+          <div className="px-6 py-5 border-b border-[#162B4D] flex justify-between items-center bg-[#071426]/50">
+            <div>
+              <div className="flex items-center gap-2.5 mb-0.5">
+                <div className="w-8 h-8 rounded-lg bg-[#1557B0]/25 border border-[#1557B0]/50 flex items-center justify-center text-[#C79A3B] shrink-0">
+                  <ShieldAlert className="w-4 h-4" />
+                </div>
+                <h2 className="text-base font-bold tracking-tight leading-none text-white">
+                  {t('adminDashboard.superAdmin')}
+                </h2>
               </div>
-              <h2 className="text-base font-bold tracking-tight leading-none text-white">
-                {t('adminDashboard.superAdmin')}
-              </h2>
+              <p className="text-[11px] text-[#C79A3B] font-semibold pl-10 tracking-wider uppercase">
+                {t('adminDashboard.platform')}
+              </p>
             </div>
-            <p className="text-[11px] text-[#C79A3B] font-semibold pl-10 tracking-wider uppercase">
-              {t('adminDashboard.platform')}
-            </p>
+            <button
+              className="lg:hidden text-white/50 hover:text-white transition-colors p-1"
+              onClick={() => setSidebarOpen(false)}
+              aria-label="Close sidebar"
+            >
+              <X className="w-5 h-5" />
+            </button>
           </div>
-          <button
-            className="lg:hidden text-white/50 hover:text-white transition-colors p-1"
-            onClick={() => setSidebarOpen(false)}
-            aria-label="Close sidebar"
-          >
-            <X className="w-5 h-5" />
-          </button>
-        </div>
 
-        {/* Nav */}
-        <nav className="flex-1 py-4 px-3 space-y-1 overflow-y-auto scrollbar-none">
-          {navItems.map((item) => {
-            const isActive = (item.path === '/admin' || item.path === '/admin/hierarchy')
-              ? location.pathname === item.path
-              : location.pathname.startsWith(item.path);
+          {/* Nav */}
+          <nav className="flex-1 py-3 px-3 space-y-0.5 overflow-y-auto">
+            {navItems.map((item) => {
+              const isActive = (item.path === '/admin' || item.path === '/admin/hierarchy')
+                ? location.pathname === item.path
+                : location.pathname.startsWith(item.path);
 
-            return (
-              <Link
-                key={item.name}
-                to={item.path}
-                onClick={() => setSidebarOpen(false)}
-                className={`
-                  flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs font-semibold
+              return (
+                <Link
+                  key={item.name}
+                  to={item.path}
+                  onClick={() => setSidebarOpen(false)}
+                  className={`
+                  flex items-center gap-3 px-3.5 py-2 rounded-xl text-xs font-semibold
                   transition-all duration-150 group
                   ${isActive
-                    ? 'bg-[#1557B0] text-white shadow-sm font-bold border-l-4 border-[#C79A3B]'
-                    : 'text-neutral-300 hover:bg-[#162B4D] hover:text-white'}
+                      ? 'bg-[#1557B0] text-white shadow-sm font-bold border-l-4 border-[#C79A3B]'
+                      : 'text-neutral-300 hover:bg-[#162B4D] hover:text-white'}
                 `}
-              >
-                <item.icon className={`w-4 h-4 shrink-0 ${isActive ? 'text-white' : 'text-neutral-400 group-hover:text-white'}`} />
-                <span className="truncate">{item.name}</span>
-                {(item as any).badge !== undefined && (item as any).badge > 0 && (
-                  <span className="ml-auto px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-blue-500 text-white shadow-xs">
-                    {(item as any).badge}
-                  </span>
-                )}
-                {isActive && !((item as any).badge > 0) && <ChevronRight className="w-3.5 h-3.5 ml-auto opacity-80" />}
-              </Link>
-            );
-          })}
-        </nav>
-
-        {/* Logout */}
-        <div className="p-3 border-t border-white/10">
-          <button
-            onClick={handleLogout}
-            className="flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium
-              text-red-400 hover:bg-red-500/10 hover:text-red-300 transition-all w-full"
-          >
-            <LogOut className="w-4 h-4 shrink-0" />
-            {t('adminDashboard.logout')}
-          </button>
-        </div>
-      </aside>
-
-      {/* ── Main Content ── */}
-      <div className="flex-1 flex flex-col min-w-0">
-        {/* Top Header */}
-        <header className="bg-white border-b border-gray-100 sticky top-0 z-30 shadow-xs">
-          {/* Main Top Bar */}
-          <div className="px-3.5 sm:px-6 lg:px-8 py-2.5 sm:py-3 flex items-center justify-between gap-2 sm:gap-4">
-            
-            {/* Left: Mobile Menu Toggle + Title */}
-            <div className="flex items-center gap-2 sm:gap-3 min-w-0">
-              <button
-                className="lg:hidden w-10 h-10 -ml-1 rounded-xl text-gray-600 hover:text-gray-900 hover:bg-gray-100 active:bg-gray-200 transition-colors shrink-0 flex items-center justify-center cursor-pointer"
-                onClick={() => setSidebarOpen(true)}
-                aria-label="Open navigation menu"
-              >
-                <Menu className="w-5 h-5" />
-              </button>
-              <div className="flex flex-col justify-center min-w-0">
-                <div className="flex items-center gap-2 min-w-0">
-                  <div className="w-2 h-2 rounded-full bg-emerald-500 shadow-[0_0_6px_rgba(16,185,129,0.6)] animate-pulse shrink-0" />
-                  <h1 className="text-xs sm:text-sm font-bold text-gray-800 tracking-wider uppercase leading-tight truncate">
-                    {t('adminDashboard.systemControl', 'SYSTEM CONTROL CENTER')}
-                  </h1>
-                </div>
-                <span className="text-[11px] font-medium text-gray-500 pl-4 leading-none mt-0.5 truncate hidden sm:block">
-                  Welcome back, <strong className="text-gray-800 font-semibold">Super Admin</strong> 👋
-                </span>
-              </div>
-            </div>
-
-            {/* Right: Controls & Indicators */}
-            <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
-              {pauseOperations && (
-                <Link
-                  to="/admin/settings?tab=system"
-                  className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs font-bold bg-rose-50 text-rose-700 border border-rose-200 shadow-2xs hover:bg-rose-100 transition-colors animate-pulse shrink-0"
-                  title="Operations Paused: Registrations and coupon operations are locked down"
                 >
-                  <AlertTriangle className="w-3.5 h-3.5 text-rose-600 shrink-0" />
-                  <span>OPERATIONS PAUSED</span>
+                  <item.icon className={`w-4 h-4 shrink-0 ${isActive ? 'text-white' : 'text-neutral-400 group-hover:text-white'}`} />
+                  <span className="truncate">{item.name}</span>
+                  {(item as any).badge !== undefined && (item as any).badge > 0 && (
+                    <span className="ml-auto px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-blue-500 text-white shadow-xs">
+                      {(item as any).badge}
+                    </span>
+                  )}
+                  {isActive && !((item as any).badge > 0) && <ChevronRight className="w-3.5 h-3.5 ml-auto opacity-80" />}
                 </Link>
-              )}
-              {/* Desktop Global Diamond Selector */}
-              <div className="hidden md:block">
-                <GlobalDiamondSelector />
+              );
+            })}
+          </nav>
+
+          {/* Logout */}
+          <div className="p-3 border-t border-white/10">
+            <button
+              onClick={handleLogout}
+              className="flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium
+              text-red-400 hover:bg-red-500/10 hover:text-red-300 transition-all w-full"
+            >
+              <LogOut className="w-4 h-4 shrink-0" />
+              {t('adminDashboard.logout')}
+            </button>
+          </div>
+        </aside>
+
+        {/* ── Main Content ── */}
+        <div className="flex-1 flex flex-col min-w-0">
+          {/* Top Header */}
+          <header className="bg-white border-b border-gray-100 sticky top-0 z-30 shadow-xs">
+            {/* Main Top Bar */}
+            <div className="px-3.5 sm:px-6 lg:px-8 py-2.5 sm:py-3 flex items-center justify-between gap-2 sm:gap-4">
+
+              {/* Left: Mobile Menu Toggle + Title */}
+              <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+                <button
+                  className="lg:hidden w-10 h-10 -ml-1 rounded-xl text-gray-600 hover:text-gray-900 hover:bg-gray-100 active:bg-gray-200 transition-colors shrink-0 flex items-center justify-center cursor-pointer"
+                  onClick={() => setSidebarOpen(true)}
+                  aria-label="Open navigation menu"
+                >
+                  <Menu className="w-5 h-5" />
+                </button>
+                <div className="flex flex-col justify-center min-w-0">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <div className="w-2 h-2 rounded-full bg-emerald-500 shadow-[0_0_6px_rgba(16,185,129,0.6)] animate-pulse shrink-0" />
+                    <h1 className="text-xs sm:text-sm font-bold text-gray-800 tracking-wider uppercase leading-tight truncate">
+                      {t('adminDashboard.systemControl', 'SYSTEM CONTROL CENTER')}
+                    </h1>
+                  </div>
+                  <span className="text-[11px] font-medium text-gray-500 pl-4 leading-none mt-0.5 truncate hidden sm:block">
+                    Welcome back, <strong className="text-gray-800 font-semibold">Super Admin</strong> 👋
+                  </span>
+                </div>
               </div>
 
-              {/* Notification Bell */}
-              <Link
-                to="/admin/notifications"
-                className="relative w-10 h-10 flex items-center justify-center text-gray-500 hover:text-gray-800 hover:bg-gray-100 active:bg-gray-200 rounded-xl transition-colors shrink-0 cursor-pointer"
-                aria-label="View notifications"
-              >
-                <Bell className="w-5 h-5" />
-                {unreadCount > 0 && (
-                  <span className="absolute top-1.5 right-1.5 bg-red-500 text-white
+              {/* Right: Controls & Indicators */}
+              <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+                {pauseOperations && (
+                  <Link
+                    to="/admin/settings?tab=system"
+                    className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs font-bold bg-rose-50 text-rose-700 border border-rose-200 shadow-2xs hover:bg-rose-100 transition-colors animate-pulse shrink-0"
+                    title="Operations Paused: Registrations and coupon operations are locked down"
+                  >
+                    <AlertTriangle className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+                    <span>OPERATIONS PAUSED</span>
+                  </Link>
+                )}
+                {/* Desktop Global Diamond Selector */}
+                <div className="hidden md:block">
+                  <GlobalDiamondSelector />
+                </div>
+
+                {/* Notification Bell */}
+                <Link
+                  to="/admin/notifications"
+                  className="relative w-10 h-10 flex items-center justify-center text-gray-500 hover:text-gray-800 hover:bg-gray-100 active:bg-gray-200 rounded-xl transition-colors shrink-0 cursor-pointer"
+                  aria-label="View notifications"
+                >
+                  <Bell className="w-5 h-5" />
+                  {unreadCount > 0 && (
+                    <span className="absolute top-1.5 right-1.5 bg-red-500 text-white
                     text-[10px] w-4.5 h-4.5 min-w-[18px] min-h-[18px] rounded-full
                     flex items-center justify-center font-bold leading-none shadow">
-                    {unreadCount > 99 ? '99+' : unreadCount}
-                  </span>
-                )}
-              </Link>
-
-              {/* Admin Profile */}
-              <div className="flex items-center gap-2 pl-1.5 sm:pl-2 border-l border-gray-100 shrink-0">
-                <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-gray-800 to-gray-900
-                  text-white flex items-center justify-center text-xs font-bold shadow-xs shrink-0 select-none">
-                  SA
-                </div>
-                <div className="hidden lg:flex flex-col text-left">
-                  <span className="text-xs font-bold text-gray-800 leading-tight">Super Admin</span>
-                  <span className="text-[10px] text-gray-400 font-medium leading-none">Master Control</span>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* Mobile Scope & Status Bar (Visible strictly on screens < md) */}
-          <div className="md:hidden px-3.5 pb-2.5 pt-0.5 border-t border-gray-100/90 bg-[#FBFBFC] flex flex-col gap-1.5">
-            <div className="flex items-center gap-2 w-full min-w-0">
-              <div className="flex-1 min-w-0">
-                <GlobalDiamondSelector />
-              </div>
-            </div>
-
-            {/* Mobile Status Badges when active */}
-            {pauseOperations && (
-              <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
-                <Link
-                  to="/admin/settings?tab=system"
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-bold bg-rose-50 text-rose-700 border border-rose-200 shadow-2xs hover:bg-rose-100 transition-colors animate-pulse"
-                  title="Operations Paused: Registrations and coupon operations are locked down"
-                >
-                  <AlertTriangle className="w-3 h-3 text-rose-600 shrink-0" />
-                  <span>OPERATIONS PAUSED</span>
+                      {unreadCount > 99 ? '99+' : unreadCount}
+                    </span>
+                  )}
                 </Link>
-              </div>
-            )}
-          </div>
-        </header>
 
-        {/* Page Content Routes Switching Matrix */}
-        <main className="flex-1 p-4 sm:p-6 lg:p-8 overflow-y-auto">
-          <Routes>
-            <Route path="/" element={<AdminOverview />} />
-            <Route path="/hierarchy" element={<Navigate to="/admin" replace />} />
-            <Route path="/hierarchy/diamond" element={<Navigate to="/admin/hierarchy/zsms" replace />} />
-            <Route path="/hierarchy/zsms" element={<ZsmListPage />} />
-            <Route path="/hierarchy/zsms/:id" element={<ZsmDetailPage />} />
-            <Route path="/hierarchy/platinum" element={<Navigate to="/admin/hierarchy/rsms" replace />} />
-            <Route path="/hierarchy/rsms" element={<RsmListPage />} />
-            <Route path="/hierarchy/rsms/:id" element={<RsmDetailPage />} />
-            <Route path="/hierarchy/gold" element={<Navigate to="/admin/hierarchy/asms" replace />} />
-            <Route path="/hierarchy/asms" element={<AsmListPage />} />
-            <Route path="/hierarchy/asms/:id" element={<AsmDetailPage />} />
-            <Route path="/hierarchy/silver" element={<Navigate to="/admin/hierarchy/bsms" replace />} />
-            <Route path="/hierarchy/bsms" element={<BsmListPage />} />
-            <Route path="/hierarchy/bsms/:id" element={<BsmDetailPage />} />
-            <Route path="/hierarchy/tree" element={<HierarchyTreePage />} />
-            <Route path="/hierarchy/shop-assignment" element={<Navigate to="/admin/retailers" replace />} />
-            <Route path="/hierarchy/reports" element={<HierarchyReportsPage />} />
-            <Route path="/reports/*" element={<Navigate to="/admin/hierarchy/reports" replace />} />
-            <Route path="/reports" element={<Navigate to="/admin/hierarchy/reports" replace />} />
-            <Route path="/retailer-registration-report" element={<AdminBsmRetailerRegistrationReport />} />
-            <Route path="/event-packages" element={<AdminEventPackages />} />
-            <Route path="/retailers/*" element={<AdminRetailers />} />
-            <Route path="/draws" element={<AdminDrawsDashboard />} />
-            <Route path="/draws/spin/:prizeId" element={<AdminSpinWheel />} />
-            <Route path="/draws/batch/:prizeId" element={<AdminBatchDraw />} />
-            <Route path="/live-screen" element={<Navigate to="/admin/live-screen" replace />} />
-            <Route path="/coupons/*" element={<AdminCoupons />} />
-            <Route path="/customers" element={<AdminCustomers />} />
-            <Route path="/resellers" element={RESELLER_FEATURE_ENABLED ? <AdminResellers /> : <Navigate to="/admin" replace />} />
-            <Route path="/reseller-payments" element={RESELLER_FEATURE_ENABLED ? <AdminResellerPayments /> : <Navigate to="/admin" replace />} />
-            <Route path="/commissions" element={RESELLER_FEATURE_ENABLED ? <AdminCommissions /> : <Navigate to="/admin" replace />} />
-            <Route path="/commission-generation" element={RESELLER_FEATURE_ENABLED ? <AdminCommissionGeneration /> : <Navigate to="/admin" replace />} />
-            <Route path="/notifications" element={<AdminNotifications />} />
-            <Route path="/inquiries" element={<AdminInquiries />} />
-            <Route path="/languages" element={<AdminLanguages />} />
-            <Route path="/settings" element={<AdminSettings />} />
-            <Route path="/prizes" element={<AdminPrizes />} />
-            <Route path="/winners" element={<AdminWinners />} />
-            <Route path="/winners/:prizeId" element={<PrizeWinners />} />
-            <Route path="/invoices" element={<AdminInvoices />} />
-            <Route path="/coupon-allocation" element={<AdminCouponAllocation />} />
-            <Route path="/gallery" element={<AdminGallery />} />
-            <Route path="*" element={
-              <div className="bg-white p-16 text-center rounded-2xl border border-gray-100 shadow-sm">
-                <div className="w-16 h-16 rounded-2xl bg-gray-50 border border-gray-100
-                  flex items-center justify-center mx-auto mb-5">
-                  <Settings className="w-8 h-8 text-gray-300" />
+                {/* Admin Profile */}
+                <div className="flex items-center gap-2 pl-1.5 sm:pl-2 border-l border-gray-100 shrink-0">
+                  <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-gray-800 to-gray-900
+                  text-white flex items-center justify-center text-xs font-bold shadow-xs shrink-0 select-none">
+                    SA
+                  </div>
+                  <div className="hidden lg:flex flex-col text-left">
+                    <span className="text-xs font-bold text-gray-800 leading-tight">Super Admin</span>
+                    <span className="text-[10px] text-gray-400 font-medium leading-none">Master Control</span>
+                  </div>
                 </div>
-                <h3 className="text-xl font-bold text-gray-800 mb-2">
-                  {t('adminDashboard.moduleUnderDev')}
-                </h3>
-                <p className="text-sm text-gray-400">{t('adminDashboard.moduleUnderDevDesc')}</p>
               </div>
-            } />
-          </Routes>
-        </main>
+            </div>
+
+            {/* Mobile Scope & Status Bar (Visible strictly on screens < md) */}
+            <div className="md:hidden px-3.5 pb-2.5 pt-0.5 border-t border-gray-100/90 bg-[#FBFBFC] flex flex-col gap-1.5">
+              <div className="flex items-center gap-2 w-full min-w-0">
+                <div className="flex-1 min-w-0">
+                  <GlobalDiamondSelector />
+                </div>
+              </div>
+
+              {/* Mobile Status Badges when active */}
+              {pauseOperations && (
+                <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
+                  <Link
+                    to="/admin/settings?tab=system"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-bold bg-rose-50 text-rose-700 border border-rose-200 shadow-2xs hover:bg-rose-100 transition-colors animate-pulse"
+                    title="Operations Paused: Registrations and coupon operations are locked down"
+                  >
+                    <AlertTriangle className="w-3 h-3 text-rose-600 shrink-0" />
+                    <span>OPERATIONS PAUSED</span>
+                  </Link>
+                </div>
+              )}
+            </div>
+          </header>
+
+          {/* Page Content Routes Switching Matrix */}
+          <main className="flex-1 p-4 sm:p-6 lg:p-8 overflow-y-auto">
+            <Routes>
+              <Route path="/" element={<AdminOverview />} />
+              <Route path="/hierarchy" element={<Navigate to="/admin" replace />} />
+              <Route path="/hierarchy/diamond" element={<Navigate to="/admin/hierarchy/zsms" replace />} />
+              <Route path="/hierarchy/zsms" element={<ZsmListPage />} />
+              <Route path="/hierarchy/zsms/:id" element={<ZsmDetailPage />} />
+              <Route path="/hierarchy/platinum" element={<Navigate to="/admin/hierarchy/rsms" replace />} />
+              <Route path="/hierarchy/rsms" element={<RsmListPage />} />
+              <Route path="/hierarchy/rsms/:id" element={<RsmDetailPage />} />
+              <Route path="/hierarchy/gold" element={<Navigate to="/admin/hierarchy/asms" replace />} />
+              <Route path="/hierarchy/asms" element={<AsmListPage />} />
+              <Route path="/hierarchy/asms/:id" element={<AsmDetailPage />} />
+              <Route path="/hierarchy/silver" element={<Navigate to="/admin/hierarchy/bsms" replace />} />
+              <Route path="/hierarchy/bsms" element={<BsmListPage />} />
+              <Route path="/hierarchy/bsms/:id" element={<BsmDetailPage />} />
+              <Route path="/hierarchy/tree" element={<HierarchyTreePage />} />
+              <Route path="/hierarchy/shop-assignment" element={<Navigate to="/admin/retailers" replace />} />
+              <Route path="/hierarchy/reports" element={<HierarchyReportsPage />} />
+              <Route path="/reports/*" element={<Navigate to="/admin/hierarchy/reports" replace />} />
+              <Route path="/reports" element={<Navigate to="/admin/hierarchy/reports" replace />} />
+              <Route path="/retailer-registration-report" element={<AdminBsmRetailerRegistrationReport />} />
+              <Route path="/event-packages" element={<AdminEventPackages />} />
+              <Route path="/retailers/*" element={<AdminRetailers />} />
+              <Route path="/draws" element={<AdminDrawsDashboard />} />
+              <Route path="/draw-revert" element={<AdminDrawRevertPage />} />
+              <Route path="/draws/spin/:prizeId" element={legacyDrawEnabled ? <AdminSpinWheel /> : <Navigate to="/admin/draws" replace />} />
+              <Route path="/draws/batch/:prizeId" element={legacyDrawEnabled ? <AdminBatchDraw /> : <Navigate to="/admin/draws" replace />} />
+              <Route path="/live-screen" element={<Navigate to="/admin/live-screen" replace />} />
+              <Route path="/coupons/*" element={<AdminCoupons />} />
+              <Route path="/customers" element={<AdminCustomers />} />
+              <Route path="/resellers" element={RESELLER_FEATURE_ENABLED ? <AdminResellers /> : <Navigate to="/admin" replace />} />
+              <Route path="/reseller-payments" element={RESELLER_FEATURE_ENABLED ? <AdminResellerPayments /> : <Navigate to="/admin" replace />} />
+              <Route path="/commissions" element={RESELLER_FEATURE_ENABLED ? <AdminCommissions /> : <Navigate to="/admin" replace />} />
+              <Route path="/commission-generation" element={RESELLER_FEATURE_ENABLED ? <AdminCommissionGeneration /> : <Navigate to="/admin" replace />} />
+              <Route path="/notifications" element={<AdminNotifications />} />
+              <Route path="/inquiries" element={<AdminInquiries />} />
+              <Route path="/languages" element={<AdminLanguages />} />
+              <Route path="/settings" element={<AdminSettings />} />
+              <Route path="/prizes" element={<AdminPrizes />} />
+              <Route path="/winners" element={<AdminWinners />} />
+              <Route path="/winners/:prizeId" element={<PrizeWinners />} />
+              <Route path="/invoices" element={<AdminInvoices />} />
+              <Route path="/coupon-allocation" element={<AdminCouponAllocation />} />
+              <Route path="/gallery" element={<AdminGallery />} />
+              <Route path="*" element={
+                <div className="bg-white p-16 text-center rounded-2xl border border-gray-100 shadow-sm">
+                  <div className="w-16 h-16 rounded-2xl bg-gray-50 border border-gray-100
+                  flex items-center justify-center mx-auto mb-5">
+                    <Settings className="w-8 h-8 text-gray-300" />
+                  </div>
+                  <h3 className="text-xl font-bold text-gray-800 mb-2">
+                    {t('adminDashboard.moduleUnderDev')}
+                  </h3>
+                  <p className="text-sm text-gray-400">{t('adminDashboard.moduleUnderDevDesc')}</p>
+                </div>
+              } />
+            </Routes>
+          </main>
+        </div>
       </div>
-    </div>
     </DiamondScopeProvider>
   );
 }
