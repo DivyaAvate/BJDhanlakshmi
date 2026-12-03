@@ -9,6 +9,7 @@ import {
   DrawLevel
 } from './luckyDrawService';
 import { loadConflictingLoans } from './drawPool';
+import { loadWorkflowScopesFromSnapshot } from './drawListSnapshot';
 
 export interface WorkflowOperator {
   id: number;
@@ -134,21 +135,40 @@ export async function getWorkflowStatus(
     operatorId?: number;
     role?: string;
     zsmId?: number;
-  }
+  },
+  options: {
+    /**
+     * 'sql' (default): authoritative getDrawScopes()/getUnmappedRetailers() queries; used by draw execution.
+     * 'snapshot': same result from the cached list snapshot (drawListSnapshot.ts); used by the list view.
+     */
+    source?: 'sql' | 'snapshot';
+  } = {}
 ) {
   const zsmId = Number(params.zsmId || 472);
 
-  // Load campaign-wide conflict map once and share across all 4 levels
-  const conflicts = await loadConflictingLoans(pool);
+  let bsmScopes: any[], asmScopesRaw: any[], rsmScopesRaw: any[], zsmScopesRaw: any[];
+  let unmappedInfo: Awaited<ReturnType<typeof getUnmappedRetailers>>;
+  let timings: Record<string, number> | undefined;
+  if (options.source === 'snapshot') {
+    const s = await loadWorkflowScopesFromSnapshot(pool, zsmId);
+    [bsmScopes, asmScopesRaw, rsmScopesRaw, zsmScopesRaw, unmappedInfo] = [s.BSM, s.ASM, s.RSM, s.ZSM, s.unmapped];
+    timings = s.timings;
+  } else {
+    // Load campaign-wide conflict map once and share across all 4 levels
+    const conflicts = await loadConflictingLoans(pool);
 
-  // Fetch authoritative scopes across all 4 sequential levels + unmapped retailer warning counts
-  const [bsmScopes, asmScopesRaw, rsmScopesRaw, zsmScopesRaw, unmappedInfo] = await Promise.all([
-    getDrawScopes(pool, 'BSM', zsmId, conflicts),
-    getDrawScopes(pool, 'ASM', zsmId, conflicts),
-    getDrawScopes(pool, 'RSM', zsmId, conflicts),
-    getDrawScopes(pool, 'ZSM', zsmId, conflicts),
-    getUnmappedRetailers(pool, zsmId)
-  ]);
+    // Fetch authoritative scopes across all 4 sequential levels + unmapped retailer warning counts
+    [bsmScopes, asmScopesRaw, rsmScopesRaw, zsmScopesRaw, unmappedInfo] = await Promise.all([
+      getDrawScopes(pool, 'BSM', zsmId, conflicts),
+      getDrawScopes(pool, 'ASM', zsmId, conflicts),
+      getDrawScopes(pool, 'RSM', zsmId, conflicts),
+      getDrawScopes(pool, 'ZSM', zsmId, conflicts),
+      getUnmappedRetailers(pool, zsmId)
+    ]);
+  }
+  if (timings && (timings.snapshot_load_ms > 0 || timings.total_ms > 1000)) {
+    console.log(`[DrawWorkflow] status zsm=${zsmId} source=snapshot ${JSON.stringify(timings)}`);
+  }
 
   // Enrich BSM locations with BSM assignment from bsm_locations (show all BSM names for shared locations)
   const [bsmAssignRows]: any = await pool.query(

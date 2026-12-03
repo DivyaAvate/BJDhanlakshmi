@@ -78,6 +78,7 @@ import {
   executeRevertOperation,
   listRevertAuditLogs
 } from "./src/server/drawRevertService";
+import { invalidateDrawListSnapshot, startDrawListSnapshotKeepWarm } from "./src/server/drawListSnapshot";
 import {
   getTestCouponAssignmentOverview,
   prepareTestCouponStock,
@@ -286,6 +287,7 @@ const couponDistLocationsCache = new Map<string, { timestamp: number; summary: a
 let publicStatsCache: { timestamp: number; data: any } | null = null;
 
 export function invalidateCouponCaches() {
+  invalidateDrawListSnapshot();
   couponStatsCache.clear();
   couponTerritoryCache.clear();
   couponDistLocationsCache.clear();
@@ -758,6 +760,38 @@ async function startServer() {
     }
   }));
   app.use(express.urlencoded({ limit: '50mb', extended: true }));
+
+  // Draw location-list snapshot (src/server/drawListSnapshot.ts) caches customer_coupons / customers /
+  // coupons.retailer_id. Any API write may touch those, so every mutating request invalidates it once
+  // it has finished (after its commit). The draw-flow routes below never write those tables and are
+  // exempt, so the list stays warm across START DRAW -> winners -> NEXT.
+  const DRAW_FLOW_WRITE_PATHS = new Set([
+    '/api/draw/batch/create',
+    '/api/draw/batch/spin',
+    '/api/draw/batch/completed',
+    '/api/draw/batch/complete-all',
+    '/api/draw/batch/reveal-next',
+    '/api/draw/batch/execute-complete',
+    '/api/draw/workflow/authenticate',
+    '/api/draw/workflow/execute-draw',
+    '/api/draw/reveal-done',
+    '/api/draw/clear',
+    '/api/draw/force-unlock',
+  ]);
+  app.use((req, res, next) => {
+    const method = req.method.toUpperCase();
+    if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS' && !DRAW_FLOW_WRITE_PATHS.has(req.path)) {
+      let done = false;
+      const invalidate = () => {
+        if (done) return;
+        done = true;
+        invalidateDrawListSnapshot();
+      };
+      res.on('finish', invalidate);
+      res.on('close', invalidate);
+    }
+    next();
+  });
 
   // 1. Primary: Serve persistent runtime uploads (QR codes, payment proofs, user uploads)
   app.use('/uploads', express.static(persistentUploadsDir, {
@@ -2687,7 +2721,8 @@ async function startServer() {
       const operatorId = req.query.operatorId ? Number(req.query.operatorId) : undefined;
       const role = typeof req.query.role === 'string' ? req.query.role : undefined;
 
-      const result = await getWorkflowStatus(pool, { zsmId, operatorId, role });
+      // List view: cached snapshot (identical output, see drawListSnapshot.ts). Draw execution keeps the SQL path.
+      const result = await getWorkflowStatus(pool, { zsmId, operatorId, role }, { source: 'snapshot' });
       res.json(result);
     } catch (err: any) {
       console.error("GET /api/draw/workflow/status error:", err);
@@ -11001,6 +11036,7 @@ ${prize.name}`;
   // Start listening once all middlewares and routes are mounted
   server.listen(Number(PORT), "0.0.0.0", () => {
     console.log(`Server running on http://localhost:${PORT}`);
+    startDrawListSnapshotKeepWarm(pool);
   });
 }
 startServer().catch((err) => {

@@ -148,6 +148,52 @@ const getIdForLevelItem = (item: any, level: DrawLevel): number =>
 const getNameForLevelItem = (item: any, level: DrawLevel): string =>
   level === 'BSM' ? item?.location_name || 'Location' : item?.scope_name || 'Scope';
 
+/**
+ * Local copy of the status with the just-drawn scope marked Completed, shown right after NEXT while
+ * the server copy is refreshed in the background (the server copy replaces it as soon as it arrives).
+ */
+const markScopeCompletedLocally = (wf: WorkflowStatus, level: DrawLevel, scopeId: number): WorkflowStatus => {
+  const done = <T extends { is_completed: boolean; is_eligible: boolean }>(item: T): T => ({
+    ...item,
+    is_completed: true,
+    is_eligible: false,
+    active_batch: null
+  });
+  if (level === 'BSM') {
+    const match = (l: LocationItem) => Number(l.location_id) === scopeId;
+    const drawn = wf.bsm.allLocations.find(match);
+    if (!drawn) return wf;
+    const alreadyCompleted = wf.bsm.completedLocations.some(match);
+    return {
+      ...wf,
+      bsm: {
+        ...wf.bsm,
+        pendingLocations: wf.bsm.pendingLocations.filter((l) => !match(l)),
+        completedLocations: alreadyCompleted
+          ? wf.bsm.completedLocations.map((l) => (match(l) ? done(l) : l))
+          : [...wf.bsm.completedLocations, done(drawn)],
+        eligibleLocations: wf.bsm.eligibleLocations?.map((l) => (match(l) ? done(l) : l)),
+        allLocations: wf.bsm.allLocations.map((l) => (match(l) ? done(l) : l)),
+        completedCount: wf.bsm.completedCount + (alreadyCompleted ? 0 : 1)
+      }
+    };
+  }
+  const key = level === 'ASM' ? 'asm' : level === 'RSM' ? 'rsm' : 'zsm';
+  const lvl = wf[key];
+  const match = (s: ScopeItem) => Number(s.scope_id) === scopeId;
+  const drawn = lvl.scopes.find(match);
+  if (!drawn) return wf;
+  return {
+    ...wf,
+    [key]: {
+      ...lvl,
+      scopes: lvl.scopes.map((s) => (match(s) ? done(s) : s)),
+      pendingScopes: lvl.pendingScopes.filter((s) => !match(s)),
+      completedCount: lvl.completedCount + (drawn.is_completed ? 0 : 1)
+    }
+  };
+};
+
 export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflowProps) {
   // --- SIMPLE ACCESS KEY STATE (START123) ---
   const [operator, setOperator] = useState<WorkflowOperator | null>(() => {
@@ -168,6 +214,9 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
   const [activeLevel, setActiveLevel] = useState<DrawLevel>('BSM');
   const [status, setStatus] = useState<WorkflowStatus | null>(null);
   const [statusLoading, setStatusLoading] = useState<boolean>(false);
+  // Background refresh of a list that is already on screen (small spinner, no blocking loader)
+  const [statusRefreshing, setStatusRefreshing] = useState<boolean>(false);
+  const statusRequestSeqRef = useRef<number>(0);
   const [errorMessage, setErrorMessage] = useState<string>('');
 
   // --- POPUP & SELECTION STATE ---
@@ -286,15 +335,24 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
 
   // --- FETCH WORKFLOW STATUS ---
   const fetchStatus = useCallback(
-    async (openPopupIfRequested = false, syncLevelToCurrent = false): Promise<WorkflowStatus | null> => {
+    async (
+      openPopupIfRequested = false,
+      syncLevelToCurrent = false,
+      background = false
+    ): Promise<WorkflowStatus | null> => {
+      // Only the latest request may update the screen
+      const seq = ++statusRequestSeqRef.current;
+      const isLatest = () => seq === statusRequestSeqRef.current;
       try {
-        setStatusLoading(true);
+        if (background) setStatusRefreshing(true);
+        else setStatusLoading(true);
         const zsmId = operator?.zsmId || 472;
         const token = getAuthToken();
         const res = await fetch(`/api/draw/workflow/status?zsmId=${zsmId}`, {
           headers: token ? { Authorization: `Bearer ${token}` } : {}
         });
         const data: WorkflowStatus = await res.json();
+        if (!isLatest()) return null;
 
         if (data.success) {
           setStatus(data);
@@ -311,10 +369,14 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
           }
 
           const targetPending = getPendingForLevel(data, targetLevel);
-          if (targetPending.length > 0) {
-            setSelectedScopeId(getIdForLevelItem(targetPending[0], targetLevel));
+          const firstId = targetPending.length > 0 ? getIdForLevelItem(targetPending[0], targetLevel) : null;
+          if (background && !shouldSync) {
+            // Keep the operator's current choice if it is still pending
+            setSelectedScopeId((prev) =>
+              prev !== null && targetPending.some((it) => getIdForLevelItem(it, targetLevel) === prev) ? prev : firstId
+            );
           } else {
-            setSelectedScopeId(null);
+            setSelectedScopeId(firstId);
           }
 
           if (openPopupIfRequested) {
@@ -326,10 +388,13 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
           return null;
         }
       } catch (err: any) {
-        setErrorMessage(err.message || 'Network error loading draw status.');
+        if (isLatest()) setErrorMessage(err.message || 'Network error loading draw status.');
         return null;
       } finally {
-        setStatusLoading(false);
+        if (isLatest()) {
+          setStatusLoading(false);
+          setStatusRefreshing(false);
+        }
       }
     },
     [operator, activeLevel]
@@ -439,6 +504,8 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
     setIsSpinning(false);
     setIsFinalizingDraw(false);
     setLoadingNext(false);
+    statusRequestSeqRef.current++; // drop any status response still in flight
+    setStatusRefreshing(false);
   };
 
   // --- SHARED SCOPE/LOCATION INITIALIZER FOR WHEEL-ONLY DRAW ---
@@ -689,6 +756,8 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
   // --- NEXT BUTTON FROM FULL-SCREEN WINNERS PAGE ---
   const handleNextAfterWinners = async () => {
     if (loadingNext) return;
+    const drawnLevel = activeLevel;
+    const drawnScopeId = activeScope?.scopeId ? Number(activeScope.scopeId) : null;
 
     // 1-4. Immediately hide winners screen, unmount wheel & DRAW button, and clear stale location state
     setLoadingNext(true);
@@ -703,8 +772,22 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
     setWinningIndex(0);
     drawExecutionLockRef.current = false;
 
+    // 5. Show the list the screen already has straight away, with the just-drawn scope marked Completed,
+    //    and refresh it from the server in the background (START DRAW waits for the refreshed list).
+    if (status && drawnScopeId) {
+      const local = markScopeCompletedLocally(status, drawnLevel, drawnScopeId);
+      setStatus(local);
+      const pending = getPendingForLevel(local, drawnLevel);
+      setSelectedScopeId(pending.length > 0 ? getIdForLevelItem(pending[0], drawnLevel) : null);
+      setStatusRefreshing(true);
+      setShowLocationPopup(true);
+      setLoadingNext(false);
+      void fetchStatus(true, false, true);
+      return;
+    }
+
     try {
-      // 5. Fetch updated location/scope list first, then open location selection popup directly once ready
+      // No list on screen yet: fetch it first, then open the location selection popup
       await fetchStatus(true);
     } finally {
       setLoadingNext(false);
@@ -1211,7 +1294,16 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                     </h2>
                   </div>
                   <div className="text-right text-xs text-slate-400">
-                    <span className="block font-bold text-amber-300">{pendingItems.length} Pending</span>
+                    <span className="flex items-center justify-end gap-1.5 font-bold text-amber-300">
+                      {statusRefreshing && (
+                        <RotateCw
+                          className="w-3.5 h-3.5 animate-spin text-amber-400"
+                          aria-label="Refreshing list"
+                          data-testid="status-refreshing"
+                        />
+                      )}
+                      {pendingItems.length} Pending
+                    </span>
                     {status && (
                       <span>
                         {activeLevel === 'BSM'
@@ -1347,8 +1439,8 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                     <button
                       type="button"
                       onClick={handleStartSelectedDraw}
-                      disabled={startingBatch || !selectedItem || Boolean(allocationError)}
-                      title={allocationError || undefined}
+                      disabled={startingBatch || statusRefreshing || !selectedItem || Boolean(allocationError)}
+                      title={allocationError || (statusRefreshing ? 'Refreshing the list…' : undefined)}
                       className="w-full py-3.5 px-6 rounded-2xl font-black text-slate-950 bg-gradient-to-r from-amber-400 via-amber-300 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-base shadow-xl shadow-amber-500/25 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer flex items-center justify-center gap-2"
                     >
                       {startingBatch ? (
@@ -1368,7 +1460,14 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                   </>
                 ) : (
                   <div className="p-4 bg-amber-500/10 border border-amber-500/30 rounded-2xl text-amber-200 text-xs text-center">
-                    No pending eligible scopes found at {activeLevel} level.
+                    {statusRefreshing ? (
+                      <span className="inline-flex items-center gap-2">
+                        <RotateCw className="w-4 h-4 animate-spin text-amber-400" />
+                        Updating {activeLevel} list...
+                      </span>
+                    ) : (
+                      <>No pending eligible scopes found at {activeLevel} level.</>
+                    )}
                   </div>
                 )}
               </div>

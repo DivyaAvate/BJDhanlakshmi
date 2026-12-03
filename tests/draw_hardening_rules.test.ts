@@ -20,6 +20,9 @@
  *  9. Proof verify returns MATCH, and returns MISMATCH after tampering.
  * 10. Below-250 BSM location is omitted from getBsmLocationEligibility but included in ASM/RSM/ZSM;
  *     completed eligible BSM locations remain visible in getWorkflowStatus().bsm.eligibleLocations.
+ * 11. The cached location-list snapshot (getWorkflowStatus source 'snapshot') returns exactly the
+ *     SQL path's status before draws, after BSM / ASM / RSM / ZSM draws, after a revert, and after
+ *     an in-place data change followed by invalidateDrawListSnapshot().
  */
 import 'dotenv/config';
 import assert from 'assert';
@@ -44,6 +47,7 @@ import {
   getBatchWinners,
 } from '../src/server/luckyDrawService';
 import { getWorkflowStatus } from '../src/server/drawWorkflowService';
+import { invalidateDrawListSnapshot } from '../src/server/drawListSnapshot';
 import { maskMobile, maskPhonesDeep } from '../src/utils/maskMobile';
 
 const REQUIRED_DB = 'dhanlakshmi_local_test';
@@ -289,6 +293,18 @@ async function main() {
       check(`No chances/weight fields on ${lvl} participants`, !('chances' in ln100Matches[0]) && !('chance_percentage' in ln100Matches[0]));
     }
 
+    // 11. Location-list snapshot == SQL path (compares the whole status payload)
+    const listMatchesSql = async (stage: string) => {
+      const viaSql = JSON.stringify(await getWorkflowStatus(pool, { zsmId: zsm.id }, { source: 'sql' }));
+      const viaSnapshot = JSON.stringify(await getWorkflowStatus(pool, { zsmId: zsm.id }, { source: 'snapshot' }));
+      let at = 0;
+      while (at < viaSql.length && viaSql[at] === viaSnapshot[at]) at++;
+      check(`Location-list snapshot identical to SQL path (${stage})`, viaSql === viaSnapshot,
+        viaSql === viaSnapshot ? '' : `first difference near: sql=${viaSql.slice(Math.max(0, at - 80), at + 60)} | snapshot=${viaSnapshot.slice(Math.max(0, at - 80), at + 60)}`);
+    };
+    invalidateDrawListSnapshot();
+    await listMatchesSql('before draws');
+
     // Check Loc2 (below threshold) is omitted from BSM eligibility dropdown but its loans ARE in ASM/RSM/ZSM!
     const bsmElig = await getBsmLocationEligibility(pool, zsm.id);
     check('Below-threshold Loc2 omitted from BSM eligibility dropdown', !bsmElig.some((l) => Number(l.scope_id) === locs[1].id) && bsmElig.some((l) => Number(l.scope_id) === locs[0].id));
@@ -340,6 +356,8 @@ async function main() {
       wfAfterBsm.bsm.eligibleLocations.some((l: any) => l.location_id === locs[0].id && l.is_completed === true)
     );
 
+    await listMatchesSql('after BSM draw');
+
     // Proof verify MATCH
     const matchRes = await verifyDrawBatchProof(pool, created.batch_id);
     check('Proof verify returns MATCH on valid batch', matchRes.status === 'MATCH' && matchRes.verified === true);
@@ -357,6 +375,7 @@ async function main() {
       ids.batches.push(r.batch_id);
       const v = await verifyDrawBatchProof(pool, r.batch_id);
       check(`${lvl} batch ${r.batch_id} proof verify MATCH`, v.status === 'MATCH');
+      await listMatchesSql(`after ${lvl} draw`);
     }
     const [dupCampaignWins]: any = await pool.query(
       'SELECT customer_id, COUNT(*) n FROM winners WHERE customer_id IN (?) GROUP BY customer_id HAVING n > 1',
@@ -375,6 +394,15 @@ async function main() {
     check('Revert sets status REVERTED and keeps winners_reverted with snapshot + proof MATCH',
       revBatch?.status === 'REVERTED' && Number(revCount?.n) === 3 && revProof.status === 'MATCH'
     );
+    await listMatchesSql('after revert');
+
+    // In-place change (row counts unchanged) is picked up after invalidation, as server.ts does after writes
+    await pool.query('UPDATE customers SET is_disqualified = 1 WHERE id = ?', [ids.cust[0]]);
+    invalidateDrawListSnapshot();
+    await listMatchesSql('after in-place customer update + invalidate');
+    await pool.query('UPDATE customers SET is_disqualified = 0 WHERE id = ?', [ids.cust[0]]);
+    invalidateDrawListSnapshot();
+    await listMatchesSql('after restoring customer + invalidate');
   } finally {
     if (prevPattern === undefined) delete process.env.LOAN_NUMBER_PATTERN;
     else process.env.LOAN_NUMBER_PATTERN = prevPattern;

@@ -31,6 +31,8 @@ import {
   selectLoanWinnersWithProof,
   summarizeIssues,
   BuiltPool,
+  PoolSummary,
+  summarizeBuiltPool,
   DataIssue,
   GlobalLoanMapping,
   LoanCandidate
@@ -1024,7 +1026,7 @@ export async function validateScopeBelongsToZsm(
  * Fragments expect aliases `c` (customers) and `cc` (customer_coupons) and carry no '?' params.
  * The database-level backstop is UNIQUE KEY uq_winners_customer (customer_id).
  */
-const EXCLUDED_WINNER_LOANS_SQL = `
+export const EXCLUDED_WINNER_LOANS_SQL = `
   SELECT UPPER(ex_l.loan) FROM (
     SELECT NULLIF(TRIM(w_ex1.loan_number), '') AS loan FROM winners w_ex1
     UNION SELECT NULLIF(TRIM(c_ex.loan_number), '') FROM winners w_ex2 JOIN customers c_ex ON c_ex.id = w_ex2.customer_id
@@ -1150,7 +1152,7 @@ async function resolveEffectiveZsmId(
  *
  * NOTE: joinSql contains ZERO '?' placeholders; all parameters belong to whereSql in exact order.
  */
-function buildScopeCondition(
+export function buildScopeCondition(
   drawLevel: DrawLevel,
   scopeId: number | null,
   zsmId: number
@@ -1292,7 +1294,20 @@ export async function getUnmappedRetailers(
     params
   );
 
-  const retailers: UnmappedRetailerInfo[] = (rows || []).map((row: any) => {
+  return mapUnmappedRetailerRows(rows || [], effectiveZsm);
+}
+
+/** Shared row -> response mapping for getUnmappedRetailers() and its cached list-snapshot variant. */
+export function mapUnmappedRetailerRows(
+  rows: any[],
+  effectiveZsm: number | null
+): {
+  zsm_id: number | null;
+  unmapped_retailers_count: number;
+  unmapped_coupons_count: number;
+  retailers: UnmappedRetailerInfo[];
+} {
+  const retailers: UnmappedRetailerInfo[] = rows.map((row: any) => {
     let failure_reason = 'Invalid hierarchy mapping';
     if (!row.bsm_id) {
       failure_reason = 'Retailer has no BSM assigned (bsm_id IS NULL)';
@@ -1597,6 +1612,26 @@ export async function getDrawScopes(
   preloadedConflicts?: Map<string, GlobalLoanMapping>
 ): Promise<any[]> {
   const conflicts = preloadedConflicts ?? (await loadConflictingLoans(pool));
+  const { countsByScope, builtByScope } = await loadScopeAggregatesSql(pool, drawLevel, zsmId, conflicts);
+  return assembleDrawScopes(pool, drawLevel, zsmId, countsByScope, builtByScope);
+}
+
+/**
+ * Per-scope coupon counts (countsByScope) and loan pools (builtByScope) as getDrawScopes() reads them.
+ * countsByScope values: issued_coupons, customer_assigned_coupons, total_retailer_coupons,
+ * total_customers, previously_excluded_winners. Scopes without rows are simply absent.
+ */
+export interface ScopeAggregates {
+  countsByScope: Map<number, any>;
+  builtByScope: Map<number, PoolSummary>;
+}
+
+async function loadScopeAggregatesSql(
+  pool: Pool,
+  drawLevel: DrawLevel,
+  zsmId: number,
+  conflicts: Map<string, GlobalLoanMapping>
+): Promise<ScopeAggregates> {
   const loanExpr = loanKeySql('cc', 'c');
 
   // 1. Compute unified participant & coupon counts using buildScopeCondition() across ALL 4 levels
@@ -1656,9 +1691,9 @@ export async function getDrawScopes(
     rowsByScope.get(sid)!.push(row);
   }
 
-  const builtByScope = new Map<number, BuiltPool>();
+  const builtByScope = new Map<number, PoolSummary>();
   for (const [sid, sRows] of rowsByScope) {
-    builtByScope.set(sid, buildLoanEntries(sRows, conflicts));
+    builtByScope.set(sid, summarizeBuiltPool(buildLoanEntries(sRows, conflicts)));
   }
 
   const countsByScope = new Map<number, any>();
@@ -1668,6 +1703,21 @@ export async function getDrawScopes(
     }
   }
 
+  return { countsByScope, builtByScope };
+}
+
+/**
+ * Turns per-scope aggregates into the scope list returned by getDrawScopes() (locations / hierarchy
+ * users, rules, tiers, batches, lock reasons). Shared by the SQL path and the cached list snapshot
+ * (drawListSnapshot.ts) so both produce the same objects from the same aggregates.
+ */
+export async function assembleDrawScopes(
+  pool: Pool,
+  drawLevel: DrawLevel,
+  zsmId: number,
+  countsByScope: Map<number, any>,
+  builtByScope: Map<number, PoolSummary>
+): Promise<any[]> {
   // 2. Fetch non-reverted batches (ignore REVERTED status cleanly)
   const [allBatches]: any = await pool.query(
     `SELECT batch_id, scope_id, total_winners_count, revealed_winners_count, status, created_at, completed_at
@@ -1708,8 +1758,8 @@ export async function getDrawScopes(
       const counts = countsByScope.get(locId) || {};
       const built = builtByScope.get(locId);
       const issued = Number(counts.issued_coupons || 0);
-      const eligibleCustomers = built ? built.entries.length : 0;
-      const missingLoanCount = built ? built.stats.excluded_missing_loan_rows : 0;
+      const eligibleCustomers = built ? built.eligible_entries : 0;
+      const missingLoanCount = built ? built.excluded_missing_loan_rows : 0;
       const ruleCheck = await resolveApplicableRule(pool, zsmId, 'BSM', issued, bsmRules);
       const totalGifts = isDiamond1 ? Math.min(ruleCheck.rule?.total_gifts || 0, 141) : (ruleCheck.rule?.total_gifts || 0);
 
@@ -1754,9 +1804,9 @@ export async function getDrawScopes(
         total_retailer_coupons: Number(counts.total_retailer_coupons || 0),
         total_customers: Number(counts.total_customers || 0),
         excluded_no_loan_number_count: missingLoanCount,
-        excluded_junk_loans_count: built ? built.stats.excluded_junk_loans : 0,
-        excluded_conflict_loans_count: built ? built.stats.excluded_conflict_loans : 0,
-        data_issues_count: built ? built.issues.length : 0,
+        excluded_junk_loans_count: built ? built.excluded_junk_loans : 0,
+        excluded_conflict_loans_count: built ? built.excluded_conflict_loans : 0,
+        data_issues_count: built ? built.issues_count : 0,
         previously_excluded_winners: Number(counts.previously_excluded_winners || 0),
         eligible_unique_customers: eligibleCustomers,
         min_coupons_required: minRequired,
@@ -1806,7 +1856,7 @@ export async function getDrawScopes(
     const sid = Number(u.scope_id);
     const counts = countsByScope.get(sid) || {};
     const built = builtByScope.get(sid);
-    const eligible = built ? built.entries.length : 0;
+    const eligible = built ? built.eligible_entries : 0;
     const activeBatch = activeBatchMap.get(sid) || null;
     const completedBatch = !activeBatch ? (completedBatchMap.get(sid) || null) : null;
     const isCompleted = isBatchFullyCompleted(completedBatch);
@@ -1840,10 +1890,10 @@ export async function getDrawScopes(
       customer_assigned_coupons: Number(counts.customer_assigned_coupons || 0),
       total_retailer_coupons: Number(counts.total_retailer_coupons || 0),
       eligible_unique_customers: eligible,
-      excluded_no_loan_number_count: built ? built.stats.excluded_missing_loan_rows : 0,
-      excluded_junk_loans_count: built ? built.stats.excluded_junk_loans : 0,
-      excluded_conflict_loans_count: built ? built.stats.excluded_conflict_loans : 0,
-      data_issues_count: built ? built.issues.length : 0,
+      excluded_no_loan_number_count: built ? built.excluded_missing_loan_rows : 0,
+      excluded_junk_loans_count: built ? built.excluded_junk_loans : 0,
+      excluded_conflict_loans_count: built ? built.excluded_conflict_loans : 0,
+      data_issues_count: built ? built.issues_count : 0,
       previously_excluded_winners: Number(counts.previously_excluded_winners || 0),
       min_coupons_required: 1,
       is_locked: isLocked,

@@ -129,13 +129,29 @@ export async function loadConflictingLoans(db: any): Promise<Map<string, GlobalL
        JOIN coupons cou ON cou.id = cc.coupon_id
        JOIN retailers r ON r.id = cou.retailer_id`
   );
+  return buildConflictMap(rows || []);
+}
+
+/**
+ * Pure part of loadConflictingLoans(): campaign-wide rows (customer_id, cc_loan_number,
+ * customer_loan_number, retailer_id, location_id, bsm_id) -> loans mapped to more than one
+ * customer / retailer / BSM / location.
+ */
+export function buildConflictMap(rows: Iterable<{
+  customer_id: unknown;
+  cc_loan_number: unknown;
+  customer_loan_number: unknown;
+  retailer_id: unknown;
+  location_id: unknown;
+  bsm_id: unknown;
+}>): Map<string, GlobalLoanMapping> {
   const acc = new Map<string, {
     customers: Set<number>;
     retailers: Set<number>;
     locations: Set<number>;
     bsms: Set<number>;
   }>();
-  for (const r of rows || []) {
+  for (const r of rows as Iterable<any>) {
     const key = normalizeLoanKey(r.cc_loan_number, r.customer_loan_number);
     if (!key) continue;
     let bucket = acc.get(key);
@@ -281,6 +297,25 @@ export function buildLoanEntries(rows: PoolRow[], conflicts: Map<string, GlobalL
       excluded_junk_loans: junk,
       excluded_conflict_loans: conflict,
     },
+  };
+}
+
+/** The counts of a BuiltPool that scope lists show (no entries, no issue details). */
+export interface PoolSummary {
+  eligible_entries: number;
+  excluded_missing_loan_rows: number;
+  excluded_junk_loans: number;
+  excluded_conflict_loans: number;
+  issues_count: number;
+}
+
+export function summarizeBuiltPool(b: BuiltPool): PoolSummary {
+  return {
+    eligible_entries: b.entries.length,
+    excluded_missing_loan_rows: b.stats.excluded_missing_loan_rows,
+    excluded_junk_loans: b.stats.excluded_junk_loans,
+    excluded_conflict_loans: b.stats.excluded_conflict_loans,
+    issues_count: b.issues.length,
   };
 }
 
