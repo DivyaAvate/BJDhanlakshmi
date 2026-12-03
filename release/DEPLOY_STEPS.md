@@ -247,6 +247,9 @@ Smoke checklist (browser + curl):
       login, because the auth check runs first. In the browser console on `/admin`, while
       logged in:
       `fetch('/api/draw/preview/42',{headers:{Authorization:'Bearer '+localStorage.getItem('admin_token')}}).then(r=>r.status)` → `410`
+- [ ] The backend bundle is not downloadable:
+      `curl -s -o /dev/null -w "%{http_code}" https://<domain>/server.cjs` → `404`
+      (same for `/server.cjs.map`)
 - [ ] Issue one real coupon in the normal flow. The customer SMS/WhatsApp arrives, which proves
       `NOTIFICATIONS_DISABLED=false`.
 - [ ] Retailer login, and the retailer agreement PDF downloads
