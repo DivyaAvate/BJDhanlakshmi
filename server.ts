@@ -61,7 +61,8 @@ import {
   executeCompleteDrawBatch,
   getScopeParticipants,
   generateWheelSegments,
-  fisherYatesShuffle
+  fisherYatesShuffle,
+  notPreviousWinnerSql
 } from "./src/server/luckyDrawService";
 import {
   authenticateWorkflowOperator,
@@ -1580,6 +1581,7 @@ async function startServer() {
           AND r.is_disqualified = FALSE
           AND r.payment_status = 'Paid'
           AND cc.coupon_id NOT IN (SELECT coupon_id FROM winners)
+          AND ${notPreviousWinnerSql('c', 'cc')}
       `;
       let params: any[] = [];
       if (blacklistedRetailerIds.length > 0) {
@@ -1659,6 +1661,7 @@ async function startServer() {
           AND r.is_disqualified = FALSE
           AND r.payment_status = 'Paid'
           AND cc.coupon_id NOT IN (SELECT coupon_id FROM winners)
+          AND ${notPreviousWinnerSql('c', 'cc')}
       `;
       let params: any[] = [];
 
@@ -1817,6 +1820,7 @@ async function startServer() {
           AND r.is_disqualified = FALSE
           AND r.payment_status = 'Paid'
           AND cc.coupon_id NOT IN (SELECT coupon_id FROM winners)
+          AND ${notPreviousWinnerSql('c', 'cc')}
       `;
       let params: any[] = [];
 
@@ -10300,6 +10304,7 @@ WHERE r.id = ?
     AND cc.coupon_id NOT IN (
       SELECT coupon_id FROM winners
     )
+    AND ${notPreviousWinnerSql('cu', 'cc')}
     AND cu.id NOT IN (
       SELECT w.customer_id 
       FROM winners w 

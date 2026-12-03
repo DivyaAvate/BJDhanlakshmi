@@ -948,6 +948,85 @@ export async function validateScopeBelongsToZsm(
   return { valid: false, scopeName: '', error: `Unknown draw level: ${drawLevel}` };
 }
 
+/**
+ * ONE-WIN-PER-CUSTOMER RULE (whole campaign, all levels, all ZSMs).
+ *
+ * Once a customer has ANY row in `winners` (announced or not, batch IN_PROGRESS or COMPLETED),
+ * that customer_id, every coupon, and EVERY loan_number linked to that customer is excluded
+ * from every later draw. Loans are linked through BOTH customers.loan_number and every
+ * customer_coupons.loan_number of the winning customer (plus the loan stored on the winner row).
+ * Reverted winners live in `winners_reverted` and therefore do NOT count.
+ *
+ * Fragments expect aliases `c` (customers) and `cc` (customer_coupons) and carry no '?' params.
+ * The database-level backstop is UNIQUE KEY uq_winners_customer (customer_id).
+ */
+const EXCLUDED_WINNER_LOANS_SQL = `
+  SELECT ex_l.loan FROM (
+    SELECT NULLIF(TRIM(w_ex1.loan_number), '') AS loan FROM winners w_ex1
+    UNION SELECT NULLIF(TRIM(c_ex.loan_number), '') FROM winners w_ex2 JOIN customers c_ex ON c_ex.id = w_ex2.customer_id
+    UNION SELECT NULLIF(TRIM(cc_ex.loan_number), '') FROM winners w_ex3 JOIN customer_coupons cc_ex ON cc_ex.customer_id = w_ex3.customer_id
+    UNION SELECT NULLIF(TRIM(cp_ex.loan_number), '') FROM winners w_ex4 JOIN customer_coupons cp_ex ON cp_ex.coupon_id = w_ex4.coupon_id
+  ) ex_l
+  WHERE ex_l.loan IS NOT NULL`;
+
+export function notPreviousWinnerSql(customerAlias = 'c', customerCouponAlias = 'cc'): string {
+  const c = customerAlias;
+  const cc = customerCouponAlias;
+  return `(
+  ${c}.id NOT IN (SELECT w_c1.customer_id FROM winners w_c1 WHERE w_c1.customer_id IS NOT NULL)
+  AND ${cc}.coupon_id NOT IN (SELECT w_c2.coupon_id FROM winners w_c2 WHERE w_c2.coupon_id IS NOT NULL)
+  AND COALESCE(NULLIF(TRIM(${c}.loan_number), ''), '') NOT IN (${EXCLUDED_WINNER_LOANS_SQL})
+  AND COALESCE(NULLIF(TRIM(${cc}.loan_number), ''), '') NOT IN (${EXCLUDED_WINNER_LOANS_SQL})
+)`;
+}
+
+export const NOT_PREVIOUS_WINNER_SQL = notPreviousWinnerSql('c', 'cc');
+
+export const IS_PREVIOUS_WINNER_SQL = `(NOT ${NOT_PREVIOUS_WINNER_SQL})`;
+
+/**
+ * GLOBAL draw lock, held while winners are selected and inserted (the exclusion read and the
+ * INSERT happen under it). It is global rather than per-ZSM because the same customer can hold
+ * coupons under more than one ZSM (23 such customers on the 2026-12-02 live data).
+ */
+export const GLOBAL_DRAW_LOCK_KEY = 'dhanlakshmi_draw_global';
+const GLOBAL_DRAW_LOCK_TIMEOUT_SECONDS = 60;
+
+export async function acquireGlobalDrawLock(conn: PoolConnection): Promise<void> {
+  const [rows]: any = await conn.query('SELECT GET_LOCK(?, ?) AS locked', [
+    GLOBAL_DRAW_LOCK_KEY,
+    GLOBAL_DRAW_LOCK_TIMEOUT_SECONDS,
+  ]);
+  if (!rows?.[0]?.locked) {
+    throw new Error('Another draw is currently selecting and saving winners. Please retry in a moment.');
+  }
+}
+
+export async function releaseGlobalDrawLock(conn: PoolConnection): Promise<void> {
+  await conn.query('SELECT RELEASE_LOCK(?)', [GLOBAL_DRAW_LOCK_KEY]).catch(() => {});
+}
+
+/**
+ * Inserts winner rows. A duplicate-key error (uq_winners_customer / coupon_id) is turned into a
+ * clear error; the caller's catch then rolls back the WHOLE batch. Never skips a row silently.
+ */
+export async function insertWinnerRowsOrFail(conn: PoolConnection, sql: string, rows: any[]): Promise<void> {
+  try {
+    await conn.query(sql, [rows]);
+  } catch (err: any) {
+    if (err?.code === 'ER_DUP_ENTRY') {
+      const detail = String(err.sqlMessage || err.message || '');
+      if (detail.includes('uq_winners_customer')) {
+        throw new Error(
+          `Draw aborted and rolled back: a selected customer has already won in this campaign (one win per customer is enforced by uq_winners_customer). No winners were saved. Detail: ${detail}`
+        );
+      }
+      throw new Error(`Draw aborted and rolled back: duplicate winner record. No winners were saved. Detail: ${detail}`);
+    }
+    throw err;
+  }
+}
+
 const BASE_SCOPE_RETAILER_WHERE = `
   r.role = 'Retailer'
   AND r.payment_status = 'Paid'
@@ -1259,31 +1338,14 @@ export async function getDrawScopes(
        COUNT(DISTINCT CASE
          WHEN c.id IS NOT NULL
            AND COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), '')) IS NOT NULL
-           AND (
-             c.id IN (SELECT DISTINCT customer_id FROM winners WHERE customer_id IS NOT NULL)
-             OR COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), '')) IN (
-               SELECT DISTINCT COALESCE(NULLIF(TRIM(w.loan_number), ''), NULLIF(TRIM(w_c.loan_number), ''), NULLIF(TRIM(w_cc.loan_number), ''))
-               FROM winners w
-               JOIN customers w_c ON w.customer_id = w_c.id
-               LEFT JOIN customer_coupons w_cc ON w.coupon_id = w_cc.coupon_id
-               WHERE COALESCE(NULLIF(TRIM(w.loan_number), ''), NULLIF(TRIM(w_c.loan_number), ''), NULLIF(TRIM(w_cc.loan_number), '')) IS NOT NULL
-             )
-           )
+           AND ${IS_PREVIOUS_WINNER_SQL}
          THEN COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), ''))
          ELSE NULL
        END) AS previously_excluded_winners,
        COUNT(DISTINCT CASE
          WHEN c.id IS NOT NULL
            AND COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), '')) IS NOT NULL
-           AND c.id NOT IN (SELECT DISTINCT customer_id FROM winners WHERE customer_id IS NOT NULL)
-           AND cc.coupon_id NOT IN (SELECT coupon_id FROM winners)
-           AND COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), '')) NOT IN (
-             SELECT DISTINCT COALESCE(NULLIF(TRIM(w.loan_number), ''), NULLIF(TRIM(w_c.loan_number), ''), NULLIF(TRIM(w_cc.loan_number), ''))
-             FROM winners w
-             JOIN customers w_c ON w.customer_id = w_c.id
-             LEFT JOIN customer_coupons w_cc ON w.coupon_id = w_cc.coupon_id
-             WHERE COALESCE(NULLIF(TRIM(w.loan_number), ''), NULLIF(TRIM(w_c.loan_number), ''), NULLIF(TRIM(w_cc.loan_number), '')) IS NOT NULL
-           )
+           AND ${NOT_PREVIOUS_WINNER_SQL}
          THEN COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), ''))
          ELSE NULL
        END) AS eligible_unique_customers
@@ -1527,45 +1589,21 @@ export async function previewDrawScope(
        COUNT(DISTINCT CASE
          WHEN c.id IS NOT NULL
            AND COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), '')) IS NOT NULL
-           AND c.id NOT IN (SELECT DISTINCT customer_id FROM winners WHERE customer_id IS NOT NULL)
-           AND cc.coupon_id NOT IN (SELECT coupon_id FROM winners)
-           AND COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), '')) NOT IN (
-             SELECT DISTINCT COALESCE(NULLIF(TRIM(w.loan_number), ''), NULLIF(TRIM(w_c.loan_number), ''), NULLIF(TRIM(w_cc.loan_number), ''))
-             FROM winners w
-             JOIN customers w_c ON w.customer_id = w_c.id
-             LEFT JOIN customer_coupons w_cc ON w.coupon_id = w_cc.coupon_id
-             WHERE COALESCE(NULLIF(TRIM(w.loan_number), ''), NULLIF(TRIM(w_c.loan_number), ''), NULLIF(TRIM(w_cc.loan_number), '')) IS NOT NULL
-           )
+           AND ${NOT_PREVIOUS_WINNER_SQL}
          THEN cc.coupon_id
          ELSE NULL
        END) AS total_tickets,
        COUNT(DISTINCT CASE 
          WHEN c.id IS NOT NULL 
            AND COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), '')) IS NOT NULL
-           AND c.id NOT IN (SELECT DISTINCT customer_id FROM winners WHERE customer_id IS NOT NULL)
-           AND COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), '')) NOT IN (
-             SELECT DISTINCT COALESCE(NULLIF(TRIM(w.loan_number), ''), NULLIF(TRIM(w_c.loan_number), ''), NULLIF(TRIM(w_cc.loan_number), ''))
-             FROM winners w
-             JOIN customers w_c ON w.customer_id = w_c.id
-             LEFT JOIN customer_coupons w_cc ON w.coupon_id = w_cc.coupon_id
-             WHERE COALESCE(NULLIF(TRIM(w.loan_number), ''), NULLIF(TRIM(w_c.loan_number), ''), NULLIF(TRIM(w_cc.loan_number), '')) IS NOT NULL
-           )
+           AND ${NOT_PREVIOUS_WINNER_SQL}
          THEN COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), ''))
          ELSE NULL 
        END) AS eligible_unique_customers,
        COUNT(DISTINCT CASE 
          WHEN c.id IS NOT NULL 
            AND COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), '')) IS NOT NULL
-           AND (
-             c.id IN (SELECT DISTINCT customer_id FROM winners WHERE customer_id IS NOT NULL)
-             OR COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), '')) IN (
-               SELECT DISTINCT COALESCE(NULLIF(TRIM(w.loan_number), ''), NULLIF(TRIM(w_c.loan_number), ''), NULLIF(TRIM(w_cc.loan_number), ''))
-               FROM winners w
-               JOIN customers w_c ON w.customer_id = w_c.id
-               LEFT JOIN customer_coupons w_cc ON w.coupon_id = w_cc.coupon_id
-               WHERE COALESCE(NULLIF(TRIM(w.loan_number), ''), NULLIF(TRIM(w_c.loan_number), ''), NULLIF(TRIM(w_cc.loan_number), '')) IS NOT NULL
-             )
-           )
+           AND ${IS_PREVIOUS_WINNER_SQL}
          THEN COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), ''))
          ELSE NULL 
        END) AS previously_excluded_winners
@@ -1730,15 +1768,7 @@ export async function previewDrawScope(
        WHERE c.is_disqualified = FALSE
          AND ${scopeCond.whereSql}
          AND COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), '')) IS NOT NULL
-         AND cc.customer_id NOT IN (SELECT DISTINCT customer_id FROM winners WHERE customer_id IS NOT NULL)
-         AND cc.coupon_id NOT IN (SELECT coupon_id FROM winners)
-         AND COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), '')) NOT IN (
-           SELECT DISTINCT COALESCE(NULLIF(TRIM(w.loan_number), ''), NULLIF(TRIM(w_c.loan_number), ''), NULLIF(TRIM(w_cc.loan_number), ''))
-           FROM winners w
-           JOIN customers w_c ON w.customer_id = w_c.id
-           LEFT JOIN customer_coupons w_cc ON w.coupon_id = w_cc.coupon_id
-           WHERE COALESCE(NULLIF(TRIM(w.loan_number), ''), NULLIF(TRIM(w_c.loan_number), ''), NULLIF(TRIM(w_cc.loan_number), '')) IS NOT NULL
-         )
+         AND ${NOT_PREVIOUS_WINNER_SQL}
        ORDER BY c.name ASC, cc.coupon_id ASC
        LIMIT 1000`,
       scopeCond.params
@@ -1897,15 +1927,7 @@ export async function getScopeParticipants(
      WHERE c.is_disqualified = FALSE
        AND ${scopeCond.whereSql}
        AND COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), '')) IS NOT NULL
-       AND cc.customer_id NOT IN (SELECT DISTINCT customer_id FROM winners WHERE customer_id IS NOT NULL)
-       AND cc.coupon_id NOT IN (SELECT coupon_id FROM winners)
-       AND COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), '')) NOT IN (
-         SELECT DISTINCT COALESCE(NULLIF(TRIM(w.loan_number), ''), NULLIF(TRIM(w_c.loan_number), ''), NULLIF(TRIM(w_cc.loan_number), ''))
-         FROM winners w
-         JOIN customers w_c ON w.customer_id = w_c.id
-         LEFT JOIN customer_coupons w_cc ON w.coupon_id = w_cc.coupon_id
-         WHERE COALESCE(NULLIF(TRIM(w.loan_number), ''), NULLIF(TRIM(w_c.loan_number), ''), NULLIF(TRIM(w_cc.loan_number), '')) IS NOT NULL
-       )
+       AND ${NOT_PREVIOUS_WINNER_SQL}
      ORDER BY c.name ASC, cc.coupon_id ASC`,
     scopeCond.params
   );
@@ -2041,6 +2063,7 @@ export async function createDrawBatch(
   const lockKey = `dhanlakshmi_draw_batch_${drawLevel}_${scopeId}`;
   const lockConn = await pool.getConnection();
   let lockAcquired = false;
+  let globalLockHeld = false;
 
   try {
     const [lockRes]: any = await lockConn.query('SELECT GET_LOCK(?, 15) AS locked', [lockKey]);
@@ -2136,7 +2159,9 @@ export async function createDrawBatch(
       throw new Error('No eligible participants found for this draw (all previous winners or no customer coupons).');
     }
 
-    // 5. Begin Atomic Transaction
+    // 5. Begin Atomic Transaction under the GLOBAL draw lock (exclusion read + insert are consistent)
+    await acquireGlobalDrawLock(lockConn);
+    globalLockHeld = true;
     const connection = await pool.getConnection();
     try {
       await connection.beginTransaction();
@@ -2193,15 +2218,7 @@ export async function createDrawBatch(
          WHERE c.is_disqualified = FALSE
            AND ${scopeCond.whereSql}
            AND COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), '')) IS NOT NULL
-           AND cc.customer_id NOT IN (SELECT DISTINCT customer_id FROM winners WHERE customer_id IS NOT NULL)
-           AND cc.coupon_id NOT IN (SELECT coupon_id FROM winners)
-           AND COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), '')) NOT IN (
-             SELECT DISTINCT COALESCE(NULLIF(TRIM(w.loan_number), ''), NULLIF(TRIM(w_c.loan_number), ''), NULLIF(TRIM(w_cc.loan_number), ''))
-             FROM winners w
-             JOIN customers w_c ON w.customer_id = w_c.id
-             LEFT JOIN customer_coupons w_cc ON w.coupon_id = w_cc.coupon_id
-             WHERE COALESCE(NULLIF(TRIM(w.loan_number), ''), NULLIF(TRIM(w_c.loan_number), ''), NULLIF(TRIM(w_cc.loan_number), '')) IS NOT NULL
-           )`,
+           AND ${NOT_PREVIOUS_WINNER_SQL}`,
         scopeCond.params
       );
 
@@ -2320,10 +2337,11 @@ export async function createDrawBatch(
         prizeQuantityUsed.set(slot.prize_id, (prizeQuantityUsed.get(slot.prize_id) || 0) + 1);
       }
 
-      await connection.query(
+      await insertWinnerRowsOrFail(
+        connection,
         `INSERT INTO winners (customer_id, retailer_id, coupon_id, prize_id, batch_id, reveal_order, announced, loan_number)
          VALUES ?`,
-        [winnersToInsert]
+        winnersToInsert
       );
 
       // Store cryptographic draw verification proof atomically inside the SAME transaction
@@ -2407,8 +2425,15 @@ export async function createDrawBatch(
       throw err;
     } finally {
       connection.release();
+      if (globalLockHeld) {
+        await releaseGlobalDrawLock(lockConn);
+        globalLockHeld = false;
+      }
     }
   } finally {
+    if (globalLockHeld) {
+      await releaseGlobalDrawLock(lockConn);
+    }
     if (lockAcquired) {
       await lockConn.query('SELECT RELEASE_LOCK(?)', [lockKey]).catch(() => {});
     }
@@ -2462,6 +2487,7 @@ export async function executeCompleteDrawBatch(
   const lockKey = `dhanlakshmi_draw_batch_${drawLevel}_${scopeId}`;
   const lockConn = await pool.getConnection();
   let lockAcquired = false;
+  let globalLockHeld = false;
 
   try {
     const [lockRes]: any = await lockConn.query('SELECT GET_LOCK(?, 15) AS locked', [lockKey]);
@@ -2610,7 +2636,9 @@ export async function executeCompleteDrawBatch(
       );
     }
 
-    // 6. Begin Atomic Transaction
+    // 6. Begin Atomic Transaction under the GLOBAL draw lock (exclusion read + insert are consistent)
+    await acquireGlobalDrawLock(lockConn);
+    globalLockHeld = true;
     const connection = await pool.getConnection();
     try {
       await connection.beginTransaction();
@@ -2666,15 +2694,7 @@ export async function executeCompleteDrawBatch(
          WHERE c.is_disqualified = FALSE
            AND ${scopeCond.whereSql}
            AND COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), '')) IS NOT NULL
-           AND cc.customer_id NOT IN (SELECT DISTINCT customer_id FROM winners WHERE customer_id IS NOT NULL)
-           AND cc.coupon_id NOT IN (SELECT coupon_id FROM winners)
-           AND COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), '')) NOT IN (
-             SELECT DISTINCT COALESCE(NULLIF(TRIM(w.loan_number), ''), NULLIF(TRIM(w_c.loan_number), ''), NULLIF(TRIM(w_cc.loan_number), ''))
-             FROM winners w
-             JOIN customers w_c ON w.customer_id = w_c.id
-             LEFT JOIN customer_coupons w_cc ON w.coupon_id = w_cc.coupon_id
-             WHERE COALESCE(NULLIF(TRIM(w.loan_number), ''), NULLIF(TRIM(w_c.loan_number), ''), NULLIF(TRIM(w_cc.loan_number), '')) IS NOT NULL
-           )`,
+           AND ${NOT_PREVIOUS_WINNER_SQL}`,
         scopeCond.params
       );
 
@@ -2805,10 +2825,11 @@ export async function executeCompleteDrawBatch(
         prizeQuantityUsed.set(slot.prize_id, (prizeQuantityUsed.get(slot.prize_id) || 0) + 1);
       }
 
-      await connection.query(
+      await insertWinnerRowsOrFail(
+        connection,
         `INSERT INTO winners (customer_id, retailer_id, coupon_id, prize_id, batch_id, reveal_order, announced, loan_number)
          VALUES ?`,
-        [winnersToInsert]
+        winnersToInsert
       );
 
       // Store cryptographic draw verification proof atomically inside the SAME transaction
@@ -2909,8 +2930,15 @@ export async function executeCompleteDrawBatch(
       throw err;
     } finally {
       connection.release();
+      if (globalLockHeld) {
+        await releaseGlobalDrawLock(lockConn);
+        globalLockHeld = false;
+      }
     }
   } finally {
+    if (globalLockHeld) {
+      await releaseGlobalDrawLock(lockConn);
+    }
     if (lockAcquired) {
       await lockConn.query('SELECT RELEASE_LOCK(?)', [lockKey]).catch(() => {});
     }
@@ -3598,21 +3626,13 @@ export async function getScopePrizes(
            COUNT(DISTINCT CASE 
              WHEN c.id IS NOT NULL
                AND COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), '')) IS NOT NULL
-               AND c.id NOT IN (SELECT DISTINCT customer_id FROM winners WHERE customer_id IS NOT NULL)
-               AND cc.coupon_id NOT IN (SELECT coupon_id FROM winners)
-               AND COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), '')) NOT IN (
-                 SELECT DISTINCT COALESCE(NULLIF(TRIM(w.loan_number), ''), NULLIF(TRIM(w_c.loan_number), ''), NULLIF(TRIM(w_cc.loan_number), ''))
-                 FROM winners w
-                 JOIN customers w_c ON w.customer_id = w_c.id
-                 LEFT JOIN customer_coupons w_cc ON w.coupon_id = w_cc.coupon_id
-                 WHERE COALESCE(NULLIF(TRIM(w.loan_number), ''), NULLIF(TRIM(w_c.loan_number), ''), NULLIF(TRIM(w_cc.loan_number), '')) IS NOT NULL
-               )
+               AND ${NOT_PREVIOUS_WINNER_SQL}
              THEN COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), ''))
              ELSE NULL 
            END) AS eligible_unique_customers,
            COUNT(DISTINCT CASE 
-             WHEN c.id IN (SELECT DISTINCT customer_id FROM winners WHERE customer_id IS NOT NULL) 
-             THEN c.id 
+             WHEN c.id IS NOT NULL AND ${IS_PREVIOUS_WINNER_SQL}
+             THEN c.id
              ELSE NULL 
            END) AS previously_excluded_winners
          FROM coupons cou
@@ -3794,15 +3814,7 @@ export async function getScopePrizes(
            COUNT(DISTINCT CASE 
              WHEN c.id IS NOT NULL
                AND COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), '')) IS NOT NULL
-               AND c.id NOT IN (SELECT DISTINCT customer_id FROM winners WHERE customer_id IS NOT NULL)
-               AND cc.coupon_id NOT IN (SELECT coupon_id FROM winners)
-               AND COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), '')) NOT IN (
-                 SELECT DISTINCT COALESCE(NULLIF(TRIM(w.loan_number), ''), NULLIF(TRIM(w_c.loan_number), ''), NULLIF(TRIM(w_cc.loan_number), ''))
-                 FROM winners w
-                 JOIN customers w_c ON w.customer_id = w_c.id
-                 LEFT JOIN customer_coupons w_cc ON w.coupon_id = w_cc.coupon_id
-                 WHERE COALESCE(NULLIF(TRIM(w.loan_number), ''), NULLIF(TRIM(w_c.loan_number), ''), NULLIF(TRIM(w_cc.loan_number), '')) IS NOT NULL
-               )
+               AND ${NOT_PREVIOUS_WINNER_SQL}
              THEN COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), ''))
              ELSE NULL 
            END) AS eligible_unique_customers
@@ -3904,15 +3916,7 @@ export async function getScopePrizes(
            COUNT(DISTINCT CASE 
              WHEN c.id IS NOT NULL
                AND COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), '')) IS NOT NULL
-               AND c.id NOT IN (SELECT DISTINCT customer_id FROM winners WHERE customer_id IS NOT NULL)
-               AND cc.coupon_id NOT IN (SELECT coupon_id FROM winners)
-               AND COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), '')) NOT IN (
-                 SELECT DISTINCT COALESCE(NULLIF(TRIM(w.loan_number), ''), NULLIF(TRIM(w_c.loan_number), ''), NULLIF(TRIM(w_cc.loan_number), ''))
-                 FROM winners w
-                 JOIN customers w_c ON w.customer_id = w_c.id
-                 LEFT JOIN customer_coupons w_cc ON w.coupon_id = w_cc.coupon_id
-                 WHERE COALESCE(NULLIF(TRIM(w.loan_number), ''), NULLIF(TRIM(w_c.loan_number), ''), NULLIF(TRIM(w_cc.loan_number), '')) IS NOT NULL
-               )
+               AND ${NOT_PREVIOUS_WINNER_SQL}
              THEN COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), ''))
              ELSE NULL 
            END) AS eligible_unique_customers
@@ -4007,31 +4011,14 @@ export async function getScopePrizes(
        COUNT(DISTINCT CASE 
          WHEN c.id IS NOT NULL 
            AND COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), '')) IS NOT NULL
-           AND c.id NOT IN (SELECT DISTINCT customer_id FROM winners WHERE customer_id IS NOT NULL)
-           AND cc.coupon_id NOT IN (SELECT coupon_id FROM winners)
-           AND COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), '')) NOT IN (
-             SELECT DISTINCT COALESCE(NULLIF(TRIM(w.loan_number), ''), NULLIF(TRIM(w_c.loan_number), ''), NULLIF(TRIM(w_cc.loan_number), ''))
-             FROM winners w
-             JOIN customers w_c ON w.customer_id = w_c.id
-             LEFT JOIN customer_coupons w_cc ON w.coupon_id = w_cc.coupon_id
-             WHERE COALESCE(NULLIF(TRIM(w.loan_number), ''), NULLIF(TRIM(w_c.loan_number), ''), NULLIF(TRIM(w_cc.loan_number), '')) IS NOT NULL
-           )
+           AND ${NOT_PREVIOUS_WINNER_SQL}
          THEN COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), ''))
          ELSE NULL 
        END) AS eligible_unique_customers,
        COUNT(DISTINCT CASE 
          WHEN c.id IS NOT NULL 
            AND COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), '')) IS NOT NULL
-           AND (
-             c.id IN (SELECT DISTINCT customer_id FROM winners WHERE customer_id IS NOT NULL)
-             OR COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), '')) IN (
-               SELECT DISTINCT COALESCE(NULLIF(TRIM(w.loan_number), ''), NULLIF(TRIM(w_c.loan_number), ''), NULLIF(TRIM(w_cc.loan_number), ''))
-               FROM winners w
-               JOIN customers w_c ON w.customer_id = w_c.id
-               LEFT JOIN customer_coupons w_cc ON w.coupon_id = w_cc.coupon_id
-               WHERE COALESCE(NULLIF(TRIM(w.loan_number), ''), NULLIF(TRIM(w_c.loan_number), ''), NULLIF(TRIM(w_cc.loan_number), '')) IS NOT NULL
-             )
-           )
+           AND ${IS_PREVIOUS_WINNER_SQL}
          THEN COALESCE(NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), ''))
          ELSE NULL 
        END) AS previously_excluded_winners
