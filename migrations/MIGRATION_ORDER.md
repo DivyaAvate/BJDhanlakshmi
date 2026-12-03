@@ -41,6 +41,7 @@ Migrations must be executed in the following sequential order due to foreign key
 | **31** | `20261202_001_phase3_draw_proofs_and_revert_history.up.sql` | `draw_batch_proofs`, `draw_batches.status` (+REVERTED, revert metadata), `winners_reverted` | `draw_batches`, `winners` | Verifiable draw proofs and revert history |
 | **32** | `20261203_001_winner_notifications_pending.up.sql` | `winner_notifications_pending` | None | Queue of BLOCKED/SENT/FAILED winner messages (WINNER_NOTIFICATIONS_ENABLED gate) |
 | **33** | `20261203_002_winners_unique_customer.up.sql` | `winners.uq_winners_customer` (UNIQUE customer_id) | `winners` | One win per customer for the whole campaign. PRE-CHECK: `SELECT customer_id, COUNT(*) FROM winners GROUP BY customer_id HAVING COUNT(*) > 1` must return 0 rows |
+| **34** | `20261203_003_winners_hierarchy_snapshot.up.sql` | `winners` & `winners_reverted` (`location_id`, `bsm_id`, `asm_id`, `rsm_id`, `zsm_id`, `reference_coupon_ids`) | `winners`, `winners_reverted` | Freezes hierarchy mapping & all reference coupon IDs at draw time; backfills existing rows |
 
 ## MariaDB 11.8.9 Compatibility Notes
 1. **Collation Compatibility**: All migrations use standard `utf8mb4` with `utf8mb4_unicode_ci` collation. The MySQL 8 specific `utf8mb4_0900_ai_ci` collation has been eliminated to ensure native execution on MariaDB 11.8.x without Error 1273.
