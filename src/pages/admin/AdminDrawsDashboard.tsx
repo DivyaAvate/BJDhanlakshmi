@@ -1571,11 +1571,10 @@ export function AdminDrawsDashboard() {
                   <button
                     key={lvl}
                     onClick={() => setHistoryLevelFilter(lvl)}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
-                      historyLevelFilter === lvl
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${historyLevelFilter === lvl
                         ? 'bg-[#C79A3B] text-[#0B1F3A] shadow-xs'
                         : 'bg-white/10 text-white/80 hover:bg-white/20'
-                    }`}
+                      }`}
                   >
                     {lvl === 'ALL' ? 'All Levels' : `${lvl}`}
                   </button>
@@ -1618,11 +1617,10 @@ export function AdminDrawsDashboard() {
                 return (
                   <div
                     key={batch.id || batch.batch_id}
-                    className={`bg-white rounded-2xl p-4 sm:p-5 border transition hover:shadow-md flex flex-col md:flex-row md:items-center justify-between gap-4 ${
-                      isLatest
+                    className={`bg-white rounded-2xl p-4 sm:p-5 border transition hover:shadow-md flex flex-col md:flex-row md:items-center justify-between gap-4 ${isLatest
                         ? 'border-[#C79A3B] ring-2 ring-[#C79A3B]/20 bg-gradient-to-r from-amber-50/30 via-white to-white'
                         : 'border-slate-200 hover:border-slate-300'
-                    }`}
+                      }`}
                   >
                     {/* Left Info */}
                     <div className="space-y-2 flex-1 min-w-0">
@@ -2225,8 +2223,8 @@ export function AdminDrawsDashboard() {
                     const label = z.display_label || (isD1
                       ? 'ZSM2 — Diamond1 (Praveen Mishra)'
                       : (z.id === 472 || z.full_name?.toLowerCase().includes('sandip'))
-                      ? 'ZSM Diamond (Sandip Karale)'
-                      : `${z.name} (${z.full_name || 'ZSM'})`);
+                        ? 'ZSM Diamond (Sandip Karale)'
+                        : `${z.name} (${z.full_name || 'ZSM'})`);
                     return (
                       <option key={z.id} value={z.id}>
                         {label}
@@ -2432,8 +2430,8 @@ export function AdminDrawsDashboard() {
                       const revertDisabledReason = b.status === 'FAILED'
                         ? 'Failed draws cannot be reverted'
                         : (b.is_reverted || b.status === 'REVERTED')
-                        ? 'Already reverted'
-                        : 'Not eligible for revert';
+                          ? 'Already reverted'
+                          : 'Not eligible for revert';
 
                       return (
                         <tr key={b.id || b.batch_id}>
@@ -2453,15 +2451,14 @@ export function AdminDrawsDashboard() {
                           </td>
                           <td className="text-center">
                             <span
-                              className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
-                                b.status === 'COMPLETED'
+                              className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${b.status === 'COMPLETED'
                                   ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
                                   : b.status === 'REVERTED'
-                                  ? 'bg-slate-100 text-slate-700 border-slate-300'
-                                  : b.status === 'FAILED'
-                                  ? 'bg-red-50 text-red-800 border-red-200'
-                                  : 'bg-amber-50 text-amber-800 border-amber-200'
-                              }`}
+                                    ? 'bg-slate-100 text-slate-700 border-slate-300'
+                                    : b.status === 'FAILED'
+                                      ? 'bg-red-50 text-red-800 border-red-200'
+                                      : 'bg-amber-50 text-amber-800 border-amber-200'
+                                }`}
                             >
                               {b.status}
                             </span>
@@ -3338,17 +3335,17 @@ export function AdminDrawsDashboard() {
                         {searchQuery !== ''
                           ? 'No Matching Locations'
                           : scopes.length > 0 && scopes.every((s) => s.is_completed)
-                          ? 'All Location Draws Completed'
-                          : 'No Locations Currently Eligible'}
+                            ? 'All Location Draws Completed'
+                            : 'No Locations Currently Eligible'}
                       </h4>
                       <p className="text-xs text-[#6b7280] mt-1.5 leading-relaxed">
                         {searchQuery !== ''
                           ? `No locations match your search query "${searchQuery}".`
                           : scopes.length > 0 && scopes.every((s) => s.is_completed)
-                          ? `All locations for ${selectedLevel} level under this ZSM have successfully completed their official draws.`
-                          : selectedLevel === 'BSM'
-                          ? 'Locations require at least 250 customer-assigned coupons to unlock draw eligibility and must not have already completed that draw.'
-                          : `No scopes currently meet the required customer coupon threshold or all draws for ${selectedLevel} level have been completed.`}
+                            ? `All locations for ${selectedLevel} level under this ZSM have successfully completed their official draws.`
+                            : selectedLevel === 'BSM'
+                              ? 'Locations require at least 250 customer-assigned coupons to unlock draw eligibility and must not have already completed that draw.'
+                              : `No scopes currently meet the required customer coupon threshold or all draws for ${selectedLevel} level have been completed.`}
                       </p>
                     </div>
                     <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
@@ -3377,14 +3374,14 @@ export function AdminDrawsDashboard() {
                               !s.is_completed &&
                               s.customer_assigned_coupons < (s.min_coupons_required || (selectedLevel === 'BSM' ? 250 : 1))
                           ) && (
-                            <button
-                              onClick={() => handleOpenIssueTest()}
-                              className="px-4 py-2.5 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-700 hover:to-indigo-700 text-white rounded-xl text-xs font-bold shadow-md flex items-center gap-2 transition hover:scale-[1.02]"
-                            >
-                              <FlaskConical className="w-4 h-4" />
-                              <span>Issue Test Coupons (Sandbox)</span>
-                            </button>
-                          )}
+                              <button
+                                onClick={() => handleOpenIssueTest()}
+                                className="px-4 py-2.5 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-700 hover:to-indigo-700 text-white rounded-xl text-xs font-bold shadow-md flex items-center gap-2 transition hover:scale-[1.02]"
+                              >
+                                <FlaskConical className="w-4 h-4" />
+                                <span>Issue Test Coupons (Sandbox)</span>
+                              </button>
+                            )}
                         </>
                       )}
                     </div>
@@ -3398,13 +3395,12 @@ export function AdminDrawsDashboard() {
                       return (
                         <div
                           key={scope.scope_id}
-                          className={`ld-card overflow-hidden flex flex-col justify-between ${
-                            hasActiveBatch
+                          className={`ld-card overflow-hidden flex flex-col justify-between ${hasActiveBatch
                               ? 'border-amber-400 ring-2 ring-amber-400/20'
                               : isLocked
-                              ? 'border-red-200 bg-red-50/10'
-                              : 'hover:border-[#cdd2dd] hover:shadow-md'
-                          }`}
+                                ? 'border-red-200 bg-red-50/10'
+                                : 'hover:border-[#cdd2dd] hover:shadow-md'
+                            }`}
                         >
                           {/* Scope Header */}
                           <div className="p-5 pb-3 border-b border-[#e4e7ee]">
@@ -3579,10 +3575,10 @@ export function AdminDrawsDashboard() {
                       {selectedLevel === 'BSM'
                         ? 'BSM · Location-wise Draw'
                         : selectedLevel === 'ASM'
-                        ? 'ASM · Gold Draw'
-                        : selectedLevel === 'RSM'
-                        ? 'RSM · Platinum Draw'
-                        : 'ZSM · Diamond Draw'}
+                          ? 'ASM · Gold Draw'
+                          : selectedLevel === 'RSM'
+                            ? 'RSM · Platinum Draw'
+                            : 'ZSM · Diamond Draw'}
                     </span>
                     <span className="text-xs text-[#6b7280] font-mono">
                       {zsmList.find((z) => z.id === selectedZsmId)?.display_label || zsmList.find((z) => z.id === selectedZsmId)?.name || `ZSM #${selectedZsmId}`}
@@ -3593,19 +3589,19 @@ export function AdminDrawsDashboard() {
                     {selectedLevel === 'BSM'
                       ? 'BSM Prize Catalog'
                       : selectedLevel === 'ASM'
-                      ? 'Gold Draw Prize — Honda Activa'
-                      : selectedLevel === 'RSM'
-                      ? 'Platinum Draw Prize — Alto Car'
-                      : 'Diamond Draw — 117 Grand Prizes'}
+                        ? 'Gold Draw Prize — Honda Activa'
+                        : selectedLevel === 'RSM'
+                          ? 'Platinum Draw Prize — Alto Car'
+                          : 'Diamond Draw — 117 Grand Prizes'}
                   </h3>
                   <p className="text-xs text-[#6b7280] mt-0.5">
                     {selectedLevel === 'BSM'
                       ? 'Select a coupon threshold condition below to view the exact prizes and quantities distributed for that tier.'
                       : selectedLevel === 'ASM'
-                      ? 'Official prize specification and real-time inventory for the ASM Gold Draw.'
-                      : selectedLevel === 'RSM'
-                      ? 'Official prize specification and real-time inventory for the RSM Platinum Draw.'
-                      : 'Complete catalog of all 117 grand prizes grouped by prize tier.'}
+                        ? 'Official prize specification and real-time inventory for the ASM Gold Draw.'
+                        : selectedLevel === 'RSM'
+                          ? 'Official prize specification and real-time inventory for the RSM Platinum Draw.'
+                          : 'Complete catalog of all 117 grand prizes grouped by prize tier.'}
                   </p>
                 </div>
 
@@ -3629,17 +3625,15 @@ export function AdminDrawsDashboard() {
                             key={rule.rule_id || idx}
                             type="button"
                             onClick={() => setBsmSelectedConditionIndex(idx)}
-                            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-2 whitespace-nowrap ${
-                              isSelected
+                            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-2 whitespace-nowrap ${isSelected
                                 ? 'bg-[#1a5fb4] text-white shadow-sm ring-2 ring-[#1a5fb4]/20'
                                 : 'bg-[#f1f3f8] hover:bg-[#e4e7ee] text-[#0f2040]'
-                            }`}
+                              }`}
                           >
                             <span>Condition {idx + 1}: {label}</span>
                             <span
-                              className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold ${
-                                isSelected ? 'bg-white/20 text-white' : 'bg-[#e4e7ee] text-[#6b7280]'
-                              }`}
+                              className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold ${isSelected ? 'bg-white/20 text-white' : 'bg-[#e4e7ee] text-[#6b7280]'
+                                }`}
                             >
                               {rule.total_gifts || rule.prizes?.length || 0} Gifts
                             </span>
@@ -3908,11 +3902,10 @@ export function AdminDrawsDashboard() {
                     <button
                       key={chip.id}
                       onClick={() => setWhyNotFilter(chip.id as any)}
-                      className={`px-3 py-1.5 rounded-xl text-xs font-bold transition whitespace-nowrap ${
-                        whyNotFilter === chip.id
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold transition whitespace-nowrap ${whyNotFilter === chip.id
                           ? 'bg-[#0f2040] text-white shadow-sm'
                           : 'bg-[#f1f3f8] hover:bg-[#e4e7ee] text-[#0f2040]'
-                      }`}
+                        }`}
                     >
                       {chip.label}
                     </button>
@@ -4242,11 +4235,10 @@ export function AdminDrawsDashboard() {
                         key={preset}
                         type="button"
                         onClick={() => setTestCouponsCount(preset)}
-                        className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition ${
-                          testCouponsCount === preset
+                        className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition ${testCouponsCount === preset
                             ? 'bg-purple-600 text-white'
                             : 'bg-[#f1f3f8] hover:bg-[#e4e7ee] text-[#0f2040]'
-                        }`}
+                          }`}
                         disabled={isIssuingTestCoupons}
                       >
                         +{preset}

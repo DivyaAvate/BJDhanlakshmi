@@ -469,10 +469,10 @@ async function runFullHierarchyCycleTest(pool: mysql.Pool) {
     try {
       if (createdBatchIds.length > 0) {
         await pool.query('DELETE FROM winners WHERE batch_id IN (?)', [createdBatchIds]);
-        await pool.query('DELETE FROM winners_reverted WHERE batch_id IN (?)', [createdBatchIds]).catch(() => {});
-        await pool.query('DELETE FROM draw_batch_proofs WHERE batch_id IN (?)', [createdBatchIds]).catch(() => {});
-        await pool.query('DELETE FROM draw_revert_audit_logs WHERE batch_id IN (?)', [createdBatchIds]).catch(() => {});
-        await pool.query('DELETE FROM draw_audits WHERE batch_id IN (?)', [createdBatchIds]).catch(() => {});
+        await pool.query('DELETE FROM winners_reverted WHERE batch_id IN (?)', [createdBatchIds]).catch(() => { });
+        await pool.query('DELETE FROM draw_batch_proofs WHERE batch_id IN (?)', [createdBatchIds]).catch(() => { });
+        await pool.query('DELETE FROM draw_revert_audit_logs WHERE batch_id IN (?)', [createdBatchIds]).catch(() => { });
+        await pool.query('DELETE FROM draw_audits WHERE batch_id IN (?)', [createdBatchIds]).catch(() => { });
         await pool.query('DELETE FROM draw_batches WHERE batch_id IN (?)', [createdBatchIds]);
       }
       if (createdCouponIds.length > 0) {
