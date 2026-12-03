@@ -34,6 +34,7 @@ const TS_SUITES = [
   'tests/one_win_per_customer.test.ts',
   'tests/winner_notifications_gate.test.ts',
   'tests/draw_hardening_rules.test.ts',
+  'tests/server_bundle_not_served.test.ts',
 ];
 
 function readEnvDbUrl() {

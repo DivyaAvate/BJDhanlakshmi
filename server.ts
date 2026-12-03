@@ -78,6 +78,7 @@ import {
   listRevertAuditLogs
 } from "./src/server/drawRevertService";
 import { invalidateDrawListSnapshot, startDrawListSnapshotKeepWarm } from "./src/server/drawListSnapshot";
+import { isServerBundlePath } from "./src/server/staticGuard";
 import {
   getTestCouponAssignmentOverview,
   prepareTestCouponStock,
@@ -11048,6 +11049,11 @@ ${prize.name}`;
     // Production serving
     const distPath = path.join(process.cwd(), 'dist');
     const publicAssetsPath = path.join(process.cwd(), 'public', 'assets');
+    // dist/ also holds the server bundle: never serve dist/server.cjs(.map) as a static file.
+    app.use((req, res, next) => {
+      if (isServerBundlePath(req.path)) return res.status(404).send('Not found');
+      next();
+    });
     if (fs.existsSync(publicAssetsPath)) {
       app.use('/assets', express.static(publicAssetsPath, { maxAge: 0 }));
     }
