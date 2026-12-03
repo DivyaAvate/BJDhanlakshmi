@@ -404,6 +404,15 @@ export function AdminDrawsDashboard() {
   const [loadingUnmapped, setLoadingUnmapped] = useState<boolean>(false);
   const [exportingBatchWinnersExcel, setExportingBatchWinnersExcel] = useState<boolean>(false);
 
+  // Data Issues (excluded missing/junk/conflicting loans) Modal State
+  const [dataIssuesModalOpen, setDataIssuesModalOpen] = useState<boolean>(false);
+  const [dataIssuesList, setDataIssuesList] = useState<any[]>([]);
+  const [dataIssuesSummary, setDataIssuesSummary] = useState<Record<string, number> | null>(null);
+  const [dataIssuesTypeFilter, setDataIssuesTypeFilter] = useState<string>('ALL');
+  const [dataIssuesSearch, setDataIssuesSearch] = useState<string>('');
+  const [loadingDataIssues, setLoadingDataIssues] = useState<boolean>(false);
+  const [exportingDataIssuesExcel, setExportingDataIssuesExcel] = useState<boolean>(false);
+
   // Why Not Eligible Modal State
   const [whyNotEligibleOpen, setWhyNotEligibleOpen] = useState<boolean>(false);
   const [whyNotFilter, setWhyNotFilter] = useState<'ALL' | 'BELOW_THRESHOLD' | 'COMPLETED' | 'OTHER'>('ALL');
@@ -925,6 +934,73 @@ export function AdminDrawsDashboard() {
     }
   };
 
+  const handleOpenDataIssuesModal = async (typeFilter = 'ALL') => {
+    setDataIssuesModalOpen(true);
+    setDataIssuesTypeFilter(typeFilter);
+    setLoadingDataIssues(true);
+    try {
+      const token = getAuthToken();
+      const res = await fetch(
+        `/api/draw/data-issues?drawLevel=ZSM&zsmId=${selectedZsmId}&limit=1000`,
+        { headers: { Authorization: `Bearer ${token}` } }
+      );
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setDataIssuesList(data.issues || []);
+        setDataIssuesSummary(data.summary || null);
+      } else {
+        setDataIssuesList([]);
+        setDataIssuesSummary(null);
+      }
+    } catch (err) {
+      console.error('Error fetching draw data issues:', err);
+      setDataIssuesList([]);
+    } finally {
+      setLoadingDataIssues(false);
+    }
+  };
+
+  const handleExportDataIssuesExcel = async () => {
+    if (dataIssuesList.length === 0) return;
+    setExportingDataIssuesExcel(true);
+    try {
+      const filename = buildExportFilename('Draw_Data_Issues', `ZSM_${selectedZsmId}`);
+      const rows = dataIssuesList.map((i: any, idx: number) => [
+        idx + 1,
+        i.type,
+        i.loan_number || '(Missing)',
+        (i.customer_names || i.customer_ids || []).join(', '),
+        (i.retailer_names || i.retailer_ids || []).join(', '),
+        (i.location_names || i.location_ids || []).join(', '),
+        (i.bsm_names || i.bsm_ids || []).join(', '),
+        (i.coupon_ids || []).join(', '),
+        i.detail || ''
+      ]);
+      await exportToExcel({
+        filename,
+        sheetName: 'Data Issues',
+        title: `B.J. DHANLAKSHMI MAHAEVENTS — EXCLUDED DRAW DATA ISSUES (ZSM #${selectedZsmId})`,
+        subtitle: `Never drawn, never silently fixed. Total issues: ${dataIssuesList.length}`,
+        columns: [
+          { header: '#', width: 6, align: 'center' },
+          { header: 'Issue Type', width: 28 },
+          { header: 'Loan Number', width: 18 },
+          { header: 'Customers', width: 26 },
+          { header: 'Retailers', width: 26 },
+          { header: 'Locations', width: 22 },
+          { header: 'BSMs', width: 22 },
+          { header: 'Coupon IDs', width: 32 },
+          { header: 'Detail', width: 42 },
+        ],
+        rows,
+      });
+    } catch (err: any) {
+      alert(err?.message || 'Failed to export data issues');
+    } finally {
+      setExportingDataIssuesExcel(false);
+    }
+  };
+
   const handleExportBatchWinnersExcel = async () => {
     if (!selectedWinnersBatch || batchWinnersList.length === 0) return;
     setExportingBatchWinnersExcel(true);
@@ -941,7 +1017,11 @@ export function AdminDrawsDashboard() {
         w.coupon_id || '—',
         w.prize_name || '—',
         w.shop_name || '—',
-        w.location_name || selectedWinnersBatch.scope_name || '—',
+        w.winner_location_name || w.location_name || selectedWinnersBatch.scope_name || '—',
+        w.bsm_name || '—',
+        w.asm_name || '—',
+        w.rsm_name || '—',
+        w.zsm_name || '—',
         batchId,
         candidatesHash,
         winnersHash
@@ -960,6 +1040,10 @@ export function AdminDrawsDashboard() {
           { header: 'Prize Won', width: 22 },
           { header: 'Retailer / Shop', width: 24 },
           { header: 'Location', width: 20 },
+          { header: 'BSM', width: 20 },
+          { header: 'ASM', width: 20 },
+          { header: 'RSM', width: 20 },
+          { header: 'ZSM', width: 20 },
           { header: 'Batch ID', width: 28, align: 'center' },
           { header: 'Candidates Hash (SHA-256)', width: 40 },
           { header: 'Winners Hash (SHA-256)', width: 40 }
@@ -2862,6 +2946,16 @@ export function AdminDrawsDashboard() {
                       </span>
                     </button>
                   )}
+
+                  <button
+                    type="button"
+                    onClick={() => handleOpenDataIssuesModal('ALL')}
+                    className="inline-flex items-center gap-1.5 text-xs font-bold text-red-900 bg-red-50 hover:bg-red-100/80 border border-red-200 px-3 py-1.5 rounded-full transition"
+                    title="Inspect excluded loans (junk, missing, or conflicting customer/retailer/branch mappings)"
+                  >
+                    <AlertCircle className="w-3.5 h-3.5 text-red-600 shrink-0" />
+                    <span>Data Issues</span>
+                  </button>
                 </div>
               </div>
 
@@ -3295,13 +3389,8 @@ export function AdminDrawsDashboard() {
                                   </td>
                                   <td className="py-3 px-4 text-right">
                                     <span className="font-mono font-bold text-xs bg-[#f1f3f8] px-2 py-1 rounded text-[#0f2040] whitespace-nowrap">
-                                      Coupons: {p.coupon_count ?? p.coupons_count}
+                                      Coupons (ref): {p.coupon_count ?? p.coupons_count}
                                     </span>
-                                    {typeof p.chance_percentage === 'number' && (
-                                      <span className="block text-[10px] text-[#6b7280] font-mono mt-0.5">
-                                        {p.chance_percentage}% weight
-                                      </span>
-                                    )}
                                   </td>
                                 </tr>
                               ))}
@@ -4413,6 +4502,141 @@ export function AdminDrawsDashboard() {
                     </table>
                   </div>
                 )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Data Issues Diagnostic & Export Modal */}
+        {dataIssuesModalOpen && (
+          <div
+            className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
+            onClick={() => setDataIssuesModalOpen(false)}
+          >
+            <div
+              className="bg-white rounded-3xl shadow-2xl max-w-5xl w-full max-h-[85vh] overflow-hidden border border-[#e4e7ee] flex flex-col"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="p-5 border-b border-[#e4e7ee] flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-red-50/70">
+                <div>
+                  <h3 className="text-lg font-black text-red-950">
+                    Draw Data Issues — Excluded Loans (ZSM #{selectedZsmId})
+                  </h3>
+                  <p className="text-xs text-red-800 mt-0.5">
+                    Loans with missing numbers, non-matching formats, or conflicting customer/retailer/branch mappings are excluded from every draw and never silently fixed.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <AdminExcelExportButton
+                    onClick={handleExportDataIssuesExcel}
+                    loading={exportingDataIssuesExcel}
+                    disabled={dataIssuesList.length === 0}
+                    size="sm"
+                    label="Export Issues"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setDataIssuesModalOpen(false)}
+                    className="p-2 rounded-xl text-slate-500 hover:text-slate-900 hover:bg-white transition"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+              </div>
+
+              {dataIssuesSummary && (
+                <div className="px-5 py-3 bg-[#f8f9fc] border-b border-[#e4e7ee] flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex flex-wrap gap-1.5">
+                    {[
+                      ['ALL', `All (${dataIssuesSummary.total_issues || 0})`],
+                      ['CONFLICT_MULTIPLE_CUSTOMERS', `Multi-Customer (${dataIssuesSummary.CONFLICT_MULTIPLE_CUSTOMERS || 0})`],
+                      ['CONFLICT_MULTIPLE_RETAILERS', `Multi-Retailer (${dataIssuesSummary.CONFLICT_MULTIPLE_RETAILERS || 0})`],
+                      ['CONFLICT_MULTIPLE_BRANCHES', `Multi-Branch (${dataIssuesSummary.CONFLICT_MULTIPLE_BRANCHES || 0})`],
+                      ['JUNK_LOAN_NUMBER', `Junk Loan (${dataIssuesSummary.JUNK_LOAN_NUMBER || 0})`],
+                      ['MISSING_LOAN_NUMBER', `Missing Loan (${dataIssuesSummary.MISSING_LOAN_NUMBER || 0})`],
+                    ].map(([code, label]) => (
+                      <button
+                        key={code}
+                        type="button"
+                        onClick={() => setDataIssuesTypeFilter(code)}
+                        className={`px-2.5 py-1 rounded-lg font-bold transition ${
+                          dataIssuesTypeFilter === code
+                            ? 'bg-[#0f2040] text-white'
+                            : 'bg-white border border-[#e4e7ee] text-[#0f2040] hover:bg-slate-100'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  <input
+                    type="text"
+                    value={dataIssuesSearch}
+                    onChange={(e) => setDataIssuesSearch(e.target.value)}
+                    placeholder="Filter loan / coupon..."
+                    className="px-3 py-1 border border-[#e4e7ee] rounded-lg text-xs text-[#0f2040] bg-white"
+                  />
+                </div>
+              )}
+
+              <div className="flex-1 overflow-y-auto p-5">
+                {loadingDataIssues ? (
+                  <div className="py-12 text-center text-xs text-slate-500">
+                    <RotateCw className="w-6 h-6 animate-spin mx-auto mb-2 text-red-600" />
+                    Scanning draw pool for conflicts and invalid loan numbers...
+                  </div>
+                ) : (() => {
+                  const rows = dataIssuesList.filter((i: any) => {
+                    if (dataIssuesTypeFilter !== 'ALL' && i.type !== dataIssuesTypeFilter) return false;
+                    if (dataIssuesSearch.trim()) {
+                      const q = dataIssuesSearch.trim().toLowerCase();
+                      return (
+                        String(i.loan_number || '').toLowerCase().includes(q) ||
+                        String(i.detail || '').toLowerCase().includes(q) ||
+                        (i.coupon_ids || []).some((c: string) => c.toLowerCase().includes(q))
+                      );
+                    }
+                    return true;
+                  });
+                  if (rows.length === 0) {
+                    return (
+                      <p className="py-8 text-center text-sm text-slate-600">
+                        No excluded data issues match this filter.
+                      </p>
+                    );
+                  }
+                  return (
+                    <div className="overflow-x-auto border border-[#e4e7ee] rounded-xl">
+                      <table className="ld-table text-xs">
+                        <thead>
+                          <tr>
+                            <th>Type</th>
+                            <th>Loan Number</th>
+                            <th>Customers</th>
+                            <th>Retailers / Locations</th>
+                            <th>Coupons</th>
+                            <th>Detail</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {rows.slice(0, 250).map((issue: any, idx: number) => (
+                            <tr key={`${issue.type}-${issue.loan_number || idx}-${idx}`}>
+                              <td className="font-mono font-bold text-red-700 whitespace-nowrap">{issue.type}</td>
+                              <td className="font-mono font-bold text-[#0f2040]">{issue.loan_number || '(Missing)'}</td>
+                              <td>{(issue.customer_names || issue.customer_ids || []).join(', ') || '—'}</td>
+                              <td>
+                                <div>{(issue.retailer_names || issue.retailer_ids || []).join(', ') || '—'}</div>
+                                <div className="text-[11px] text-[#6b7280]">{(issue.location_names || []).join(', ')}</div>
+                              </td>
+                              <td className="font-mono">{(issue.coupon_ids || []).slice(0, 3).join(', ')}{(issue.coupon_ids || []).length > 3 ? ` +${issue.coupon_ids.length - 3}` : ''}</td>
+                              <td className="text-slate-700">{issue.detail}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  );
+                })()}
               </div>
             </div>
           </div>

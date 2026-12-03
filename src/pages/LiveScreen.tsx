@@ -22,6 +22,7 @@ import {
 import Confetti from '../components/draw/Confetti';
 import SpinWheel, { WheelSegment } from '../components/draw/SpinWheel';
 import GoldenAmbientParticles from '../components/draw/GoldenAmbientParticles';
+import { maskMobile } from '../utils/maskMobile';
 import {
   getActiveSession,
   parseJwtPayload,
@@ -1110,9 +1111,7 @@ export default function LiveScreen() {
                     <div className="flex items-center gap-1.5">
                       <span className="text-[#F5D77F] font-bold">Mobile:</span>
                       <span className="font-mono font-black text-[#FFFDD0]">
-                        {spotlightWinner.customer_mobile.replace(/\D/g, '').length >= 4
-                          ? `+91 ******${spotlightWinner.customer_mobile.replace(/\D/g, '').slice(-4)}`
-                          : spotlightWinner.customer_mobile}
+                        {maskMobile(spotlightWinner.customer_mobile)}
                       </span>
                     </div>
                   )}

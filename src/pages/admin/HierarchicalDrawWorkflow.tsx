@@ -79,6 +79,7 @@ export interface WorkflowStatus {
     completedCount: number;
     pendingLocations: LocationItem[];
     completedLocations: LocationItem[];
+    eligibleLocations?: LocationItem[];
     allLocations: LocationItem[];
   };
   asm: {
@@ -736,8 +737,14 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
     );
   }
 
-  // Pending list for active level
+  // Pending & dropdown items for active level (BSM shows all eligible locations including completed)
   const pendingItems: any[] = getPendingForLevel(status, activeLevel);
+  const dropdownItems: any[] =
+    activeLevel === 'BSM'
+      ? (status?.bsm?.eligibleLocations && status.bsm.eligibleLocations.length > 0
+          ? status.bsm.eligibleLocations
+          : [...(status?.bsm?.pendingLocations || []), ...(status?.bsm?.completedLocations || [])])
+      : pendingItems;
   const selectedItem =
     pendingItems.find((item) => getIdForLevelItem(item, activeLevel) === selectedScopeId) || pendingItems[0] || null;
 
@@ -1206,15 +1213,17 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                         onChange={(e) => setSelectedScopeId(Number(e.target.value))}
                         className="w-full bg-[#0a121e] border-2 border-amber-500/40 focus:border-amber-400 rounded-2xl px-4 py-3 text-white font-bold text-sm sm:text-base focus:outline-none cursor-pointer"
                       >
-                        {pendingItems.map((item) => {
+                        {dropdownItems.map((item) => {
                           const id = getIdForLevelItem(item, activeLevel);
                           const name = getNameForLevelItem(item, activeLevel);
                           const bsmTag = activeLevel === 'BSM' && item.bsm_name ? ` — BSM: ${item.bsm_name}` : '';
-                          const prog = item.active_batch
-                            ? ` [In Progress: ${item.active_batch.revealed_winners_count}/${item.active_batch.total_winners_count} Declared]`
-                            : ` — ${item.total_gifts} Gifts`;
+                          const prog = item.is_completed
+                            ? ` — Completed (${item.total_gifts} Gifts)`
+                            : item.active_batch
+                              ? ` [In Progress: ${item.active_batch.revealed_winners_count}/${item.active_batch.total_winners_count} Declared]`
+                              : ` — ${item.total_gifts} Gifts`;
                           return (
-                            <option key={id} value={id}>
+                            <option key={id} value={id} disabled={Boolean(item.is_completed)}>
                               {name}
                               {bsmTag} — {item.customer_assigned_coupons} Coupons
                               {prog}
