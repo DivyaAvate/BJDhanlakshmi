@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import {
   Trophy,
   CheckCircle2,
@@ -364,6 +364,24 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
       })
       .catch(() => setPopupPrizesPreview([]));
   }, [operator, showLocationPopup, selectedScopeId, activeLevel]);
+
+  // Missing/insufficient ZSM allocation for the selected scope. The server refuses to start such a
+  // draw anyway; this keeps START DRAW disabled while the error is on screen.
+  const allocationError = useMemo(() => {
+    const short = popupPrizesPreview.filter(
+      (p: any) =>
+        Boolean(p.missing_allocation) ||
+        Number(p.remaining_quantity ?? p.available_quantity ?? 0) < Number(p.quantity || 1)
+    );
+    if (short.length === 0) return '';
+    const list = short
+      .map(
+        (p: any) =>
+          `${p.name} (need ${Number(p.quantity || 1)}, allocated ${Number(p.remaining_quantity ?? p.available_quantity ?? 0)})`
+      )
+      .join(', ');
+    return `Missing/insufficient ZSM prize allocation for ${list}. Import approved allocations in zsm_prize_inventory before starting.`;
+  }, [popupPrizesPreview]);
 
   // --- HANDLE SIMPLE KEY ACCESS (START123 ONLY) ---
   const handleEnterDraw = async (e: React.FormEvent) => {
@@ -1287,31 +1305,10 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                                 </span>
                               )}
                             </div>
-                            {popupPrizesPreview.some(
-                              (p: any) =>
-                                Boolean(p.missing_allocation) ||
-                                Number(p.remaining_quantity ?? p.available_quantity ?? 0) < Number(p.quantity || 1)
-                            ) && (
+                            {allocationError && (
                               <div className="p-2.5 bg-red-950/50 border border-red-500/40 rounded-xl text-red-200 text-xs flex items-start gap-2">
                                 <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
-                                <span>
-                                  Missing/insufficient ZSM prize allocation for{' '}
-                                  {popupPrizesPreview
-                                    .filter(
-                                      (p: any) =>
-                                        Boolean(p.missing_allocation) ||
-                                        Number(p.remaining_quantity ?? p.available_quantity ?? 0) <
-                                          Number(p.quantity || 1)
-                                    )
-                                    .map(
-                                      (p: any) =>
-                                        `${p.name} (need ${Number(p.quantity || 1)}, allocated ${Number(
-                                          p.remaining_quantity ?? p.available_quantity ?? 0
-                                        )})`
-                                    )
-                                    .join(', ')}
-                                  . Import approved allocations in zsm_prize_inventory before starting.
-                                </span>
+                                <span>{allocationError}</span>
                               </div>
                             )}
                           </div>
@@ -1350,8 +1347,9 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                     <button
                       type="button"
                       onClick={handleStartSelectedDraw}
-                      disabled={startingBatch || !selectedItem}
-                      className="w-full py-3.5 px-6 rounded-2xl font-black text-slate-950 bg-gradient-to-r from-amber-400 via-amber-300 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-base shadow-xl shadow-amber-500/25 disabled:opacity-50 cursor-pointer flex items-center justify-center gap-2"
+                      disabled={startingBatch || !selectedItem || Boolean(allocationError)}
+                      title={allocationError || undefined}
+                      className="w-full py-3.5 px-6 rounded-2xl font-black text-slate-950 bg-gradient-to-r from-amber-400 via-amber-300 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-base shadow-xl shadow-amber-500/25 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer flex items-center justify-center gap-2"
                     >
                       {startingBatch ? (
                         <>

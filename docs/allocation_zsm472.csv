@@ -1,0 +1,30 @@
+# ZSM 472 (Diamond / Sandip karale) prize allocation — APPROVED per business PDF (BSM tier composition 25/51/71/141/201 + Activa x1 per ASM + Alto x1 per RSM + 117-gift ZSM list).
+# Computed 2026-12-03 on dhanlakshmi_live_local: 102 eligible BSM locations (45 x 250-tier, 41 x 500, 14 x 1000, 2 x 2000, 0 x 3000), 16 active ASMs, 6 active RSMs.
+# Tiers can move if more coupons are assigned before the draw; buffer_10pct is informational only and ignored by the importer.
+# Validate: $env:DOTENV_CONFIG_PATH=".env.live-local"; npx tsx scripts/import-zsm-allocation.ts docs/allocation_zsm472.csv   (add --apply to write)
+zsm_id,prize_id,prize_name,allocated_quantity,levels_used,buffer_10pct
+472,42,Thar,1,ZSM,2
+472,44,Alto,6,RSM,7
+472,46,Cooler,104,BSM,115
+472,47,Electric Bike,18,BSM,20
+472,48,Fridge,5,ZSM,6
+472,49,Wall Clock,2156,BSM,2372
+472,50,Iron,1019,BSM,1121
+472,51,Dinner Set,163,BSM,180
+472,52,Silver Coin,163,BSM,180
+472,53,Gas Shegadi,104,BSM,115
+472,54,Induction,104,BSM,115
+472,56,Mixer,104,BSM,115
+472,57,Home Theatre,104,BSM,115
+472,58,Table Fan,104,BSM,115
+472,59,RO (water Purifier),5,ZSM,6
+472,60,Shilai Machine,5,ZSM,6
+472,61,Infrared Chulha,10,ZSM,11
+472,62,Sheti Fawarni Pump,15,ZSM,17
+472,63,OTG Oven,56,ZSM,62
+472,64,Cycle,349,BSM,384
+472,65,Mobile,5,ZSM,6
+472,66,Washing Machine,5,ZSM,6
+472,67,43 Inch TV,5,ZSM,6
+472,68,1 Gram Gold,5,ZSM,6
+472,70,Honda Activa,16,ASM,18

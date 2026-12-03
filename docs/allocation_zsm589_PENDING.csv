@@ -1,0 +1,30 @@
+# ZSM 589 (Diamond1 / Praveen mishra) prize allocation — PENDING BUSINESS CONFIRMATION. The PDF only covers ZSM 472; the same composition is assumed here (no 3000 tier: 2000+ = 141).
+# DO NOT --apply until business confirms. Combined 472+589 need exceeds global prizes.total_quantity for Alto, Activa, Cycle, Iron, Dinner Set, Silver Coin and the 134-stock BSM prizes, so the importer will reject it as-is.
+# Computed 2026-12-03 on dhanlakshmi_live_local: 77 eligible BSM locations (46 x 250-tier, 24 x 500, 7 x 1000, 0 x 2000+), 15 active ASMs, 5 active RSMs.
+# Validate: $env:DOTENV_CONFIG_PATH=".env.live-local"; npx tsx scripts/import-zsm-allocation.ts docs/allocation_zsm589_PENDING.csv
+zsm_id,prize_id,prize_name,allocated_quantity,levels_used,buffer_10pct
+589,42,Thar,1,ZSM,2
+589,44,Alto,5,RSM,6
+589,46,Cooler,77,BSM,85
+589,47,Electric Bike,7,BSM,8
+589,48,Fridge,5,ZSM,6
+589,49,Wall Clock,1281,BSM,1410
+589,50,Iron,672,BSM,740
+589,51,Dinner Set,108,BSM,119
+589,52,Silver Coin,108,BSM,119
+589,53,Gas Shegadi,77,BSM,85
+589,54,Induction,77,BSM,85
+589,56,Mixer,77,BSM,85
+589,57,Home Theatre,77,BSM,85
+589,58,Table Fan,77,BSM,85
+589,59,RO (water Purifier),5,ZSM,6
+589,60,Shilai Machine,5,ZSM,6
+589,61,Infrared Chulha,10,ZSM,11
+589,62,Sheti Fawarni Pump,15,ZSM,17
+589,63,OTG Oven,56,ZSM,62
+589,64,Cycle,233,BSM,257
+589,65,Mobile,5,ZSM,6
+589,66,Washing Machine,5,ZSM,6
+589,67,43 Inch TV,5,ZSM,6
+589,68,1 Gram Gold,5,ZSM,6
+589,70,Honda Activa,15,ASM,17
