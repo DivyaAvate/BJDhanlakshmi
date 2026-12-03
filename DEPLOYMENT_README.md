@@ -235,6 +235,7 @@ Perform these verification checks immediately after restart:
   - Verify organizer signature image (`Mr. Uttam Sukhdev Bhagat`) renders in FIRST PARTY section.
   - Click "Download Agreement Copy" and verify the 4-page PDF contains all 16 clauses and genuine signatures on Page 1 and Page 4.
   - Verify agreement checkbox toggles registration submission button.
+- [ ] **MANDATORY — Admin password hashing:** Run `hash-admin-passwords.ts` on production right after deploying, or all admins will be locked out. Steps: [docs/PRODUCTION_ROLLOUT.md](docs/PRODUCTION_ROLLOUT.md).
 - [ ] **Admin Authentication:** Visit `/admin` — login functions and dashboard loads.
 - [ ] **Live Screen Security:**
   - Visit `/live-screen` in incognito — verify unauthorized access is blocked / admin gate is enforced.
