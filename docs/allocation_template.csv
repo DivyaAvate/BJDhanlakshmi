@@ -1,0 +1,55 @@
+# Per-ZSM prize allocation template (DRAW_RULES.md §10). Fill allocated_quantity ONLY from the approved allocation sheet.
+# Empty allocated_quantity = row skipped (existing allocation untouched). levels_used / current_allocated are informational and ignored by the importer.
+# Validate:  npx tsx scripts/import-zsm-allocation.ts docs/allocation_template.csv
+# Apply:     npx tsx scripts/import-zsm-allocation.ts docs/allocation_template.csv --apply
+zsm_id,prize_id,prize_name,allocated_quantity,levels_used,current_allocated
+472,42,Thar,,ZSM,1
+472,44,Alto,,RSM,0
+472,46,Cooler,,BSM,0
+472,47,Electric Bike,,BSM,0
+472,48,Fridge,,ZSM,5
+472,49,Wall Clock,,BSM,0
+472,50,Iron,,BSM,0
+472,51,Dinner Set,,BSM,0
+472,52,Silver Coin,,BSM,0
+472,53,Gas Shegadi,,BSM,0
+472,54,Induction,,BSM,0
+472,56,Mixer,,BSM,0
+472,57,Home Theatre,,BSM,0
+472,58,Table Fan,,BSM,0
+472,59,RO (water Purifier),,ZSM,5
+472,60,Shilai Machine,,ZSM,5
+472,61,Infrared Chulha,,ZSM,10
+472,62,Sheti Fawarni Pump,,ZSM,15
+472,63,OTG Oven,,ZSM,56
+472,64,Cycle,,BSM,0
+472,65,Mobile,,ZSM,5
+472,66,Washing Machine,,ZSM,5
+472,67,43 Inch TV,,ZSM,5
+472,68,1 Gram Gold,,ZSM,5
+472,70,Honda Activa,,ASM,0
+589,42,Thar,,ZSM,1
+589,44,Alto,,RSM,0
+589,46,Cooler,,BSM,0
+589,47,Electric Bike,,BSM,0
+589,48,Fridge,,ZSM,5
+589,49,Wall Clock,,BSM,0
+589,50,Iron,,BSM,0
+589,51,Dinner Set,,BSM,0
+589,52,Silver Coin,,BSM,0
+589,53,Gas Shegadi,,BSM,0
+589,54,Induction,,BSM,0
+589,56,Mixer,,BSM,0
+589,57,Home Theatre,,BSM,0
+589,58,Table Fan,,BSM,0
+589,59,RO (water Purifier),,ZSM,5
+589,60,Shilai Machine,,ZSM,5
+589,61,Infrared Chulha,,ZSM,10
+589,62,Sheti Fawarni Pump,,ZSM,15
+589,63,OTG Oven,,ZSM,56
+589,64,Cycle,,BSM,0
+589,65,Mobile,,ZSM,5
+589,66,Washing Machine,,ZSM,5
+589,67,43 Inch TV,,ZSM,5
+589,68,1 Gram Gold,,ZSM,5
+589,70,Honda Activa,,ASM,0

@@ -62,8 +62,11 @@ import {
   getScopeParticipants,
   generateWheelSegments,
   fisherYatesShuffle,
-  notPreviousWinnerSql
+  notPreviousWinnerSql,
+  getDrawDataIssues,
+  getBsmLocationEligibility
 } from "./src/server/luckyDrawService";
+import { maskPhonesDeep } from "./src/utils/maskMobile";
 import {
   authenticateWorkflowOperator,
   getWorkflowStatus,
@@ -739,11 +742,11 @@ async function startServer() {
 
   io.on("connection", (socket) => {
     if (activeLiveBroadcastState) {
-      socket.emit("SYNC_LIVE_STATE", activeLiveBroadcastState);
+      socket.emit("SYNC_LIVE_STATE", maskPhonesDeep(activeLiveBroadcastState));
     }
     socket.on("REQUEST_LIVE_STATE", () => {
       if (activeLiveBroadcastState) {
-        socket.emit("SYNC_LIVE_STATE", activeLiveBroadcastState);
+        socket.emit("SYNC_LIVE_STATE", maskPhonesDeep(activeLiveBroadcastState));
       }
     });
   });
@@ -1357,11 +1360,11 @@ async function startServer() {
     });
   });
 
-  // Get Current Live Draw State for live-screen refresh / reconnect
+  // Get Current Live Draw State for live-screen refresh / reconnect (phones masked)
   app.get("/api/draw/live-state", authenticateToken, (_req, res) => {
     res.json({
       success: true,
-      liveState: activeLiveBroadcastState
+      liveState: activeLiveBroadcastState ? maskPhonesDeep(activeLiveBroadcastState) : null
     });
   });
 
@@ -1556,10 +1559,10 @@ async function startServer() {
       // 1. Respond to Admin immediately
       res.json({ success: true, winners: [winner], wheelSegments, winningIndex });
 
-      // 2. Start Live Screen Spinning Wheel
+      // 2. Start Live Screen Spinning Wheel (phones masked on Socket.IO / live state)
       const drawId = `${winner.coupon_id}_${Date.now()}`;
       pendingDrawMessages = { prize, winners: [winner] };
-      activeLiveBroadcastState = {
+      activeLiveBroadcastState = maskPhonesDeep({
         type: 'SINGLE_SPIN',
         drawId,
         prize,
@@ -1574,15 +1577,15 @@ async function startServer() {
         revealedCount: 1,
         remainingCount: 0,
         updatedAt: Date.now()
-      };
-      io.emit('DRAW_TRIGGERED', {
+      });
+      io.emit('DRAW_TRIGGERED', maskPhonesDeep({
         type: 'SPIN',
         prize,
         winners: [winner],
         wheelSegments,
         winningIndex,
         drawId
-      });
+      }));
 
     } catch (err: any) {
       isDrawInProgress = false;
@@ -1722,7 +1725,7 @@ async function startServer() {
 
       // 2. Start Live Screen Spinning Wheel
       pendingDrawMessages = { prize, winners };
-      io.emit('DRAW_TRIGGERED', { type: 'BATCH', prize, winners });
+      io.emit('DRAW_TRIGGERED', maskPhonesDeep({ type: 'BATCH', prize, winners }));
 
     } catch (err: any) {
       isDrawInProgress = false;
@@ -1831,6 +1834,38 @@ async function startServer() {
     }
   });
 
+  // 2c. Separate BSM location eligibility endpoint (eligible locations only, each once)
+  app.get("/api/draw/bsm-eligibility", authenticateToken, async (req, res) => {
+    try {
+      const zsmId = Number(req.query.zsmId || 472);
+      const locations = await getBsmLocationEligibility(pool, zsmId);
+      res.json({ success: true, zsmId, locations });
+    } catch (err: any) {
+      console.error("GET /api/draw/bsm-eligibility error:", err);
+      res.status(500).json({ success: false, message: err.message || "Failed to fetch BSM eligibility" });
+    }
+  });
+
+  // 2d. Data issues (excluded missing/junk/conflicting loans — never drawn, never silently fixed)
+  const handleGetDataIssues = async (req: any, res: any) => {
+    try {
+      const drawLevel = (req.query.drawLevel ? String(req.query.drawLevel) : 'ZSM') as DrawLevel;
+      const zsmId = req.query.zsmId ? Number(req.query.zsmId) : null;
+      const scopeId = req.query.scopeId ? Number(req.query.scopeId) : null;
+      const type = req.query.type ? String(req.query.type) : undefined;
+      const search = typeof req.query.search === 'string' ? req.query.search : undefined;
+      const limit = req.query.limit ? Number(req.query.limit) : undefined;
+      const offset = req.query.offset ? Number(req.query.offset) : undefined;
+      const data = await getDrawDataIssues(pool, { drawLevel, zsmId, scopeId, type, search, limit, offset });
+      res.json(data);
+    } catch (err: any) {
+      console.error("GET /api/draw/data-issues error:", err);
+      res.status(500).json({ success: false, message: err.message || "Failed to fetch draw data issues" });
+    }
+  };
+  app.get("/api/draw/data-issues", authenticateToken, handleGetDataIssues);
+  app.get("/api/draw/conflicts", authenticateToken, handleGetDataIssues);
+
   // 3. Preview Scope (Eligibility, Proposed Breakdown, Inventory Status)
   app.get("/api/draw/preview-scope", authenticateToken, async (req, res) => {
     try {
@@ -1914,8 +1949,8 @@ async function startServer() {
           scopeId: Number(scopeId),
           adminUserId
         });
-        // Emit complete draw event with all winners and grouped prizes (stationary wheel ready)
-        io.emit('BATCH_DRAW_COMPLETED', {
+        // Emit complete draw event with all winners and grouped prizes (phones masked)
+        io.emit('BATCH_DRAW_COMPLETED', maskPhonesDeep({
           batchId: completeResult.batch_id,
           drawLevel: completeResult.draw_level,
           scopeId: completeResult.scope_id,
@@ -1926,8 +1961,8 @@ async function startServer() {
           wheelSegments: completeResult.wheel_segments,
           winningIndex: completeResult.winning_index,
           featuredWinner: (completeResult as any).featured_winner || completeResult.winners[0] || null
-        });
-        io.emit('BATCH_WINNER_REVEALED', {
+        }));
+        io.emit('BATCH_WINNER_REVEALED', maskPhonesDeep({
           batchId: completeResult.batch_id,
           drawLevel: completeResult.draw_level,
           scopeId: completeResult.scope_id,
@@ -1940,7 +1975,7 @@ async function startServer() {
           wheelSegments: completeResult.wheel_segments,
           winningIndex: completeResult.winning_index,
           isCompleted: true
-        });
+        }));
         return res.json(completeResult);
       }
 
@@ -1951,9 +1986,9 @@ async function startServer() {
         adminUserId
       });
 
-      // Emit socket event for live screen synchronization if applicable
+      // Emit socket event for live screen synchronization (phones masked)
       if (result.current_winner) {
-        activeLiveBroadcastState = {
+        activeLiveBroadcastState = maskPhonesDeep({
           type: 'BATCH_STARTED',
           batchId: result.batch_id,
           drawLevel,
@@ -1970,8 +2005,8 @@ async function startServer() {
           isSpinning: false,
           isBatchCompleted: false,
           updatedAt: Date.now()
-        };
-        io.emit('BATCH_DRAW_STARTED', {
+        });
+        io.emit('BATCH_DRAW_STARTED', maskPhonesDeep({
           batchId: result.batch_id,
           drawLevel,
           scopeId,
@@ -1982,7 +2017,7 @@ async function startServer() {
           revealedWinners: result.revealed_winners || [],
           wheelSegments: result.wheel_segments,
           winningIndex: result.winning_index
-        });
+        }));
       }
 
       res.json(result);
@@ -2016,8 +2051,8 @@ async function startServer() {
         adminUserId
       });
 
-      // Emit complete draw event with all winners and grouped prizes (stationary wheel ready)
-      io.emit('BATCH_DRAW_COMPLETED', {
+      // Emit complete draw event with all winners and grouped prizes (phones masked)
+      io.emit('BATCH_DRAW_COMPLETED', maskPhonesDeep({
         batchId: result.batch_id,
         drawLevel: result.draw_level,
         scopeId: result.scope_id,
@@ -2028,10 +2063,10 @@ async function startServer() {
         wheelSegments: result.wheel_segments,
         winningIndex: result.winning_index,
         featuredWinner: (result as any).featured_winner || result.winners[0] || null
-      });
+      }));
 
       // Also emit BATCH_WINNER_REVEALED for backward compatibility with existing live screen listeners
-      io.emit('BATCH_WINNER_REVEALED', {
+      io.emit('BATCH_WINNER_REVEALED', maskPhonesDeep({
         batchId: result.batch_id,
         drawLevel: result.draw_level,
         scopeId: result.scope_id,
@@ -2044,7 +2079,7 @@ async function startServer() {
         wheelSegments: result.wheel_segments,
         winningIndex: result.winning_index,
         isCompleted: true
-      });
+      }));
 
       res.json(result);
     } catch (err: any) {
@@ -2066,8 +2101,8 @@ async function startServer() {
         winnerId: Number(winnerId)
       });
 
-      // Emit socket event for live screen synchronization if applicable
-      io.emit('BATCH_WINNER_REVEALED', {
+      // Emit socket event for live screen synchronization (phones masked)
+      io.emit('BATCH_WINNER_REVEALED', maskPhonesDeep({
         batchId,
         revealedCount: result.revealed_count,
         remainingCount: result.remaining_count,
@@ -2077,7 +2112,7 @@ async function startServer() {
         wheelSegments: result.wheel_segments,
         winningIndex: result.winning_index,
         isCompleted: result.is_completed
-      });
+      }));
 
       res.json(result);
     } catch (err: any) {
@@ -2096,8 +2131,8 @@ async function startServer() {
 
       const result = await completeBatchAllWinners(pool, batchId);
 
-      // Emit socket event for live screen synchronization
-      io.emit('BATCH_WINNER_REVEALED', {
+      // Emit socket event for live screen synchronization (phones masked)
+      io.emit('BATCH_WINNER_REVEALED', maskPhonesDeep({
         batchId,
         revealedCount: result.total_winners_count,
         remainingCount: 0,
@@ -2107,7 +2142,7 @@ async function startServer() {
         wheelSegments: null,
         winningIndex: null,
         isCompleted: true
-      });
+      }));
 
       res.json(result);
     } catch (err: any) {
@@ -2119,17 +2154,18 @@ async function startServer() {
   // 5b. Synchronize Batch Wheel Spin to Live Broadcast Screen
   app.post("/api/draw/batch/spin", authenticateDrawWorkflowToken, (req, res) => {
     const { batchId, scopeName, scopeId, totalWinnersCount, wheelSegments, winningIndex, featuredWinner } = req.body;
+    const maskedFeatured = featuredWinner ? maskPhonesDeep(featuredWinner) : featuredWinner;
     if (activeLiveBroadcastState) {
       activeLiveBroadcastState.isSpinning = true;
       activeLiveBroadcastState.isBatchCompleted = false;
-      if (wheelSegments) activeLiveBroadcastState.wheelSegments = wheelSegments;
+      if (wheelSegments) activeLiveBroadcastState.wheelSegments = maskPhonesDeep(wheelSegments);
       if (typeof winningIndex === 'number') activeLiveBroadcastState.winningIndex = winningIndex;
-      if (featuredWinner) activeLiveBroadcastState.featuredWinner = featuredWinner;
+      if (maskedFeatured) activeLiveBroadcastState.featuredWinner = maskedFeatured;
       if (scopeName) activeLiveBroadcastState.scopeName = scopeName;
       if (totalWinnersCount) activeLiveBroadcastState.totalWinnersCount = totalWinnersCount;
       activeLiveBroadcastState.updatedAt = Date.now();
     } else {
-      activeLiveBroadcastState = {
+      activeLiveBroadcastState = maskPhonesDeep({
         type: 'BATCH_SPIN',
         batchId,
         scopeName,
@@ -2137,61 +2173,62 @@ async function startServer() {
         totalWinnersCount,
         wheelSegments,
         winningIndex,
-        featuredWinner,
+        featuredWinner: maskedFeatured,
         revealedWinners: [],
         revealedCount: 0,
         remainingCount: totalWinnersCount,
         isSpinning: true,
         isBatchCompleted: false,
         updatedAt: Date.now()
-      };
+      });
     }
-    io.emit('BATCH_SPIN_TRIGGERED', {
+    io.emit('BATCH_SPIN_TRIGGERED', maskPhonesDeep({
       batchId,
       scopeName,
       scopeId,
       totalWinnersCount,
       wheelSegments,
       winningIndex,
-      featuredWinner
-    });
+      featuredWinner: maskedFeatured
+    }));
     res.json({ success: true, message: "Batch spin synchronized to live broadcast screen." });
   });
 
   // 5b-2. Synchronize Batch Completion / Winner Reveal to Live Stage
   app.post("/api/draw/batch/completed", authenticateDrawWorkflowToken, (req, res) => {
     const { batchId, scopeName, scopeId, totalWinnersCount, winners, featuredWinner, wheelSegments, winningIndex } = req.body;
+    const resolvedWinners = maskPhonesDeep(winners || (featuredWinner ? [featuredWinner] : []));
+    const maskedFeatured = featuredWinner ? maskPhonesDeep(featuredWinner) : (resolvedWinners[0] || null);
     if (activeLiveBroadcastState) {
       activeLiveBroadcastState.isSpinning = false;
       activeLiveBroadcastState.isBatchCompleted = true;
-      if (winners) activeLiveBroadcastState.revealedWinners = winners;
-      if (featuredWinner) activeLiveBroadcastState.featuredWinner = featuredWinner;
+      if (winners) activeLiveBroadcastState.revealedWinners = resolvedWinners;
+      if (maskedFeatured) activeLiveBroadcastState.featuredWinner = maskedFeatured;
       activeLiveBroadcastState.updatedAt = Date.now();
     }
-    const resolvedWinners = winners || (featuredWinner ? [featuredWinner] : []);
-    io.emit('BATCH_DRAW_COMPLETED', {
+    io.emit('BATCH_DRAW_COMPLETED', maskPhonesDeep({
       batchId,
       scopeName,
       scopeId,
       totalWinnersCount: totalWinnersCount || resolvedWinners.length,
       winners: resolvedWinners,
-      featuredWinner: featuredWinner || resolvedWinners[0] || null,
+      featuredWinner: maskedFeatured,
       wheelSegments,
       winningIndex
-    });
-    io.emit('BATCH_WINNER_REVEALED', {
+    }));
+    io.emit('BATCH_WINNER_REVEALED', maskPhonesDeep({
       batchId,
       scopeName,
       scopeId,
       revealedCount: totalWinnersCount || resolvedWinners.length,
       remainingCount: 0,
       totalWinnersCount: totalWinnersCount || resolvedWinners.length,
-      currentWinner: featuredWinner || resolvedWinners[0] || null,
+      currentWinner: maskedFeatured,
       revealedWinners: resolvedWinners,
       wheelSegments,
       winningIndex,
       isCompleted: true
-    });
+    }));
     res.json({ success: true, message: "Batch completion synchronized to live broadcast screen." });
   });
 
@@ -2672,8 +2709,8 @@ async function startServer() {
         zsmId: Number(zsmId || 472)
       });
 
-      // Synchronize with broadcast screen via Socket.IO
-      io.emit('BATCH_DRAW_COMPLETED', {
+      // Synchronize with broadcast screen via Socket.IO (phones masked)
+      io.emit('BATCH_DRAW_COMPLETED', maskPhonesDeep({
         batchId: result.batch_id,
         drawLevel: result.draw_level,
         scopeId: result.scope_id,
@@ -2684,7 +2721,7 @@ async function startServer() {
         wheelSegments: result.wheel_segments,
         winningIndex: result.winning_index,
         featuredWinner: (result as any).featured_winner || result.winners[0] || null
-      });
+      }));
 
       res.json(result);
     } catch (err: any) {
@@ -9911,10 +9948,16 @@ WHERE r.id = ?
           w.batch_id,
           w.reveal_order,
           w.announced,
+          w.location_id,
+          w.bsm_id,
+          w.asm_id,
+          w.rsm_id,
+          w.zsm_id,
+          w.reference_coupon_ids,
 
           c.name AS customer_name,
           c.mobile AS customer_mobile,
-          COALESCE(NULLIF(TRIM(w.loan_number), ''), NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), '')) AS loan_number,
+          COALESCE(NULLIF(TRIM(w.loan_number), ''), NULLIF(TRIM(cc.loan_number), ''), NULLIF(TRIM(c.loan_number), '')) AS loan_number,
 
           r.shop_name,
           r.owner_name AS retailer_name,
@@ -9930,8 +9973,12 @@ WHERE r.id = ?
 
           w.won_at,
           COALESCE(b.draw_level, 'BSM') AS draw_level,
-          COALESCE(b.scope_name, loc.location_name, 'General') AS location_name,
-          hu.name AS zsm_name,
+          COALESCE(loc.location_name, b.scope_name, 'General') AS location_name,
+          loc.location_name AS winner_location_name,
+          COALESCE(NULLIF(TRIM(bsm_hu.full_name), ''), bsm_hu.name) AS bsm_name,
+          COALESCE(NULLIF(TRIM(asm_hu.full_name), ''), asm_hu.name) AS asm_name,
+          COALESCE(NULLIF(TRIM(rsm_hu.full_name), ''), rsm_hu.name) AS rsm_name,
+          COALESCE(NULLIF(TRIM(zsm_hu.full_name), ''), zsm_hu.name, hu.full_name, hu.name) AS zsm_name,
           hu.full_name AS zsm_full_name,
           dbp.candidates_hash,
           dbp.winners_hash,
@@ -9945,8 +9992,12 @@ WHERE r.id = ?
         LEFT JOIN coupons cp ON cp.id = w.coupon_id
         LEFT JOIN draw_batches b ON b.batch_id = w.batch_id
         LEFT JOIN draw_batch_proofs dbp ON dbp.batch_id = w.batch_id
-        LEFT JOIN locations loc ON loc.id = COALESCE(b.scope_id, r.location_id)
-        LEFT JOIN hierarchy_users hu ON hu.id = b.zsm_id
+        LEFT JOIN locations loc ON loc.id = COALESCE(w.location_id, b.scope_id, r.location_id)
+        LEFT JOIN hierarchy_users bsm_hu ON bsm_hu.id = w.bsm_id
+        LEFT JOIN hierarchy_users asm_hu ON asm_hu.id = w.asm_id
+        LEFT JOIN hierarchy_users rsm_hu ON rsm_hu.id = w.rsm_id
+        LEFT JOIN hierarchy_users zsm_hu ON zsm_hu.id = w.zsm_id
+        LEFT JOIN hierarchy_users hu ON hu.id = COALESCE(w.zsm_id, b.zsm_id)
         ${whereSql}
         ORDER BY w.won_at DESC, w.id DESC
       `, params);
@@ -10400,13 +10451,19 @@ ${prize.name}`;
   SELECT
       w.id,
       w.coupon_id,
+      w.reference_coupon_ids,
       w.won_at,
       w.announced,
       w.reveal_order,
+      w.location_id,
+      w.bsm_id,
+      w.asm_id,
+      w.rsm_id,
+      w.zsm_id,
 
       c.name AS customer_name,
       c.mobile AS customer_mobile,
-      COALESCE(NULLIF(TRIM(w.loan_number), ''), NULLIF(TRIM(c.loan_number), ''), NULLIF(TRIM(cc.loan_number), '')) AS loan_number,
+      COALESCE(NULLIF(TRIM(w.loan_number), ''), NULLIF(TRIM(cc.loan_number), ''), NULLIF(TRIM(c.loan_number), '')) AS loan_number,
 
       r.shop_name,
       r.owner_name AS retailer_name,
@@ -10420,7 +10477,11 @@ ${prize.name}`;
       
       cp.serial_no AS coupon_serial,
       COALESCE(b.draw_level, 'BSM') AS draw_level,
-      COALESCE(b.scope_name, loc.location_name, 'General') AS location_name
+      COALESCE(loc.location_name, b.scope_name, 'General') AS location_name,
+      COALESCE(NULLIF(TRIM(bsm_hu.full_name), ''), bsm_hu.name) AS bsm_name,
+      COALESCE(NULLIF(TRIM(asm_hu.full_name), ''), asm_hu.name) AS asm_name,
+      COALESCE(NULLIF(TRIM(rsm_hu.full_name), ''), rsm_hu.name) AS rsm_name,
+      COALESCE(NULLIF(TRIM(zsm_hu.full_name), ''), zsm_hu.name) AS zsm_name
 
   FROM winners w
 
@@ -10443,7 +10504,12 @@ ${prize.name}`;
   ON b.batch_id = w.batch_id
 
   LEFT JOIN locations loc
-  ON loc.id = COALESCE(b.scope_id, r.location_id)
+  ON loc.id = COALESCE(w.location_id, b.scope_id, r.location_id)
+
+  LEFT JOIN hierarchy_users bsm_hu ON bsm_hu.id = w.bsm_id
+  LEFT JOIN hierarchy_users asm_hu ON asm_hu.id = w.asm_id
+  LEFT JOIN hierarchy_users rsm_hu ON rsm_hu.id = w.rsm_id
+  LEFT JOIN hierarchy_users zsm_hu ON zsm_hu.id = w.zsm_id
 
   WHERE w.prize_id = ?
 

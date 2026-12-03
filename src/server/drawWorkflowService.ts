@@ -8,6 +8,7 @@ import {
   executeCompleteDrawBatch,
   DrawLevel
 } from './luckyDrawService';
+import { loadConflictingLoans } from './drawPool';
 
 export interface WorkflowOperator {
   id: number;
@@ -137,28 +138,34 @@ export async function getWorkflowStatus(
 ) {
   const zsmId = Number(params.zsmId || 472);
 
+  // Load campaign-wide conflict map once and share across all 4 levels
+  const conflicts = await loadConflictingLoans(pool);
+
   // Fetch authoritative scopes across all 4 sequential levels + unmapped retailer warning counts
   const [bsmScopes, asmScopesRaw, rsmScopesRaw, zsmScopesRaw, unmappedInfo] = await Promise.all([
-    getDrawScopes(pool, 'BSM', zsmId),
-    getDrawScopes(pool, 'ASM', zsmId),
-    getDrawScopes(pool, 'RSM', zsmId),
-    getDrawScopes(pool, 'ZSM', zsmId),
+    getDrawScopes(pool, 'BSM', zsmId, conflicts),
+    getDrawScopes(pool, 'ASM', zsmId, conflicts),
+    getDrawScopes(pool, 'RSM', zsmId, conflicts),
+    getDrawScopes(pool, 'ZSM', zsmId, conflicts),
     getUnmappedRetailers(pool, zsmId)
   ]);
 
-  // Enrich BSM locations with BSM assignment from bsm_locations
+  // Enrich BSM locations with BSM assignment from bsm_locations (show all BSM names for shared locations)
   const [bsmAssignRows]: any = await pool.query(
     `SELECT bl.location_id, bl.bsm_id, u.full_name AS bsm_name, u.name AS bsm_code
      FROM bsm_locations bl
-     JOIN hierarchy_users u ON bl.bsm_id = u.id`
+     JOIN hierarchy_users u ON bl.bsm_id = u.id
+     ORDER BY bl.location_id ASC, bl.bsm_id ASC`
   );
-  const bsmAssignMap = new Map<number, { bsm_id: number; bsm_name: string }>();
+  const bsmAssignMap = new Map<number, { bsm_id: number; bsm_names: string[] }>();
   for (const row of bsmAssignRows || []) {
-    if (!bsmAssignMap.has(row.location_id)) {
-      bsmAssignMap.set(row.location_id, {
-        bsm_id: Number(row.bsm_id),
-        bsm_name: row.bsm_name || row.bsm_code || 'BSM'
-      });
+    const locId = Number(row.location_id);
+    const label = String(row.bsm_name || row.bsm_code || 'BSM').trim();
+    const existing = bsmAssignMap.get(locId);
+    if (!existing) {
+      bsmAssignMap.set(locId, { bsm_id: Number(row.bsm_id), bsm_names: [label] });
+    } else if (!existing.bsm_names.includes(label)) {
+      existing.bsm_names.push(label);
     }
   }
 
@@ -168,7 +175,7 @@ export async function getWorkflowStatus(
       location_id: s.scope_id,
       location_name: s.scope_name,
       bsm_id: assign?.bsm_id || null,
-      bsm_name: assign?.bsm_name || null,
+      bsm_name: assign ? assign.bsm_names.join(', ') : null,
       customer_assigned_coupons: Number(s.customer_assigned_coupons || 0),
       excluded_no_loan_number_count: Number(s.excluded_no_loan_number_count || 0),
       min_coupons_required: Number(s.min_coupons_required || 250),
@@ -184,6 +191,8 @@ export async function getWorkflowStatus(
 
   const bsmPendingLocations = bsmAllLocations.filter((l: any) => l.is_eligible && !l.is_completed);
   const bsmCompletedLocations = bsmAllLocations.filter((l: any) => l.is_completed);
+  // Only eligible locations (pending or already completed), each once, for the operator dropdown
+  const bsmEligibleLocations = bsmAllLocations.filter((l: any) => l.is_eligible || l.is_completed);
   const isBsmLevelCompleted = bsmPendingLocations.length === 0 && bsmCompletedLocations.length > 0;
 
   const mapUpperScopes = (raw: any[], prizeName: string) =>
@@ -245,6 +254,7 @@ export async function getWorkflowStatus(
       completedCount: bsmCompletedLocations.length,
       pendingLocations: bsmPendingLocations,
       completedLocations: bsmCompletedLocations,
+      eligibleLocations: bsmEligibleLocations,
       allLocations: bsmAllLocations
     },
     asm: {
