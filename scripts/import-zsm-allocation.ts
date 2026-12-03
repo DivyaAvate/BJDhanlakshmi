@@ -16,7 +16,8 @@
  *   - allocated_quantity >= quantity already drawn for that ZSM/prize
  *   - for every prize: SUM(allocations across all ZSMs after import) <= prizes.total_quantity
  * Report: per ZSM, the quantity the CURRENT data would need (BSM locations per tier x tier
- * composition + one ASM/RSM draw per scope + the ZSM draw) versus what is allocated.
+ * composition + one ASM/RSM draw per scope + the ZSM draw) versus what is allocated, and a
+ * WARNING (non-fatal) for every ZSM whose allocation is below that requirement.
  */
 import 'dotenv/config';
 import fs from 'fs';
@@ -127,6 +128,7 @@ async function main() {
         WHERE z.role = 'ZSM' GROUP BY z.id, h.role`
     );
     console.log('REQUIREMENT AT CURRENT DATA vs ALLOCATION (after this import)');
+    const shortfallWarnings: string[] = [];
     for (const zId of Array.from(new Set(rules.map((r: any) => Number(r.zsm_id)))) as number[]) {
       const need = new Map<number, number>();
       const zRules = rules.filter((r: any) => Number(r.zsm_id) === zId);
@@ -156,6 +158,23 @@ async function main() {
         const a = finalAlloc.get(`${zId}:${pid}`) ?? 0;
         console.log(`  ${String(pid).padEnd(8)}  ${String(prizeById.get(pid)?.name || '?').padEnd(23)} ${String(n).padStart(6)}  ${String(a).padStart(9)}  ${a >= n ? 'ok' : `SHORT ${n - a}`}`);
       }
+      const short = Array.from(need.entries()).filter(([pid, n]) => (finalAlloc.get(`${zId}:${pid}`) ?? 0) < n);
+      if (short.length) {
+        const totalNeed = Array.from(need.values()).reduce((s, n) => s + n, 0);
+        const totalAlloc = Array.from(need.keys()).reduce((s, pid) => s + (finalAlloc.get(`${zId}:${pid}`) ?? 0), 0);
+        shortfallWarnings.push(
+          `ZSM ${zId} ${zsmName.get(zId) || ''}: allocation is below the current requirement for ${short.length} prize(s) ` +
+            `(needed ${totalNeed}, allocated ${totalAlloc}): ` +
+            short.map(([pid, n]) => `${prizeById.get(pid)?.name || pid} short ${n - (finalAlloc.get(`${zId}:${pid}`) ?? 0)}`).join(', ')
+        );
+      }
+    }
+    // Not an error: tiers move up as more coupons are assigned, so a shortfall can appear after an
+    // allocation was imported. Draws for the affected scopes will be blocked until it is topped up.
+    if (shortfallWarnings.length) {
+      console.warn(
+        `\nWARNING — allocation below current required total (tiers rise as coupons get assigned):\n  - ${shortfallWarnings.join('\n  - ')}`
+      );
     }
 
     console.log(`\nRows with a quantity: ${toApply.length}   Rows left empty (skipped): ${skipped.length}`);
