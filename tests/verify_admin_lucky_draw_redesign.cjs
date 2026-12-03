@@ -81,7 +81,8 @@ async function runVerification() {
   // --- 1. Static JSX checks in src/pages/admin/AdminDrawsDashboard.tsx ---
   console.log('--- 1. Frontend Component Checks (AdminDrawsDashboard.tsx) ---');
   const dashboardPath = path.join(__dirname, '..', 'src', 'pages', 'admin', 'AdminDrawsDashboard.tsx');
-  const dashboardCode = fs.readFileSync(dashboardPath, 'utf8');
+  // Normalize CRLF: a checkout with core.autocrlf=true has CRLF and the multi-line checks below use \n.
+  const dashboardCode = fs.readFileSync(dashboardPath, 'utf8').replace(/\r\n/g, '\n');
 
   assert(
     dashboardCode.includes('>View Gifts</button>') || dashboardCode.includes('View Gifts\n              </button>'),
