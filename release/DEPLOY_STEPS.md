@@ -22,6 +22,8 @@ What the ZIP contains:
 | `dist/` | built app (`dist/server.cjs` and the frontend) |
 | `public/` | runtime assets: logo, fonts, coupon template, signature |
 | `package.json`, `package-lock.json` | dependency manifest |
+| `.npmrc` | `legacy-peer-deps=true`, which `npm ci` needs here (without it: ERESOLVE) |
+| `ecosystem.config.cjs` | PM2 process definition (step 9) |
 | `scripts/hash-admin-passwords.cjs`, `scripts/import-zsm-allocation.cjs` | compiled helper scripts, no `tsx` needed |
 | `migrations/` | source migrations, for reference |
 | `deploy_migrations.sql` | schema upgrade (step 6) |
@@ -75,9 +77,11 @@ Find out where uploads live (QR codes, payment proofs, coupons):
 mkdir <APP_DIR>.new && cd <APP_DIR>.new
 unzip /path/to/<ZIP>
 [ -d <APP_DIR>/uploads ] && cp -a <APP_DIR>/uploads ./uploads     # only if it exists
+ls -a .npmrc                     # must exist (legacy-peer-deps=true); unzip keeps dot-files
 npm ci --omit=dev
 ```
-Node.js 20 or newer is required. The release was tested with Node 22.
+Node.js 20 or newer is required. The release was tested with Node 22 and npm 10.
+If `npm ci` stops with `ERESOLVE`, `.npmrc` is missing from the folder; copy it from the ZIP.
 
 ## 5. Production `.env` (MANDATORY)
 

@@ -3,7 +3,6 @@ import express from "express";
 import path from "path";
 import mysql from "mysql2/promise";
 import dotenv from "dotenv";
-import { createServer as createViteServer } from "vite";
 import axios from "axios";
 import { installOutboundGuard } from "./src/server/outboundGuard";
 import { sendWinnerNotification } from "./src/server/winnerNotificationService";
@@ -11018,6 +11017,9 @@ ${prize.name}`;
   // Vite middleware for development
   if (process.env.NODE_ENV !== "production") {
     try {
+      // Loaded lazily: vite is a dev-only package (absent after `npm ci --omit=dev`),
+      // so production must not require it at startup.
+      const { createServer: createViteServer } = await import("vite");
       const vite = await createViteServer({
         server: {
           middlewareMode: true,
