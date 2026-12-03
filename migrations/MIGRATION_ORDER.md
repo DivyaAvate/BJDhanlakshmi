@@ -47,3 +47,8 @@ Migrations must be executed in the following sequential order due to foreign key
 1. **Collation Compatibility**: All migrations use standard `utf8mb4` with `utf8mb4_unicode_ci` collation. The MySQL 8 specific `utf8mb4_0900_ai_ci` collation has been eliminated to ensure native execution on MariaDB 11.8.x without Error 1273.
 2. **Safe Additive Alterations**: All `ALTER TABLE` statements use idempotent existence checks or safe additive modifications that do not destroy existing production data.
 3. **Foreign Keys**: Foreign keys specify `ON DELETE SET NULL` or `ON DELETE CASCADE` appropriate for non-destructive lifecycle management.
+4. **MySQL 8 vs MariaDB**: `20261016_002_add_updated_by_to_system_settings.up.sql` (`ADD COLUMN IF NOT EXISTS`) and the down files of `20260908_001`, `20260914_002` and `20261016_002` (`DROP COLUMN/INDEX IF EXISTS`) use MariaDB-only syntax: they run on production (MariaDB 11.8) but not on a local MySQL 8.
+5. **Stored procedures**: `20261203_003_winners_hierarchy_snapshot` (up/down) creates a temporary procedure and needs the CREATE ROUTINE privilege. `release/deploy_migrations.sql` does the same with plain guarded `ALTER`s.
+
+## Production release bundle
+For the current production database (dump of 2026-12-02, MariaDB 11.8.9), migrations #01–#24 and #28 are already applied. `release/deploy_migrations.sql` combines everything still missing (#25, #26, #27, #29 table only, #30–#34, plus `draw_revert_audit_logs` and `admins.pin` VARCHAR(255)) into one idempotent, additive file; `release/rollback_migrations.sql` reverses it. See `release/DEPLOY_STEPS.md`.

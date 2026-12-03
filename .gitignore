@@ -56,3 +56,7 @@ scripts/package_*.cjs
 .env.live-local
 backups/
 dumps/
+
+# Release SQL + env template (placeholders only) are part of the release and tracked
+!release/*.sql
+!release/.env.production.example

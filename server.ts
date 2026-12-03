@@ -2889,13 +2889,15 @@ async function startServer() {
       const updateFields: string[] = ["name = ?"];
       const params: any[] = [name];
 
+      // Login accepts bcrypt hashes only, so new credentials are stored hashed
+      // (same trimming + cost as scripts/hash-admin-passwords.ts).
       if (pin) {
         updateFields.push("pin = ?");
-        params.push(pin);
+        params.push(bcrypt.hashSync(String(pin).trim(), 10));
       }
       if (password) {
         updateFields.push("password = ?");
-        params.push(password);
+        params.push(bcrypt.hashSync(String(password).trim(), 10));
       }
 
       params.push(id);

@@ -2,7 +2,8 @@
 
 ## MANDATORY: hash admin passwords right after deploying
 
-**Run `scripts/hash-admin-passwords.ts` on production right after deploying, or all admins will be locked out.**
+**Run `scripts/hash-admin-passwords.cjs` on production right after deploying, or all admins will be locked out.**
+Full release procedure: [release/DEPLOY_STEPS.md](../release/DEPLOY_STEPS.md) (step 7).
 
 `/api/admin/login` accepts only bcrypt-hashed credentials (`admins.password` or `admins.pin` starting with `$2`).
 A plain-text value never matches, so the admin gets "Invalid phone number or password" even with the right password.
@@ -15,15 +16,15 @@ On the server, in the app directory (for example `/www/wwwroot/bjdhanlakshmi`):
    ```bash
    mysqldump -u <DB_USER> -p --single-transaction <DB_NAME> admins > ~/admins_before_hash_$(date +%Y%m%d_%H%M%S).sql
    ```
-2. **Get the script onto the server.** It isn't in the release ZIP (which ships only `dist/`), so copy `scripts/hash-admin-passwords.ts`
-   from this repo into `scripts/` in the app directory.
+2. **The script is in the release ZIP** as `scripts/hash-admin-passwords.cjs`, compiled from `scripts/hash-admin-passwords.ts`
+   with esbuild. It needs no `tsx`.
 3. **Check which database it will use.** The script reads `DATABASE_URL` from `.env`. If that isn't set, it builds the URL
    from `DB_HOST`/`DB_USER`/`DB_PASSWORD`/`DB_NAME`, and `DB_NAME` defaults to `latest_dhanalkshmi_db`.
    Make sure the production `.env` names the production database.
-4. **Run it.** Production installs with `npm ci --omit=dev`, so `tsx` isn't installed and `npx --yes` downloads it.
-   `bcryptjs`, `mysql2` and `dotenv` are runtime dependencies and are already present.
+4. **Run it** from the app directory, after `npm ci --omit=dev`. Its imports `bcryptjs`, `mysql2` and `dotenv` are runtime
+   dependencies, so they are already installed.
    ```bash
-   npx --yes tsx scripts/hash-admin-passwords.ts
+   node scripts/hash-admin-passwords.cjs
    ```
    Expected: `Hashed credentials for admin id=… (…)` for each plain-text row, then `Done. Updated N admin account(s).`
 5. **Verify.** Both columns should be hashed for every row, and an admin can log in at `/admin`:
@@ -32,3 +33,5 @@ On the server, in the app directory (for example `/www/wwwroot/bjdhanlakshmi`):
    ```
 
 Re-run the script whenever admins rows are restored or imported from a dump that may hold plain-text credentials.
+
+Password/PIN changes made in the admin Profile page are stored as bcrypt hashes, so they keep working at login.
