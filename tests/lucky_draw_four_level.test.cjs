@@ -9,6 +9,8 @@
 
 const http = require('http');
 const mysql = require('mysql2/promise');
+const { attachBsmScopeForRetailer, detachBsmScope } = require('./helpers/drawScopeFixture.cjs');
+const FIX_TAG = 'lucky_draw_four_level';
 const dotenv = require('dotenv');
 
 dotenv.config();
@@ -178,7 +180,9 @@ async function runTestSuite() {
     await dbConn.query('DELETE FROM customer_coupons WHERE coupon_id LIKE "CPN-TEST-%"');
     await dbConn.query('DELETE FROM coupons WHERE id LIKE "CPN-TEST-%"');
     await dbConn.query('DELETE FROM customers WHERE mobile LIKE "98000000%" OR mobile LIKE "98100000%"');
+    await detachBsmScope(dbConn, { tag: FIX_TAG }).catch(() => {});
     await dbConn.query('DELETE FROM retailers WHERE shop_name IN ("Shop A", "Shop B")');
+    await detachBsmScope(dbConn, { tag: FIX_TAG }).catch(() => {});
     await dbConn.query('DELETE FROM locations WHERE location_name LIKE "TEST_LOCATION_%"');
 
     // Create temporary test locations to safely test batch generation
@@ -200,6 +204,7 @@ async function runTestSuite() {
        VALUES (?, ?, ?, ?, 'Retailer', 'Paid', FALSE)`,
       ['Test Retailer A', '9999000001', 'Shop A', testLocAId]
     );
+    await attachBsmScopeForRetailer(dbConn, { retailerId: retAResult.insertId, tag: FIX_TAG });
     retailerAId = retAResult.insertId;
 
     const [retBResult] = await dbConn.query(
@@ -207,6 +212,7 @@ async function runTestSuite() {
        VALUES (?, ?, ?, ?, 'Retailer', 'Paid', FALSE)`,
       ['Test Retailer B', '9999000002', 'Shop B', testLocBId]
     );
+    await attachBsmScopeForRetailer(dbConn, { retailerId: retBResult.insertId, tag: FIX_TAG });
     retailerBId = retBResult.insertId;
 
     // Seed 250 coupons + customers for Loc A (Qualifies for Condition 1: 25 gifts)
@@ -306,19 +312,24 @@ async function runTestSuite() {
     recordTest(
       2,
       'Separate configurable ZSM rules',
-      'ZSM 2 has confirmed rule: 2,000 coupons -> 141 gifts',
-      zsm2RuleList.length === 1 &&
-      zsm2RuleList[0].min_coupons === 2000 &&
-      zsm2RuleList[0].total_gifts === 141,
-      `ZSM 2 Rule: ${zsm2RuleList[0]?.condition_name} -> ${zsm2RuleList[0]?.total_gifts} gifts`
+      // DRAW_RULES.md §7: ZSM Diamond1 (#589) has 250/500/1000/2000 tiers (25/51/71/141 gifts), highest
+      // recorded tier 2,000+ -> 141 gifts, and NO 3,000/201-gift tier.
+      'ZSM 2 has confirmed rules per DRAW_RULES §7: 25/51/71/141 gifts, top tier 2,000+ -> 141, no 201 tier',
+      zsm2RuleList.length === 4 &&
+      zsm2RuleList.map(r => Number(r.min_coupons)).join(',') === '250,500,1000,2000' &&
+      zsm2RuleList.map(r => Number(r.total_gifts)).join(',') === '25,51,71,141' &&
+      zsm2RuleList[3].max_coupons === null &&
+      !zsm2RuleList.some(r => Number(r.total_gifts) === 201),
+      `ZSM 2 Rules: ${zsm2RuleList.map(r => `${r.min_coupons}+ -> ${r.total_gifts}`).join(', ')}`
     );
 
     recordTest(
       2,
       'Separate configurable ZSM rules',
       'ZSM 2 rule does NOT apply to ZSM 1, preserving independence',
-      zsm1RuleList.length === 5 && zsm2RuleList.length === 1 && zsm1RuleList[0].total_gifts !== zsm2RuleList[0].total_gifts,
-      'ZSM 1 retains 5 tiered conditions; ZSM 2 has independent 2000->141 rule'
+      zsm1RuleList.length === 5 && zsm1RuleList[4].total_gifts === 201 &&
+      zsm2RuleList.length === 4 && Math.max(...zsm2RuleList.map(r => Number(r.total_gifts))) === 141,
+      'ZSM 1 retains 5 tiered conditions incl. 3,000+ -> 201; ZSM 2 is independent with max 141 gifts'
     );
 
     // ==========================================================================
@@ -564,7 +575,12 @@ async function runTestSuite() {
     const [[testPrize]] = await dbConn.query(
       'SELECT id, name, total_quantity, drawn_quantity FROM prizes WHERE id = 49'
     );
-    await dbConn.query('UPDATE prizes SET drawn_quantity = total_quantity WHERE id = 49');
+    // Draws are limited by the PER-ZSM allocation (zsm_prize_inventory), never by global stock:
+    // exhaust ZSM 472's allocation of prize 49, then restore it.
+    const [[zsmInv49]] = await dbConn.query(
+      'SELECT allocated_quantity, drawn_quantity FROM zsm_prize_inventory WHERE zsm_id = 472 AND prize_id = 49'
+    );
+    await dbConn.query('UPDATE zsm_prize_inventory SET drawn_quantity = allocated_quantity WHERE zsm_id = 472 AND prize_id = 49');
 
     const previewShortageRes = await httpRequest({
       path: `/api/draw/preview-scope?drawLevel=BSM&zsmId=472&scopeId=${testLocBId}`,
@@ -572,11 +588,13 @@ async function runTestSuite() {
     });
     const previewHasShortage = previewShortageRes.data?.preview?.has_inventory_shortage === true;
 
-    // Restore prize 49
-    await dbConn.query(
-      'UPDATE prizes SET drawn_quantity = ? WHERE id = 49',
-      [testPrize.drawn_quantity]
-    );
+    // Restore ZSM 472 / prize 49 allocation
+    if (zsmInv49) {
+      await dbConn.query(
+        'UPDATE zsm_prize_inventory SET drawn_quantity = ? WHERE zsm_id = 472 AND prize_id = 49',
+        [zsmInv49.drawn_quantity]
+      );
+    }
 
     recordTest(
       8,
@@ -837,7 +855,9 @@ async function runTestSuite() {
     await dbConn.query('DELETE FROM customer_coupons WHERE coupon_id LIKE "CPN-TEST-%"').catch(() => {});
     await dbConn.query('DELETE FROM coupons WHERE id LIKE "CPN-TEST-%"').catch(() => {});
     await dbConn.query('DELETE FROM customers WHERE mobile LIKE "98000000%" OR mobile LIKE "98100000%"').catch(() => {});
+    await detachBsmScope(dbConn, { tag: FIX_TAG }).catch(() => {});
     await dbConn.query('DELETE FROM retailers WHERE shop_name IN ("Shop A", "Shop B")').catch(() => {});
+    await detachBsmScope(dbConn, { tag: FIX_TAG }).catch(() => {});
     await dbConn.query('DELETE FROM locations WHERE location_name LIKE "TEST_LOCATION_%"').catch(() => {});
     console.log('  Cleaned up all temporary test records successfully.');
 
@@ -851,7 +871,9 @@ async function runTestSuite() {
       await dbConn.query('DELETE FROM customer_coupons WHERE coupon_id LIKE "CPN-TEST-%"').catch(() => {});
       await dbConn.query('DELETE FROM coupons WHERE id LIKE "CPN-TEST-%"').catch(() => {});
       await dbConn.query('DELETE FROM customers WHERE mobile LIKE "98000000%" OR mobile LIKE "98100000%"').catch(() => {});
+      await detachBsmScope(dbConn, { tag: FIX_TAG }).catch(() => {});
       await dbConn.query('DELETE FROM retailers WHERE shop_name IN ("Shop A", "Shop B")').catch(() => {});
+      await detachBsmScope(dbConn, { tag: FIX_TAG }).catch(() => {});
       await dbConn.query('DELETE FROM locations WHERE location_name LIKE "TEST_LOCATION_%"').catch(() => {});
       await dbConn.end();
     }

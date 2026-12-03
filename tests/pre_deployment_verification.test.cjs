@@ -591,7 +591,10 @@ async function runVerification() {
     const liveScreenPageExists = fs.existsSync(path.join(__dirname, '..', 'src', 'pages', 'LiveScreen.tsx'));
     const spinWheelComponentExists = fs.existsSync(path.join(__dirname, '..', 'src', 'components', 'draw', 'SpinWheel.tsx'));
     const adminSpinWheelExists = fs.existsSync(path.join(__dirname, '..', 'src', 'pages', 'admin', 'AdminSpinWheel.tsx'));
-    const liveScreenRoutePreserved = adminDashboardCode.includes('<Route path="/live-screen" element={<LiveScreen />} />');
+    // The public Live Screen route is declared at the app root (src/App.tsx); the admin dashboard only
+    // redirects its nested /live-screen to /admin/live-screen.
+    const appRouterCode = fs.readFileSync(path.join(__dirname, '..', 'src', 'App.tsx'), 'utf8');
+    const liveScreenRoutePreserved = appRouterCode.includes('<Route path="/live-screen" element={<LiveScreen />} />');
     recordTest(
       'Live Screen',
       'Live Screen page, wheel components, and route fully preserved',

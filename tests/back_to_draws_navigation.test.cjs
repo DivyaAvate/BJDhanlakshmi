@@ -90,8 +90,18 @@ async function runBackToDrawsNavigationTestSuite() {
 
     // Check button label change
     assert(compContent.includes('<span>Back to Draws</span>'), 'Button label is changed to "Back to Draws"');
-    assert(!compContent.includes('<span>Back to Draw History</span>'),
-      'Old button label "Back to Draw History" is completely removed');
+    // The MAIN back link (#btn-back-to-draws) must say "Back to Draws", never "Back to Draw History".
+    // A separate "Back to Draw History" button is allowed ONLY in historical view
+    // (required by previous_draws_history.test.cjs), guarded by isHistoricalView && onBackToHistory.
+    const mainLinkStart = compContent.indexOf('id="btn-back-to-draws"');
+    const mainLinkEnd = compContent.indexOf('</Link>', mainLinkStart);
+    const mainLink = mainLinkStart > -1 && mainLinkEnd > mainLinkStart ? compContent.slice(mainLinkStart, mainLinkEnd) : '';
+    assert(mainLink.includes('<span>Back to Draws</span>') && !mainLink.includes('Back to Draw History'),
+      'Main back button (#btn-back-to-draws) uses "Back to Draws", not the old "Back to Draw History" label');
+    const historyLabelIdx = compContent.indexOf('<span>Back to Draw History</span>');
+    const historyGuardIdx = compContent.lastIndexOf('{isHistoricalView && onBackToHistory && (', historyLabelIdx);
+    assert(historyLabelIdx === -1 || (historyGuardIdx > -1 && historyLabelIdx - historyGuardIdx < 900),
+      '"Back to Draw History" appears only in the historical-view button (isHistoricalView && onBackToHistory)');
     assert(compContent.includes('title="Return to Draws and conduct lucky draws"'),
       'Button title accurately describes destination');
     assert(compContent.includes('id="btn-back-to-draws"'),
@@ -117,7 +127,10 @@ async function runBackToDrawsNavigationTestSuite() {
     const confettiPath = path.join(__dirname, '..', 'src', 'components', 'draw', 'Confetti.tsx');
     assert(fs.existsSync(confettiPath), 'Confetti.tsx exists');
     const confettiContent = fs.readFileSync(confettiPath, 'utf8');
-    assert(confettiContent.includes('className="absolute w-3 h-6 opacity-80 rounded-sm pointer-events-none"'),
+    // Every confetti particle rendered in pieces.map must carry pointer-events-none
+    const piecesIdx = confettiContent.indexOf('pieces.map(');
+    const particleBlock = piecesIdx > -1 ? confettiContent.slice(piecesIdx, confettiContent.indexOf('style={{', piecesIdx)) : '';
+    assert(/className=\{?[`"]absolute pointer-events-none/.test(particleBlock),
       'Confetti individual particles have pointer-events-none to prevent click interception');
 
     // Other toolbar actions remain unaffected

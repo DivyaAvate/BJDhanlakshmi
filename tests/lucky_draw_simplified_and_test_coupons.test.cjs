@@ -33,6 +33,8 @@
 
 const http = require('http');
 const mysql = require('mysql2/promise');
+const { attachBsmScopeForRetailer, detachBsmScope } = require('./helpers/drawScopeFixture.cjs');
+const FIX_TAG = 'lucky_draw_simplified_and_test_coupons';
 const dotenv = require('dotenv');
 
 dotenv.config();
@@ -142,7 +144,9 @@ async function runTestSuite() {
     await dbConn.query('DELETE FROM customer_coupons WHERE coupon_id LIKE "CPN-SIMP-%"').catch(() => {});
     await dbConn.query('DELETE FROM coupons WHERE id LIKE "CPN-SIMP-%"').catch(() => {});
     await dbConn.query('DELETE FROM customers WHERE mobile LIKE "9799999%"').catch(() => {});
+    await detachBsmScope(dbConn, { tag: FIX_TAG }).catch(() => {});
     await dbConn.query('DELETE FROM retailers WHERE shop_name = "SIMPLIFIED_TEST_SHOP"').catch(() => {});
+    await detachBsmScope(dbConn, { tag: FIX_TAG }).catch(() => {});
     await dbConn.query('DELETE FROM locations WHERE location_name = "SIMPLIFIED_TEST_LOC"').catch(() => {});
 
     // Create a location under ZSM 472
@@ -157,6 +161,7 @@ async function runTestSuite() {
        VALUES ("Test Retailer", "9799999001", "SIMPLIFIED_TEST_SHOP", ?, "Retailer", "Paid", FALSE)`,
       [testLocationId]
     );
+    await attachBsmScopeForRetailer(dbConn, { retailerId: insertRet.insertId, tag: FIX_TAG });
     testRetailerId = insertRet.insertId;
 
     // Also populate 300 unassigned coupons in inventory for this retailer so test coupon issuing can assign them
@@ -269,8 +274,9 @@ async function runTestSuite() {
     const zsm2ExcludedScope = zsm2ScopesRes.data?.scopes?.find((s) => s.scope_id === 136 || (s.is_locked && !s.is_completed));
     recordTest(
       'Dynamic Reasons',
-      'ZSM 2 location dynamically reports required threshold of 2,000 coupons in exclusion reason',
-      zsm2ExcludedScope && zsm2ExcludedScope.exclusion_reason?.includes('of 2,000 required'),
+      // DRAW_RULES.md §7: ZSM 2 (#589) locations need 250 assigned coupons (first tier), same as ZSM 1
+      'ZSM 2 location dynamically reports required threshold of 250 coupons in exclusion reason',
+      zsm2ExcludedScope && zsm2ExcludedScope.exclusion_reason?.includes('of 250 required'),
       `Reason: "${zsm2ExcludedScope?.exclusion_reason}"`
     );
 
@@ -496,15 +502,20 @@ async function runTestSuite() {
     );
 
     // Verify batch is gone or marked reverted
+    // Revert keeps the batch row for the audit trail (DRAW_RULES §9) but marks it REVERTED,
+    // and its winners are archived in winners_reverted, so the batch is no longer active.
     const [batchPostRevert] = await dbConn.query(
-      `SELECT COUNT(*) as cnt FROM draw_batches WHERE batch_id = ?`,
-      [testBatchId]
+      `SELECT status, (SELECT COUNT(*) FROM winners WHERE batch_id = ?) AS active_winners,
+              (SELECT COUNT(*) FROM winners_reverted WHERE batch_id = ?) AS archived_winners
+         FROM draw_batches WHERE batch_id = ?`,
+      [testBatchId, testBatchId, testBatchId]
     );
     recordTest(
       'Revert Action',
-      'Draw batch record removed from active draw_batches table',
-      batchPostRevert[0].cnt === 0,
-      `Remaining batches: ${batchPostRevert[0].cnt}`
+      'Draw batch is no longer active: kept for audit with status REVERTED, winners archived',
+      batchPostRevert.length === 1 && batchPostRevert[0].status === 'REVERTED' &&
+        Number(batchPostRevert[0].active_winners) === 0 && Number(batchPostRevert[0].archived_winners) > 0,
+      `Status: ${batchPostRevert[0]?.status}, active winners: ${batchPostRevert[0]?.active_winners}, archived: ${batchPostRevert[0]?.archived_winners}`
     );
 
     // Verify getDrawScopes now shows the location back in the eligible list!
@@ -532,7 +543,9 @@ async function runTestSuite() {
       [testRetailerId]
     ).catch(() => {});
     await dbConn.query(`DELETE FROM coupons WHERE retailer_id = ?`, [testRetailerId]).catch(() => {});
+    await detachBsmScope(dbConn, { tag: FIX_TAG }).catch(() => {});
     await dbConn.query(`DELETE FROM retailers WHERE id = ?`, [testRetailerId]).catch(() => {});
+    await detachBsmScope(dbConn, { tag: FIX_TAG }).catch(() => {});
     await dbConn.query(`DELETE FROM locations WHERE id = ?`, [testLocationId]).catch(() => {});
     await dbConn.query(`DELETE FROM customers WHERE mobile LIKE '999%' AND name LIKE 'Test Customer%'`).catch(() => {});
     console.log('  Cleaned up all temporary test records successfully.');

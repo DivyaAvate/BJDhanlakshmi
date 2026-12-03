@@ -3,6 +3,7 @@ const {
   getDbConnection,
   fetchZsmRules,
   queryLocationDrawScope,
+  prepareCouponsForLocation,
   THRESHOLDS,
   DEFAULT_MATRIX_LOCATIONS,
   TEST_TAG,
@@ -15,6 +16,9 @@ async function runTests() {
   console.log('================================================================================\n');
 
   const { pool, dbName } = await getDbConnection();
+  // Teardown markers: everything this run creates has an id above these and carries the utility's tags.
+  const [[{ maxCcId }]] = await pool.query('SELECT COALESCE(MAX(id), 0) AS maxCcId FROM customer_coupons');
+  const [[{ maxCustId }]] = await pool.query('SELECT COALESCE(MAX(id), 0) AS maxCustId FROM customers');
 
   try {
     // Test 1: Verify safe database environment
@@ -37,6 +41,13 @@ async function runTests() {
     assert.strictEqual(rules[4].min_coupons, 3000, 'Tier 5 min must be 3000');
     assert.strictEqual(rules[4].total_gifts, 201, 'Tier 5 gifts must be 201');
     console.log('  PASSED: All 5 ZSM draw rules matched exact configured thresholds\n');
+
+    // Setup: issue the test-coupon matrix with the utility itself (previously this suite only passed if
+    // `npm run test:coupons:prepare` had been run by hand beforehand). Removed again in finally.
+    console.log('Setup: preparing the 5-location test-coupon matrix...');
+    for (const item of DEFAULT_MATRIX_LOCATIONS) {
+      await prepareCouponsForLocation(pool, item.locationId, item.target, 472, false);
+    }
 
     // Test 3: Verify all 5 matrix locations meet their respective thresholds
     console.log('Test 3: Verifying all 5 target threshold locations in draw engine...');
@@ -80,6 +91,21 @@ async function runTests() {
     console.log('🎉 ALL 5 TEST SUITE CHECKS PASSED SUCCESSFULLY!');
     console.log('================================================================================');
   } finally {
+    // Teardown: remove ONLY the rows this run created (tagged + created after the markers above).
+    const [newCc] = await pool.query(
+      'SELECT id, coupon_id FROM customer_coupons WHERE id > ? AND coupon_id LIKE ?',
+      [maxCcId, `${TEST_TAG}-%`]
+    );
+    const newCouponIds = newCc.map((r) => r.coupon_id);
+    if (newCc.length) await pool.query('DELETE FROM customer_coupons WHERE id IN (?)', [newCc.map((r) => r.id)]);
+    for (let i = 0; i < newCouponIds.length; i += 1000) {
+      await pool.query('DELETE FROM coupons WHERE id IN (?)', [newCouponIds.slice(i, i + 1000)]);
+    }
+    await pool.query(
+      'DELETE c FROM customers c LEFT JOIN customer_coupons cc ON cc.customer_id = c.id WHERE c.id > ? AND c.loan_number LIKE ? AND cc.id IS NULL',
+      [maxCustId, `${CUST_TAG}-%`]
+    );
+    console.log(`Teardown: removed ${newCc.length} test coupon assignment(s) created by this run`);
     await pool.end();
   }
 }

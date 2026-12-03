@@ -100,7 +100,8 @@ async function run() {
 
   // Find the location card JSX block
   const cardStart = code.indexOf('{filteredScopes.map((scope) => {');
-  const cardEnd = code.indexOf('{/* Preview & Confirmation Modal */}');
+  // The preview modal was replaced by the single-click flow; the card loop now ends before the gifts modal.
+  const cardEnd = code.indexOf('{/* VIEW GIFTS / PRIZE CATALOG MODAL */}', cardStart);
 
   assert(cardStart > -1 && cardEnd > cardStart, 'Location cards loop block found in AdminDrawsDashboard.tsx');
 
@@ -125,14 +126,18 @@ async function run() {
   assert(cardBlock.includes('Applicable Rule:'), 'Applicable Rule label and condition_name are PRESERVED on card');
   assert(cardBlock.includes('Gift Allocation:'), 'Gift Allocation label and total_gifts are PRESERVED on card');
   assert(cardBlock.includes('isLocked && scope.lock_reason'), 'Lock Warning message with reason is PRESERVED when locked');
-  assert(cardBlock.includes('Preview & Start Draw'), 'Preview & Start Draw action button is PRESERVED on card');
-  assert(cardBlock.includes('Resume Batch'), 'Resume Batch action button is PRESERVED on card');
+  // Current single-click card actions: "Execute Draw" starts a draw, "Complete Draw >>" resumes an active batch
+  assert(cardBlock.includes('handleExecuteDraw(scope.scope_id)') && cardBlock.includes('<span>Execute Draw</span>'),
+    'Execute Draw (start draw) action button is PRESERVED on card');
+  assert(cardBlock.includes('handleResumeOrCompleteBatch(scope.scope_id)') && cardBlock.includes('Complete Draw &gt;&gt;'),
+    'Complete Draw (resume active batch) action button is PRESERVED on card');
   assert(cardBlock.includes('Draw Locked'), 'Draw Locked disabled button is PRESERVED on card');
 
   console.log('\n--- 3. Checking Other Features & Modal Previews Preserved ---');
   // Check modal preview still has its full audit statistics
-  const previewModal = code.slice(cardEnd);
-  assert(previewModal.includes('Eligible Customers'), 'Preview & Confirmation Modal keeps full customer audit statistics');
+  // Full customer audit statistics live in the location details panel (outside the compact cards)
+  const outsideCards = code.slice(0, cardStart) + code.slice(cardEnd);
+  assert(outsideCards.includes('Eligible Customers & Assigned Coupons'), 'Location details panel keeps full customer audit statistics');
   assert(code.includes('prizesModalOpen'), 'View Gifts modal popup functionality is PRESERVED');
   assert(code.includes('activeMainTab === \'HISTORY\''), 'Draw History tab functionality is PRESERVED');
   assert(code.includes('handleOpenRevert'), 'Revert Draw functionality is PRESERVED');

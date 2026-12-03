@@ -284,11 +284,26 @@ async function runTestSuite() {
         `Loc2 returned scope_id ${resLoc2.data.scope_id}, Loc10 returned scope_id ${resLoc10.data.scope_id}`
       );
 
+      // Each response must carry ITS OWN location's count. Expected values are counted independently from the DB
+      // (the old hard-coded 250/101 broke when test coupons were issued to Location 10 on 2026-10-24).
+      const [expectedCounts] = await dbConn.query(
+        `SELECT r.location_id, COUNT(DISTINCT cc.coupon_id) AS cnt
+           FROM customer_coupons cc
+           JOIN customers c ON c.id = cc.customer_id AND c.is_disqualified = FALSE
+           JOIN coupons cou ON cou.id = cc.coupon_id
+           JOIN retailers r ON r.id = cou.retailer_id
+           JOIN hierarchy_users b ON b.id = r.bsm_id AND b.role = 'BSM' AND b.status = 'Active'
+           JOIN bsm_locations bl ON bl.bsm_id = r.bsm_id AND bl.location_id = r.location_id
+          WHERE r.location_id IN (2, 10) AND r.role = 'Retailer' AND r.payment_status = 'Paid' AND r.is_disqualified = FALSE
+          GROUP BY r.location_id`
+      );
+      const expected2 = Number(expectedCounts.find((r) => Number(r.location_id) === 2)?.cnt || 0);
+      const expected10 = Number(expectedCounts.find((r) => Number(r.location_id) === 10)?.cnt || 0);
       recordTest(
         'Scenario 4',
-        'Coupon counts are mutually exclusive (250 for Loc 2 vs 101 for Loc 10)',
-        loc2Count === 250 && loc10Count === 101,
-        `Loc2 count: ${loc2Count}, Loc10 count: ${loc10Count}`
+        'Coupon counts are mutually exclusive (each location returns its own DB count)',
+        loc2Count === expected2 && loc10Count === expected10 && expected2 > 0 && expected10 > 0,
+        `Loc2 count: ${loc2Count} (DB ${expected2}), Loc10 count: ${loc10Count} (DB ${expected10})`
       );
 
       // Verify that Location 10's coupons do not appear in Location 2's participants
@@ -372,15 +387,41 @@ async function runTestSuite() {
     // =========================================================================
     console.log('\n--- SCENARIO 6: Issue Button Appears Only When Required ---');
     {
-      // Scope 10 (Karad 2) has 101 coupons -> less than 250 required -> requires_issue: true
-      const res10 = await httpRequest({
-        path: '/api/draw/scope/participants?drawLevel=BSM&zsmId=472&scopeId=10',
-        headers: authHeaders
-      });
+      // Pick a ZSM 472 location that is genuinely under the 250 threshold (1..249 customer-assigned coupons
+      // under the current scope rule, no completed draw). Previously hard-coded to #10 "Karad 2" (101 coupons),
+      // which stopped being under threshold once test coupons were issued there on 2026-10-24.
+      const [underRows] = await dbConn.query(
+        `SELECT r.location_id, COUNT(DISTINCT cc.coupon_id) AS cnt
+           FROM customer_coupons cc
+           JOIN customers c ON c.id = cc.customer_id AND c.is_disqualified = FALSE
+           JOIN coupons cou ON cou.id = cc.coupon_id
+           JOIN retailers r ON r.id = cou.retailer_id AND r.role = 'Retailer' AND r.payment_status = 'Paid' AND r.is_disqualified = FALSE
+           JOIN hierarchy_users b ON b.id = r.bsm_id AND b.role = 'BSM' AND b.status = 'Active'
+           JOIN bsm_locations bl ON bl.bsm_id = r.bsm_id AND bl.location_id = r.location_id
+           JOIN locations l ON l.id = r.location_id AND l.zsm_id = 472
+          WHERE NOT EXISTS (SELECT 1 FROM draw_batches db WHERE db.scope_id = r.location_id AND db.draw_level = 'BSM' AND db.status = 'COMPLETED')
+          GROUP BY r.location_id
+         HAVING cnt BETWEEN 1 AND 249
+          ORDER BY r.location_id
+          LIMIT 1`
+      );
+      const under = underRows[0];
+      recordTest(
+        'Scenario 6',
+        'Test data contains an under-threshold ZSM 472 location (1..249 assigned coupons)',
+        Boolean(under),
+        under ? `Using Location #${under.location_id} with ${under.cnt} coupons` : 'No under-threshold location found'
+      );
+      const res10 = under
+        ? await httpRequest({
+            path: `/api/draw/scope/participants?drawLevel=BSM&zsmId=472&scopeId=${under.location_id}`,
+            headers: authHeaders
+          })
+        : { data: {} };
 
       recordTest(
         'Scenario 6',
-        'Under-threshold Location #10 (101 coupons) reports requires_issue: true',
+        `Under-threshold Location #${under?.location_id} (${under?.cnt} coupons) reports requires_issue: true`,
         res10.data.requires_issue === true && res10.data.is_eligible === false,
         `requires_issue: ${res10.data.requires_issue}, coupons: ${res10.data.customer_assigned_coupons}/250`
       );
@@ -388,7 +429,8 @@ async function runTestSuite() {
       recordTest(
         'Scenario 6',
         'Exclusion reason clearly communicates required shortfall',
-        typeof res10.data.exclusion_reason === 'string' && res10.data.exclusion_reason.includes('101 of 250 required'),
+        typeof res10.data.exclusion_reason === 'string' && Boolean(under) &&
+          res10.data.exclusion_reason.includes(`${Number(under.cnt).toLocaleString('en-IN')} of 250 required`),
         `Exclusion reason: "${res10.data.exclusion_reason}"`
       );
     }
@@ -472,21 +514,25 @@ async function runTestSuite() {
         `Foreign retailer found: ${foreignRetailerFound}`
       );
 
-      // Verify that Diamond1 (ZSM 589) threshold rules (2,000 threshold, 141 max gifts) apply to Diamond1
+      // Diamond1 (ZSM 589) per DRAW_RULES.md §7: first tier at 250 coupons, highest tier 141 gifts (no 201 tier).
       const diamondScopesRes = await httpRequest({
         path: '/api/draw/scopes?drawLevel=BSM&zsmId=589',
         headers: authHeaders
       });
 
-      const diamondScope = diamondScopesRes.data.scopes?.[0];
-      const diamondPass = diamondScope?.min_coupons_required === 2000 &&
-        (diamondScope?.total_gifts === 141 || diamondScope?.lock_reason?.includes('2,000 issued coupons required'));
+      const diamondScopes = diamondScopesRes.data.scopes || [];
+      const diamondScope = diamondScopes[0];
+      const diamondPass = diamondScopes.length > 0 &&
+        diamondScopes.every((s) => s.min_coupons_required === 250 && Number(s.total_gifts || 0) <= 141) &&
+        diamondScopes
+          .filter((s) => s.is_locked && !s.is_completed && Number(s.issued_coupons || 0) < 250)
+          .every((s) => String(s.lock_reason || '').includes('250 issued coupons required'));
 
       recordTest(
         'Scenario 8',
-        'Diamond1 scope enforces 2,000 threshold and 141 gift cap at BSM level',
+        'Diamond1 scopes enforce the 250 threshold and the 141-gift cap at BSM level (DRAW_RULES §7)',
         Boolean(diamondPass),
-        `min_coupons_required: ${diamondScope?.min_coupons_required}, lock_reason: "${diamondScope?.lock_reason}"`
+        `scopes: ${diamondScopes.length}, first min_coupons_required: ${diamondScope?.min_coupons_required}, max gifts: ${Math.max(0, ...diamondScopes.map((s) => Number(s.total_gifts || 0)))}`
       );
     }
 

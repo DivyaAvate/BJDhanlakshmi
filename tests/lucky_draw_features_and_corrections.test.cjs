@@ -14,6 +14,8 @@
 
 const http = require('http');
 const mysql = require('mysql2/promise');
+const { attachBsmScopeForRetailer, detachBsmScope } = require('./helpers/drawScopeFixture.cjs');
+const FIX_TAG = 'lucky_draw_features_and_corrections';
 const dotenv = require('dotenv');
 
 dotenv.config();
@@ -127,7 +129,9 @@ async function runTestSuite() {
     await dbConn.query('DELETE FROM customer_coupons WHERE coupon_id LIKE "CPN-FEAT-%"').catch(() => {});
     await dbConn.query('DELETE FROM coupons WHERE id LIKE "CPN-FEAT-%"').catch(() => {});
     await dbConn.query('DELETE FROM customers WHERE mobile LIKE "97000000%"').catch(() => {});
+    await detachBsmScope(dbConn, { tag: FIX_TAG }).catch(() => {});
     await dbConn.query('DELETE FROM retailers WHERE shop_name = "Feature Test Shop"').catch(() => {});
+    await detachBsmScope(dbConn, { tag: FIX_TAG }).catch(() => {});
     await dbConn.query('DELETE FROM locations WHERE location_name = "TEST_FEATURE_LOCATION"').catch(() => {});
 
     // Create a location under ZSM 472
@@ -142,6 +146,7 @@ async function runTestSuite() {
        VALUES ("Feature Retailer", "9700000001", "Feature Test Shop", ?, "Retailer", "Paid", FALSE)`,
       [testLocId]
     );
+    await attachBsmScopeForRetailer(dbConn, { retailerId: retRes.insertId, tag: FIX_TAG });
     testRetailerId = retRes.insertId;
 
     // Insert 300 coupons for this retailer in coupons table
@@ -458,14 +463,15 @@ async function runTestSuite() {
       `Status: ${revertRes.statusCode}, Message: ${revertRes.data?.message}`
     );
 
-    // Verify batch deleted from draw_batches
-    const [postBatches] = await dbConn.query('SELECT id FROM draw_batches WHERE batch_id = ?', [batchId]);
+    // Revert keeps the batch row for the audit trail (DRAW_RULES §9) with status REVERTED;
+    // it must no longer be an active (IN_PROGRESS/COMPLETED) batch.
+    const [postBatches] = await dbConn.query('SELECT status FROM draw_batches WHERE batch_id = ?', [batchId]);
     recordTest(
       3,
       'Revert Workflow',
-      'Batch record is deleted from draw_batches table',
-      postBatches.length === 0,
-      `Batch count in DB: ${postBatches.length}`
+      'Batch record is no longer active: kept for audit with status REVERTED',
+      postBatches.length === 1 && postBatches[0].status === 'REVERTED',
+      `Batch rows: ${postBatches.length}, status: ${postBatches[0]?.status}`
     );
 
     // Verify winners deleted from winners table
@@ -541,7 +547,9 @@ async function runTestSuite() {
       await dbConn.query('DELETE FROM customer_coupons WHERE coupon_id LIKE "CPN-FEAT-%"').catch(() => {});
       await dbConn.query('DELETE FROM coupons WHERE id LIKE "CPN-FEAT-%"').catch(() => {});
       await dbConn.query('DELETE FROM customers WHERE mobile LIKE "97000000%"').catch(() => {});
+      await detachBsmScope(dbConn, { tag: FIX_TAG }).catch(() => {});
       await dbConn.query('DELETE FROM retailers WHERE shop_name = "Feature Test Shop"').catch(() => {});
+      await detachBsmScope(dbConn, { tag: FIX_TAG }).catch(() => {});
       await dbConn.query('DELETE FROM locations WHERE location_name = "TEST_FEATURE_LOCATION"').catch(() => {});
       await dbConn.end();
     }

@@ -16,7 +16,8 @@
     "test:coupons:verify": "node scripts/issue_lucky_draw_test_coupons.cjs --verify",
     "test:coupons:prepare": "node scripts/issue_lucky_draw_test_coupons.cjs --matrix --confirm",
     "test:coupons:cleanup": "node scripts/issue_lucky_draw_test_coupons.cjs --cleanup --confirm",
-    "test:draw-integrity": "tsx tests/one_win_per_customer.test.ts && tsx tests/winner_notifications_gate.test.ts"
+    "test:draw-integrity": "tsx tests/one_win_per_customer.test.ts && tsx tests/winner_notifications_gate.test.ts",
+    "test:all": "node scripts/run-all-tests.cjs"
   },
   "dependencies": {
     "@coffeebeanslabs/country_state_district": "^1.0.1",

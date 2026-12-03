@@ -126,7 +126,8 @@ async function runRegressionSuite() {
         [DIAMOND1_ZSM_ID]
       );
 
-      const dbRule = dbRuleRows[0];
+      // ZSM 2 has 250/500/1000/2000 tiers (DRAW_RULES §7); this requirement concerns the 2,000 tier.
+      const dbRule = dbRuleRows.find((r) => Number(r.min_coupons) === 2000);
       const dbBreakdown = typeof dbRule?.gift_breakdown === 'string' ? JSON.parse(dbRule.gift_breakdown) : dbRule?.gift_breakdown || [];
       const sumDbBreakdown = dbBreakdown.reduce((sum, g) => sum + (g.quantity || 0), 0);
 

@@ -99,7 +99,11 @@ async function runTestSuite() {
     assert(zsmUser?.phone === '7679311111', `ZSM phone is "7679311111" (got "${zsmUser?.phone}")`);
     assert(zsmUser?.status === 'Active', `ZSM status is "Active" (got "${zsmUser?.status}")`);
     assert(Array.isArray(zsmUser?.locations), 'ZSM locations is an array');
-    assert(zsmUser?.locations?.length === 141, `ZSM territory locations count is 141 (got ${zsmUser?.locations?.length})`);
+    // ZSM territory = every ACTIVE location owned by the ZSM (locations.zsm_id). Derived from the DB instead of a
+    // hard-coded snapshot (141 included 7 leftover AUTOTEST locations from an old suite).
+    const [[{ expectedZsmLocations }]] = await pool.query("SELECT COUNT(*) AS expectedZsmLocations FROM locations WHERE zsm_id = 472 AND status = 'active'");
+    assert(Number(expectedZsmLocations) > 0 && zsmUser?.locations?.length === Number(expectedZsmLocations),
+      `ZSM territory locations count equals its ${expectedZsmLocations} active locations (got ${zsmUser?.locations?.length})`);
 
     // -------------------------------------------------------------------------
     // 4. PLATINUM (RSM) PROFILE API VERIFICATION

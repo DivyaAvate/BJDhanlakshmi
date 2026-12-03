@@ -66,13 +66,17 @@ async function runTestSuite() {
 
     // 1b. The approved actions exist in toolbar
     const hasBackToDraws = compContent.includes('<span>Back to Draws</span>');
-    const hasOldBackToHistory = compContent.includes('<span>Back to Draw History</span>');
+    // The main back link must not use the old label; a separate "Back to Draw History" button is
+    // allowed only in historical view (required by previous_draws_history.test.cjs).
+    const mainLinkStart = compContent.indexOf('id="btn-back-to-draws"');
+    const mainLink = mainLinkStart > -1 ? compContent.slice(mainLinkStart, compContent.indexOf('</Link>', mainLinkStart)) : '';
+    const hasOldBackToHistory = mainLink.includes('Back to Draw History');
     const hasPreviousDraws = compContent.includes('<span>Previous Draws</span>');
     const hasPrintRoster = compContent.includes('<span>Print Roster</span>');
     const hasRevertDraw = compContent.includes('<span>Revert Draw</span>');
 
     assert(hasBackToDraws, 'Action 1: "Back to Draws" button is present');
-    assert(!hasOldBackToHistory, 'Old "Back to Draw History" label is removed from button');
+    assert(!hasOldBackToHistory, 'Old "Back to Draw History" label is removed from the main back button');
     assert(hasPreviousDraws, 'Action 2: "Previous Draws" is present');
     assert(hasPrintRoster, 'Action 3: "Print Roster" is present');
     assert(hasRevertDraw, 'Action 4: "Revert Draw" is present');
@@ -217,7 +221,10 @@ async function runTestSuite() {
     assert(dashContent.includes("next.delete('batchId');"), 'handleBackToDraws clears batchId from searchParams');
     assert(dashContent.includes("next.set('tab', 'history');"), 'handleBackToHistory switches tab to history');
     assert(dashContent.includes("setActiveMainTab('HISTORY');"), 'handleBackToHistory switches activeMainTab to HISTORY');
-    assert(dashContent.includes("handleViewCompletedBatch(urlBatchId, undefined, { is_historical: true });"),
+    // Direct open / refresh with ?batchId=... loads the completed batch view; it is flagged historical
+    // when opened from the history tab (?tab=history).
+    assert(dashContent.includes("const isHistoryTab = searchParams.get('tab') === 'history';") &&
+      dashContent.includes("handleViewCompletedBatch(urlBatchId, undefined, { is_historical: isHistoryTab });"),
       'Direct open or page refresh with ?batchId=... correctly loads batch view');
 
     console.log('\n========================================================================');

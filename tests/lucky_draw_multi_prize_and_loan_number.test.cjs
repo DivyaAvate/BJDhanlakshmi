@@ -9,6 +9,8 @@
 
 const http = require('http');
 const mysql = require('mysql2/promise');
+const { attachBsmScopeForRetailer, detachBsmScope } = require('./helpers/drawScopeFixture.cjs');
+const FIX_TAG = 'lucky_draw_multi_prize_and_loan_number';
 const dotenv = require('dotenv');
 
 dotenv.config();
@@ -117,7 +119,9 @@ async function runTests() {
     await dbConn.query('DELETE FROM customer_coupons WHERE coupon_id LIKE "CPN-MLT-%"');
     await dbConn.query('DELETE FROM coupons WHERE id LIKE "CPN-MLT-%"');
     await dbConn.query('DELETE FROM customers WHERE mobile LIKE "97000000%"');
+    await detachBsmScope(dbConn, { tag: FIX_TAG }).catch(() => {});
     await dbConn.query('DELETE FROM retailers WHERE shop_name = "Shop MultiPrize"');
+    await detachBsmScope(dbConn, { tag: FIX_TAG }).catch(() => {});
     await dbConn.query('DELETE FROM locations WHERE location_name = "TEST_LOC_MULTIPRIZE"');
 
     // Create dedicated test location under ZSM 472
@@ -133,6 +137,7 @@ async function runTests() {
        VALUES (?, ?, ?, ?, 'Retailer', 'Paid', FALSE)`,
       ['Retailer Multi', '9700000000', 'Shop MultiPrize', testLocId]
     );
+    await attachBsmScopeForRetailer(dbConn, { retailerId: retRes.insertId, tag: FIX_TAG });
     testRetailerId = retRes.insertId;
 
     // Seed 30 customers: 28 with valid loan numbers, 2 with NULL loan numbers
@@ -424,12 +429,16 @@ async function runTests() {
     );
 
     // Verify batch record was cleaned up upon revert
-    const [afterRevertBatch] = await dbConn.query('SELECT COUNT(*) as cnt FROM draw_batches WHERE batch_id = ?', [batchId]);
+    // Revert keeps the batch row for audit (DRAW_RULES §9) with status REVERTED, i.e. not an active batch
+    const [afterRevertBatch] = await dbConn.query(
+      "SELECT SUM(status IN ('IN_PROGRESS','COMPLETED')) AS active_cnt, SUM(status = 'REVERTED') AS reverted_cnt FROM draw_batches WHERE batch_id = ?",
+      [batchId]
+    );
     recordTest(
       'Suite 7: Revert Draw',
-      'Draw batch record safely removed from active batches upon revert',
-      afterRevertBatch[0].cnt === 0,
-      `Batches remaining: ${afterRevertBatch[0].cnt}`
+      'Draw batch record safely removed from active batches upon revert (kept as REVERTED for audit)',
+      Number(afterRevertBatch[0].active_cnt || 0) === 0 && Number(afterRevertBatch[0].reverted_cnt || 0) === 1,
+      `Active batches remaining: ${afterRevertBatch[0].active_cnt || 0}, REVERTED: ${afterRevertBatch[0].reverted_cnt || 0}`
     );
 
     // --------------------------------------------------------------------------
@@ -485,7 +494,9 @@ async function runTests() {
     await dbConn.query('DELETE FROM coupons WHERE id LIKE "CPN-MLT-%"');
     await dbConn.query('DELETE FROM customers WHERE mobile LIKE "97000000%"');
     await dbConn.query('DELETE FROM draw_batches WHERE scope_id = ?', [testLocId]);
+    await detachBsmScope(dbConn, { tag: FIX_TAG }).catch(() => {});
     await dbConn.query('DELETE FROM retailers WHERE id = ?', [testRetailerId]);
+    await detachBsmScope(dbConn, { tag: FIX_TAG }).catch(() => {});
     await dbConn.query('DELETE FROM locations WHERE id = ?', [testLocId]);
     recordTest('Teardown', 'Cleaned up temporary test artifacts safely', true);
 

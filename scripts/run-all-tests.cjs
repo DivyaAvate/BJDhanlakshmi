@@ -1,0 +1,174 @@
+#!/usr/bin/env node
+/**
+ * Runs every tests/*.cjs suite plus the draw-integrity tests (npm run test:all).
+ *
+ * - Refuses to run unless .env DATABASE_URL points to localhost/dhanlakshmi_local_test.
+ * - Refuses to run if port 5002 is already in use (stop your dev server first): the suites
+ *   need a server, so this runner starts its OWN on the test DB with every outbound message
+ *   blocked (NOTIFICATIONS_DISABLED=true, WINNER_NOTIFICATIONS_ENABLED=false) and stops it at the end.
+ * - Phase A: server with LEGACY_DRAW_ENABLED=false (production default) for all regular suites.
+ * - Phase B: server restarted with LEGACY_DRAW_ENABLED=true for suites that also exercise legacy routes.
+ * - Suites that load TypeScript sources run through tsx.
+ * Logs: scratch/test_logs/<suite>.log (gitignored). Exit code 1 if any suite fails.
+ */
+const { spawn, spawnSync } = require('child_process');
+const fs = require('fs');
+const net = require('net');
+const path = require('path');
+const http = require('http');
+
+const ROOT = path.join(__dirname, '..');
+const LOG_DIR = path.join(ROOT, 'scratch', 'test_logs');
+const PORT = 5002;
+const REQUIRED_DB = 'dhanlakshmi_local_test';
+const SUITE_TIMEOUT_MS = 240000;
+
+/** Suites that must run through tsx because they require() .ts sources. */
+const TSX_SUITES = new Set(['zsm_diamond_inventory_isolation.test.cjs', 'zsm_threshold_rules_regression.test.cjs']);
+/** Suites whose checks include legacy draw routes (/api/draw/preview etc.). */
+const LEGACY_SUITES = new Set(['verify_manual_spin_25s_animation.test.cjs']);
+/** TypeScript integration suites (npm run test:draw-integrity); they need no HTTP server. */
+const TS_SUITES = ['tests/one_win_per_customer.test.ts', 'tests/winner_notifications_gate.test.ts'];
+
+function readEnvDbUrl() {
+  require('dotenv').config({ path: path.join(ROOT, '.env') });
+  const raw = String(process.env.DATABASE_URL || '').replace(/^"|"$/g, '');
+  const u = new URL(raw);
+  const db = u.pathname.replace(/^\//, '');
+  if (db !== REQUIRED_DB || !['127.0.0.1', 'localhost'].includes(u.hostname)) {
+    throw new Error(`Refusing to run: .env DATABASE_URL must be localhost/${REQUIRED_DB} (got ${u.hostname}/${db}).`);
+  }
+}
+
+function portInUse(port) {
+  return new Promise((resolve) => {
+    const s = net.createServer();
+    s.once('error', () => resolve(true));
+    s.once('listening', () => s.close(() => resolve(false)));
+    s.listen(port, '127.0.0.1');
+  });
+}
+
+function ping() {
+  return new Promise((resolve) => {
+    const req = http.get({ host: '127.0.0.1', port: PORT, path: '/api/draw/status', timeout: 3000 }, (res) => {
+      res.resume(); resolve(res.statusCode === 200);
+    });
+    req.on('error', () => resolve(false));
+    req.on('timeout', () => { req.destroy(); resolve(false); });
+  });
+}
+
+async function startServer(legacy) {
+  const logFile = path.join(LOG_DIR, `_server_${legacy ? 'legacy' : 'default'}.log`);
+  const out = fs.openSync(logFile, 'w');
+  const env = {
+    ...process.env,
+    PORT: String(PORT),
+    NOTIFICATIONS_DISABLED: 'true',
+    WINNER_NOTIFICATIONS_ENABLED: 'false',
+    LEGACY_DRAW_ENABLED: legacy ? 'true' : 'false',
+  };
+  const tsxCli = path.join(ROOT, 'node_modules', 'tsx', 'dist', 'cli.mjs');
+  const child = spawn(process.execPath, [tsxCli, 'server.ts'], { cwd: ROOT, env, stdio: ['ignore', out, out] });
+  const deadline = Date.now() + 240000;
+  while (Date.now() < deadline) {
+    if (child.exitCode !== null) throw new Error(`Test server exited early (code ${child.exitCode}); see ${logFile}`);
+    if (await ping()) return child;
+    await new Promise((r) => setTimeout(r, 1500));
+  }
+  child.kill();
+  throw new Error(`Test server did not become ready within 240s; see ${logFile}`);
+}
+
+async function stopServer(child) {
+  if (!child || child.exitCode !== null) return;
+  if (process.platform === 'win32') spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
+  else child.kill('SIGTERM');
+  const deadline = Date.now() + 20000;
+  while (Date.now() < deadline && (await portInUse(PORT))) await new Promise((r) => setTimeout(r, 500));
+}
+
+function firstError(text) {
+  const lines = text.split(/\r?\n/);
+  const hit = lines.find((l) => /❌|\[FAIL\]|FAIL\b|AssertionError|Error:|ECONNREFUSED|ECONNRESET/.test(l)
+    && !/✅|\[PASS\]|0 failed|FAILED:\s+0\b|Failed:\s+0\b/i.test(l));
+  return hit ? hit.trim().slice(0, 160) : '';
+}
+
+function runSuite(file, runner) {
+  const name = path.basename(file);
+  // Suites are written for one-connection-per-request HTTP; disable Node's keep-alive global agent
+  // (otherwise an idle pause > server keepAliveTimeout can surface as "read ECONNRESET").
+  const noKeepAlive = path.join(ROOT, 'tests', 'helpers', 'http-no-keepalive.cjs');
+  const args = runner === 'tsx'
+    ? ['-r', noKeepAlive, path.join(ROOT, 'node_modules', 'tsx', 'dist', 'cli.mjs'), file]
+    : ['-r', noKeepAlive, file];
+  const started = Date.now();
+  const r = spawnSync(process.execPath, args, {
+    cwd: ROOT,
+    env: { ...process.env, NOTIFICATIONS_DISABLED: 'true', WINNER_NOTIFICATIONS_ENABLED: 'false' },
+    encoding: 'utf8',
+    timeout: SUITE_TIMEOUT_MS,
+    maxBuffer: 1 << 26,
+  });
+  const text = `${r.stdout || ''}\n${r.stderr || ''}`;
+  fs.writeFileSync(path.join(LOG_DIR, `${name}.log`), text);
+  const timedOut = r.error && r.error.code === 'ETIMEDOUT';
+  const pass = !timedOut && r.status === 0;
+  return { name, runner, pass, secs: Math.round((Date.now() - started) / 1000), error: pass ? '' : (timedOut ? 'TIMEOUT' : firstError(text) || `exit code ${r.status}`) };
+}
+
+async function main() {
+  readEnvDbUrl();
+  fs.mkdirSync(LOG_DIR, { recursive: true });
+  if (await portInUse(PORT)) {
+    console.error(`Port ${PORT} is in use. Stop the running dev server first (this runner starts its own test server).`);
+    process.exit(2);
+  }
+  const only = process.argv.slice(2);
+  const all = fs.readdirSync(path.join(ROOT, 'tests')).filter((f) => f.endsWith('.cjs')).sort()
+    .filter((f) => !only.length || only.some((o) => f.includes(o)));
+  const results = [];
+  let server = null;
+  try {
+    const regular = all.filter((f) => !LEGACY_SUITES.has(f));
+    const legacy = all.filter((f) => LEGACY_SUITES.has(f));
+    if (regular.length) {
+      console.log(`Starting test server (LEGACY_DRAW_ENABLED=false) on :${PORT} ...`);
+      server = await startServer(false);
+      for (const f of regular) {
+        const res = runSuite(path.join('tests', f), TSX_SUITES.has(f) ? 'tsx' : 'node');
+        results.push(res); console.log(`${res.pass ? 'PASS' : 'FAIL'}  ${f}${res.error ? '  — ' + res.error : ''}`);
+      }
+      await stopServer(server); server = null;
+    }
+    if (legacy.length) {
+      console.log(`Starting test server (LEGACY_DRAW_ENABLED=true) on :${PORT} ...`);
+      server = await startServer(true);
+      for (const f of legacy) {
+        const res = runSuite(path.join('tests', f), TSX_SUITES.has(f) ? 'tsx' : 'node');
+        res.runner += ' +legacy';
+        results.push(res); console.log(`${res.pass ? 'PASS' : 'FAIL'}  ${f}${res.error ? '  — ' + res.error : ''}`);
+      }
+      await stopServer(server); server = null;
+    }
+    if (!only.length || only.some((o) => 'draw-integrity'.includes(o))) {
+      for (const f of TS_SUITES) {
+        const res = runSuite(f, 'tsx');
+        results.push(res); console.log(`${res.pass ? 'PASS' : 'FAIL'}  ${path.basename(f)}${res.error ? '  — ' + res.error : ''}`);
+      }
+    }
+  } finally {
+    await stopServer(server);
+  }
+
+  const passed = results.filter((r) => r.pass).length;
+  const table = ['| Suite | Runner | Result | Time | First error |', '|---|---|---|---|---|',
+    ...results.map((r) => `| ${r.name} | ${r.runner} | ${r.pass ? 'PASS' : 'FAIL'} | ${r.secs}s | ${r.error.replace(/\|/g, '\\|')} |`)].join('\n');
+  fs.writeFileSync(path.join(LOG_DIR, '_summary.md'), `${table}\n\n**${passed}/${results.length} passed**\n`);
+  console.log(`\n${passed}/${results.length} suites passed. Table: scratch/test_logs/_summary.md`);
+  process.exit(passed === results.length ? 0 : 1);
+}
+
+main().catch((e) => { console.error('RUNNER ERROR:', e.message); process.exit(1); });

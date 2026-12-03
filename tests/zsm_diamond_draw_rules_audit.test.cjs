@@ -7,7 +7,8 @@
  * Verifies all 6 requirements from the user specification:
  * 1. ZSM Diamond can allocate all approved gift tiers, including 201 gifts,
  *    when its configured eligibility rules are satisfied.
- * 2. ZSM2 — Diamond1 is blocked below 2,000 eligible customer-issued coupons.
+ * 2. ZSM2 — Diamond1 is blocked below 250 customer-issued coupons (DRAW_RULES.md §7 first tier);
+ *    1,000–1,999 coupons resolve the 71-gift tier, 2,000+ the 141-gift tier.
  * 3. Diamond1 allows no more than 141 gifts at 2,000, 2,500, 4,000, 5,000, and 10,000 coupons.
  * 4. Diamond1 cannot bypass the 141-gift cap during execution or resumption.
  * 5. The two ZSM configurations cannot accidentally use each other's gift limits or scopes.
@@ -17,6 +18,8 @@
 
 const http = require('http');
 const mysql = require('mysql2/promise');
+const { attachBsmScopeForRetailer, detachBsmScope } = require('./helpers/drawScopeFixture.cjs');
+const FIX_TAG = 'zsm_diamond_draw_rules_audit';
 const dotenv = require('dotenv');
 
 dotenv.config();
@@ -204,6 +207,7 @@ async function runRegressionSuite() {
        VALUES (?, 'Test Owner', ?, ?, 'Retailer', 'Paid', 0, 'Active')`,
       [testLocName, testShopMobile, testLocId]
     );
+    await attachBsmScopeForRetailer(pool, { retailerId: retInsert.insertId, tag: FIX_TAG });
     const testRetailerId = retInsert.insertId;
     createdRetailerIds.push(testRetailerId);
 
@@ -354,9 +358,9 @@ async function runRegressionSuite() {
     );
 
     // --------------------------------------------------------------------------
-    // REQUIREMENT 2: ZSM2 — DIAMOND1 IS BLOCKED BELOW 2,000 CUSTOMER COUPONS
+    // REQUIREMENT 2: ZSM2 — DIAMOND1 IS BLOCKED BELOW 250 CUSTOMER COUPONS (DRAW_RULES.md §7)
     // --------------------------------------------------------------------------
-    console.log('\n--- REQUIREMENT 2: ZSM2 — DIAMOND1 BLOCKED BELOW 2,000 COUPONS ---');
+    console.log('\n--- REQUIREMENT 2: ZSM2 — DIAMOND1 BLOCKED BELOW 250 COUPONS ---');
 
     // Test a real location under ZSM2 — Diamond1 (e.g. Akkalkuwa, ID 135) with 0 coupons
     const akkalkuwaRes = await httpRequest({
@@ -370,11 +374,11 @@ async function runRegressionSuite() {
       '2.1',
       'ZSM2 — Diamond1 scope with 0 customer-issued coupons is locked',
       akkPreview?.is_locked === true &&
-        akkPreview?.lock_reason?.includes('2,000 issued coupons required'),
+        akkPreview?.lock_reason?.includes('250 issued coupons required'),
       `Scope "Akkalkuwa" locked: ${akkPreview?.is_locked}, reason: "${akkPreview?.lock_reason}"`
     );
 
-    // Test batch creation below 2,000 coupons returns HTTP 400 Bad Request
+    // Test batch creation below 250 coupons returns HTTP 400 Bad Request
     const rejectedBatchRes = await httpRequest({
       path: '/api/draw/batch/create',
       method: 'POST',
@@ -388,9 +392,9 @@ async function runRegressionSuite() {
 
     recordTest(
       '2.2',
-      'Backend rejects batch creation for Diamond1 below 2,000 coupons with HTTP 400',
+      'Backend rejects batch creation for Diamond1 below 250 coupons with HTTP 400',
       rejectedBatchRes.status === 400 &&
-        rejectedBatchRes.data?.message?.includes('2,000 issued coupons required'),
+        rejectedBatchRes.data?.message?.includes('250 issued coupons required'),
       `Status: ${rejectedBatchRes.status}, Error: "${rejectedBatchRes.data?.message}"`
     );
 
@@ -409,6 +413,7 @@ async function runRegressionSuite() {
        VALUES (?, 'Test Owner', ?, ?, 'Retailer', 'Paid', 0, 'Active')`,
       [testLocD1Name, testD1ShopMobile, testLocD1Id]
     );
+    await attachBsmScopeForRetailer(pool, { retailerId: retD1Insert.insertId, tag: FIX_TAG });
     const testD1RetailerId = retD1Insert.insertId;
     createdRetailerIds.push(testD1RetailerId);
 
@@ -459,7 +464,7 @@ async function runRegressionSuite() {
       );
     }
 
-    // Boundary test: 1,999 customer coupons must be locked
+    // Boundary test: 1,999 customer coupons resolve the 1,000–1,999 tier (71 gifts), NOT the 2,000/141 tier
     const boundary1999Res = await httpRequest({
       path: `/api/draw/preview-scope?drawLevel=BSM&zsmId=${ZSM2_DIAMOND1_ID}&scopeId=${testLocD1Id}`,
       method: 'GET',
@@ -469,11 +474,12 @@ async function runRegressionSuite() {
     const bPreview = boundary1999Res.data?.preview || boundary1999Res.data;
     recordTest(
       '2.3',
-      'Boundary test: Exactly 1,999 customer-issued coupons remains locked for Diamond1',
-      bPreview?.is_locked === true &&
+      'Boundary test: Exactly 1,999 customer-issued coupons resolves the 1,000 tier (71 gifts) for Diamond1, below the 141-gift tier',
+      bPreview?.is_locked === false &&
         bPreview?.issued_coupons === 1999 &&
-        bPreview?.lock_reason?.includes('2,000 issued coupons required'),
-      `Issued: ${bPreview?.issued_coupons}, Locked: ${bPreview?.is_locked}, Reason: "${bPreview?.lock_reason}"`
+        bPreview?.applicable_condition === '1,000 Coupons Condition' &&
+        bPreview?.total_gifts === 71,
+      `Issued: ${bPreview?.issued_coupons}, Locked: ${bPreview?.is_locked}, Condition: "${bPreview?.applicable_condition}", Gifts: ${bPreview?.total_gifts}`
     );
 
     // Also verify retailer stock alone without customer assignment does not unlock Diamond1
@@ -489,6 +495,7 @@ async function runRegressionSuite() {
        VALUES ('Stock Shop', 'Test Owner', '9888888888', ?, 'Retailer', 'Paid', 0, 'Active')`,
       [stockLocId]
     );
+    await attachBsmScopeForRetailer(pool, { retailerId: retStockInsert.insertId, tag: FIX_TAG });
     const stockRetId = retStockInsert.insertId;
     createdRetailerIds.push(stockRetId);
 
@@ -621,7 +628,12 @@ async function runRegressionSuite() {
 
     const testCouponCounts = [4000, 5000, 10000];
     for (const count of testCouponCounts) {
-      const d1RuleCheck = d1Rules.find((r) => count >= r.min_coupons);
+      // Resolve like resolveApplicableRule: the highest tier whose range contains the count
+      // (ZSM 2 has 250/500/1000/2000 tiers, so "first rule with count >= min" is not enough).
+      const d1RuleCheck = d1Rules
+        .slice()
+        .sort((a, b) => Number(b.min_coupons) - Number(a.min_coupons))
+        .find((r) => count >= Number(r.min_coupons) && (r.max_coupons === null || count <= Number(r.max_coupons)));
       const cappedGifts = Math.min(d1RuleCheck?.total_gifts || 141, 141);
       recordTest(
         `3.${3 + testCouponCounts.indexOf(count)}`,
@@ -882,9 +894,11 @@ async function runRegressionSuite() {
         }
       }
       if (createdRetailerIds.length > 0) {
+        await detachBsmScope(pool, { tag: FIX_TAG }).catch(() => {});
         await pool.query('DELETE FROM retailers WHERE id IN (?)', [createdRetailerIds]);
       }
       if (createdLocationIds.length > 0) {
+        await detachBsmScope(pool, { tag: FIX_TAG }).catch(() => {});
         await pool.query('DELETE FROM locations WHERE id IN (?)', [createdLocationIds]);
       }
       console.log('✅ Temporary test data cleaned up successfully.');

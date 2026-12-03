@@ -17,6 +17,8 @@
  */
 
 const mysql = require('mysql2/promise');
+const { attachBsmScopeForRetailer, detachBsmScope } = require('./helpers/drawScopeFixture.cjs');
+const FIX_TAG = 'zsm_threshold_rules_regression';
 const dotenv = require('dotenv');
 
 dotenv.config();
@@ -262,6 +264,7 @@ async function runRegressionSuite() {
        VALUES (?, 'Test Owner', ?, ?, 'Retailer', 'Paid', 0, 'Active')`,
       [testLocName, testShopMobile, testLocId]
     );
+    await attachBsmScopeForRetailer(pool, { retailerId: retRes.insertId, tag: FIX_TAG });
     const testRetId = retRes.insertId;
     cleanup.retailerIds.push(testRetId);
 
@@ -355,9 +358,11 @@ async function runRegressionSuite() {
       await pool.query('DELETE FROM customers WHERE id IN (?)', [cleanup.customerIds]);
     }
     if (cleanup.retailerIds.length > 0) {
+      await detachBsmScope(pool, { tag: FIX_TAG }).catch(() => {});
       await pool.query('DELETE FROM retailers WHERE id IN (?)', [cleanup.retailerIds]);
     }
     if (cleanup.locationIds.length > 0) {
+      await detachBsmScope(pool, { tag: FIX_TAG }).catch(() => {});
       await pool.query('DELETE FROM locations WHERE id IN (?)', [cleanup.locationIds]);
     }
     console.log('Teardown complete.');

@@ -16,6 +16,8 @@
 
 const http = require('http');
 const mysql = require('mysql2/promise');
+const { attachBsmScopeForRetailer, detachBsmScope } = require('./helpers/drawScopeFixture.cjs');
+const FIX_TAG = 'test_environment_isolation_safety';
 const jwt = require('jsonwebtoken');
 const dotenv = require('dotenv');
 
@@ -395,7 +397,9 @@ async function runTestSuite() {
     await dbConn.query('DELETE FROM customer_coupons WHERE coupon_id LIKE "CPN-ISOL-%"').catch(() => {});
     await dbConn.query('DELETE FROM coupons WHERE id LIKE "CPN-ISOL-%"').catch(() => {});
     await dbConn.query('DELETE FROM customers WHERE mobile LIKE "9799988%"').catch(() => {});
+    await detachBsmScope(dbConn, { tag: FIX_TAG }).catch(() => {});
     await dbConn.query('DELETE FROM retailers WHERE shop_name = "ISOLATION_TEST_SHOP"').catch(() => {});
+    await detachBsmScope(dbConn, { tag: FIX_TAG }).catch(() => {});
     await dbConn.query('DELETE FROM locations WHERE location_name = "ISOLATION_TEST_LOC"').catch(() => {});
 
     // Create test location under ZSM 472
@@ -410,6 +414,7 @@ async function runTestSuite() {
        VALUES ("Test Retailer", "9799988001", "ISOLATION_TEST_SHOP", ?, "Retailer", "Paid", FALSE)`,
       [testLocationId]
     );
+    await attachBsmScopeForRetailer(dbConn, { retailerId: insertRet.insertId, tag: FIX_TAG });
     testRetailerId = insertRet.insertId;
 
     // Populate 50 unassigned coupons in inventory for this retailer
@@ -442,8 +447,14 @@ async function runTestSuite() {
     );
 
     // Test 3.3: Verify customer_coupons records in test database
+    // The issuer only ever uses sandbox-tagged CPN-TEST-* coupons (it never hands a retailer's real stock to
+    // test customers), so the 5 assignments are found by this retailer, not by the CPN-ISOL-* stock.
     const [assignedRows] = await dbConn.query(
-      'SELECT cc.*, c.name, c.mobile FROM customer_coupons cc JOIN customers c ON cc.customer_id = c.id WHERE cc.coupon_id LIKE "CPN-ISOL-%"'
+      `SELECT cc.*, c.name, c.mobile FROM customer_coupons cc
+         JOIN customers c ON cc.customer_id = c.id
+         JOIN coupons cou ON cou.id = cc.coupon_id
+        WHERE cou.retailer_id = ? AND cc.coupon_id LIKE "CPN-TEST-%"`,
+      [testRetailerId]
     );
     recordTest(
       'Database Verification',
@@ -451,12 +462,34 @@ async function runTestSuite() {
       assignedRows.length === 5 && assignedRows[0].mobile.startsWith('98') && assignedRows[0].name.includes('Test Customer'),
       `Created ${assignedRows.length} assignments linked to real test customers`
     );
+    const [realStockUsed] = await dbConn.query('SELECT COUNT(*) AS cnt FROM customer_coupons WHERE coupon_id LIKE "CPN-ISOL-%"');
+    recordTest(
+      'Database Verification',
+      "Retailer's real (non-test) coupon stock is never assigned to test customers",
+      Number(realStockUsed[0].cnt) === 0,
+      `CPN-ISOL-* stock assigned: ${realStockUsed[0].cnt}`
+    );
 
-    // Clean up test records
+    // Clean up test records, including the sandbox CPN-TEST-* coupons + test customers the issuer created
+    // for THIS suite's retailer (and nothing else).
+    const [issuedRows] = await dbConn.query(
+      'SELECT cc.id, cc.customer_id, cc.coupon_id FROM customer_coupons cc JOIN coupons cou ON cou.id = cc.coupon_id WHERE cou.retailer_id = ? AND cc.coupon_id LIKE "CPN-TEST-%"',
+      [testRetailerId]
+    ).catch(() => [[]]);
+    if (issuedRows.length) {
+      await dbConn.query('DELETE FROM customer_coupons WHERE id IN (?)', [issuedRows.map((r) => r.id)]).catch(() => {});
+      await dbConn.query(
+        'DELETE c FROM customers c LEFT JOIN customer_coupons cc ON cc.customer_id = c.id WHERE c.id IN (?) AND cc.id IS NULL',
+        [issuedRows.map((r) => r.customer_id)]
+      ).catch(() => {});
+    }
+    await dbConn.query('DELETE FROM coupons WHERE retailer_id = ? AND id LIKE "CPN-TEST-%"', [testRetailerId]).catch(() => {});
     await dbConn.query('DELETE FROM customer_coupons WHERE coupon_id LIKE "CPN-ISOL-%"').catch(() => {});
     await dbConn.query('DELETE FROM coupons WHERE id LIKE "CPN-ISOL-%"').catch(() => {});
     await dbConn.query('DELETE FROM customers WHERE mobile LIKE "9799988%"').catch(() => {});
+    await detachBsmScope(dbConn, { tag: FIX_TAG }).catch(() => {});
     await dbConn.query('DELETE FROM retailers WHERE id = ?', [testRetailerId]).catch(() => {});
+    await detachBsmScope(dbConn, { tag: FIX_TAG }).catch(() => {});
     await dbConn.query('DELETE FROM locations WHERE id = ?', [testLocationId]).catch(() => {});
     console.log('  Cleaned up isolation test fixtures.\n');
 

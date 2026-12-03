@@ -8,6 +8,8 @@
  */
 
 const mysql = require('mysql2/promise');
+const { attachBsmScopeForRetailer, detachBsmScope } = require('./helpers/drawScopeFixture.cjs');
+const FIX_TAG = 'draw_history_navigation_and_zero_winners';
 const jwt = require('jsonwebtoken');
 const http = require('http');
 require('dotenv').config();
@@ -62,12 +64,22 @@ async function runTestSuite() {
     'Content-Type': 'application/json'
   };
 
+  let zeroWinnerFixtureBatchId = null;
   try {
     // -------------------------------------------------------------------------
     // TEST 1: Inspect Specific Target Test Draw BATCH_BSM_483_1792825839706
     // -------------------------------------------------------------------------
-    console.log('--- Test 1: Actual Target Test Draw (TEST_LOCATION_B_AUTOTEST) ---');
-    const targetBatchId = 'BATCH_BSM_483_1792825839706';
+    console.log('--- Test 1: Completed Test Draw With Zero Winners (own fixture) ---');
+    // Fixture: a COMPLETED BSM batch with zero winner rows (previously this relied on a specific historical
+    // batch, BATCH_BSM_483_1792825839706, that only existed in one copy of the test DB).
+    const targetBatchId = `BATCH_BSM_HISTZERO_${Date.now()}`;
+    zeroWinnerFixtureBatchId = targetBatchId;
+    await pool.query(
+      `INSERT INTO draw_batches (batch_id, draw_level, zsm_id, scope_id, scope_name, total_coupons, eligible_customers_count,
+                                 total_winners_count, revealed_winners_count, status, completed_at)
+       VALUES (?, 'BSM', 472, NULL, 'TEST_LOCATION_B_AUTOTEST', 0, 0, 0, 0, 'COMPLETED', NOW())`,
+      [targetBatchId]
+    );
 
     const [dbBatchRows] = await pool.query(
       'SELECT batch_id, draw_level, scope_id, scope_name, status, total_winners_count, revealed_winners_count, completed_at FROM draw_batches WHERE batch_id = ?',
@@ -179,6 +191,7 @@ async function runTestSuite() {
       'INSERT INTO retailers (owner_name, contact_no, shop_name, location_id, role, payment_status, is_disqualified, status) VALUES ("Reg Owner", "9899000001", ?, ?, "Retailer", "Paid", 0, "Approved")',
       [`Shop Reg_${testTimestamp}`, testScopeId]
     );
+    await attachBsmScopeForRetailer(pool, { retailerId: retInsert.insertId, tag: FIX_TAG });
     const testRetailerId = retInsert.insertId;
 
     // Create 3 test customers with valid loan numbers
@@ -274,7 +287,9 @@ async function runTestSuite() {
     await pool.query('DELETE FROM customer_coupons WHERE coupon_id LIKE ?', [`CPN-REG-${testTimestamp}-%`]);
     await pool.query('DELETE FROM coupons WHERE id LIKE ?', [`CPN-REG-${testTimestamp}-%`]);
     await pool.query('DELETE FROM customers WHERE id IN (?, ?, ?)', customerIds);
+    await detachBsmScope(pool, { tag: FIX_TAG }).catch(() => {});
     await pool.query('DELETE FROM retailers WHERE id = ?', [testRetailerId]);
+    await detachBsmScope(pool, { tag: FIX_TAG }).catch(() => {});
     await pool.query('DELETE FROM locations WHERE id = ?', [testScopeId]);
 
     const [remainingTestBatches] = await pool.query('SELECT id FROM draw_batches WHERE batch_id = ?', [newBatchId]);
@@ -287,6 +302,9 @@ async function runTestSuite() {
     console.error('Test suite error:', err);
     assert(false, `Test suite encountered unexpected error: ${err.message}`);
   } finally {
+    if (zeroWinnerFixtureBatchId) {
+      await pool.query('DELETE FROM draw_batches WHERE batch_id = ?', [zeroWinnerFixtureBatchId]).catch(() => {});
+    }
     await pool.end();
   }
 

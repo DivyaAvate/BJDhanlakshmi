@@ -108,7 +108,9 @@ async function runBackendSyncTests() {
     // -------------------------------------------------------------------------
     console.log('\n--- Step 5: Wheel Center Logo & Manual Spin Button Preservation ---');
     const wheelCode = fs.readFileSync('src/components/draw/SpinWheel.tsx', 'utf8');
-    assert(wheelCode.includes('src="/logo2.png"'), 'SpinWheel contains official company logo at center');
+    // Official logo asset (changed from /logo2.png to the transparent version in 267a252); it must exist in public/
+    assert(wheelCode.includes('src="/logo_dhanlakshmi_transparent.png"') && fs.existsSync('public/logo_dhanlakshmi_transparent.png'),
+      'SpinWheel contains official company logo at center');
     assert(wheelCode.includes('id="wheel-spin-button"'), 'SpinWheel preserves manual spin button id');
     assert(wheelCode.includes('spinDurationMs = 25000'), 'SpinWheel preserves 25,000ms duration default');
 

@@ -9,6 +9,8 @@
 
 const http = require('http');
 const mysql = require('mysql2/promise');
+const { attachBsmScopeForRetailer, detachBsmScope } = require('./helpers/drawScopeFixture.cjs');
+const FIX_TAG = 'loan_number_draw_selection';
 const dotenv = require('dotenv');
 
 dotenv.config();
@@ -118,7 +120,9 @@ async function runTests() {
     await dbConn.query('DELETE FROM customer_coupons WHERE coupon_id LIKE "CPN-LNTEST-%" OR coupon_id = "CPN-PRIOR-001"');
     await dbConn.query('DELETE FROM coupons WHERE id LIKE "CPN-LNTEST-%" OR id = "CPN-PRIOR-001"');
     await dbConn.query('DELETE FROM customers WHERE mobile LIKE "97555000%"');
+    await detachBsmScope(dbConn, { tag: FIX_TAG }).catch(() => {});
     await dbConn.query('DELETE FROM retailers WHERE shop_name = "Shop Loan Draw Test"');
+    await detachBsmScope(dbConn, { tag: FIX_TAG }).catch(() => {});
     await dbConn.query('DELETE FROM locations WHERE location_name = ?', [testBatchScope]);
 
     // Create test location under ZSM 472
@@ -134,6 +138,7 @@ async function runTests() {
        VALUES (?, ?, ?, ?, 'Retailer', 'Paid', FALSE)`,
       ['Retailer LoanTest', '9755500000', 'Shop Loan Draw Test', testLocId]
     );
+    await attachBsmScopeForRetailer(dbConn, { retailerId: retRes.insertId, tag: FIX_TAG });
     testRetailerId = retRes.insertId;
 
     // 3. Seed customers with distinct loan number profiles:
@@ -454,7 +459,9 @@ async function runTests() {
     await dbConn.query('DELETE FROM customer_coupons WHERE coupon_id LIKE "CPN-LNTEST-%" OR coupon_id = "CPN-PRIOR-001"');
     await dbConn.query('DELETE FROM coupons WHERE id LIKE "CPN-LNTEST-%" OR id = "CPN-PRIOR-001"');
     await dbConn.query('DELETE FROM customers WHERE mobile LIKE "97555000%"');
+    await detachBsmScope(dbConn, { tag: FIX_TAG }).catch(() => {});
     await dbConn.query('DELETE FROM retailers WHERE shop_name = "Shop Loan Draw Test"');
+    await detachBsmScope(dbConn, { tag: FIX_TAG }).catch(() => {});
     await dbConn.query('DELETE FROM locations WHERE location_name = ?', [testBatchScope]);
     recordTest('Teardown', 'Cleaned up temporary test artifacts safely', true);
 

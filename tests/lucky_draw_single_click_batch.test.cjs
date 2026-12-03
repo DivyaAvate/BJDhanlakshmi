@@ -9,6 +9,8 @@
 
 const http = require('http');
 const mysql = require('mysql2/promise');
+const { attachBsmScopeForRetailer, detachBsmScope } = require('./helpers/drawScopeFixture.cjs');
+const FIX_TAG = 'lucky_draw_single_click_batch';
 const dotenv = require('dotenv');
 
 dotenv.config();
@@ -115,7 +117,9 @@ async function runTests() {
     await dbConn.query('DELETE FROM customer_coupons WHERE coupon_id LIKE "CPN-ONE-%"');
     await dbConn.query('DELETE FROM coupons WHERE id LIKE "CPN-ONE-%"');
     await dbConn.query('DELETE FROM customers WHERE mobile LIKE "96000000%"');
+    await detachBsmScope(dbConn, { tag: FIX_TAG }).catch(() => {});
     await dbConn.query('DELETE FROM retailers WHERE shop_name LIKE "Shop OneSpin%"');
+    await detachBsmScope(dbConn, { tag: FIX_TAG }).catch(() => {});
     await dbConn.query('DELETE FROM locations WHERE location_name LIKE "TEST_ONE_%"');
 
     // 3. Setup Test Location & Retailer for BSM Multi-Prize Draw
@@ -130,6 +134,7 @@ async function runTests() {
        VALUES (?, ?, ?, ?, 'Retailer', 'Paid', FALSE)`,
       ['Retailer OneSpin', '9600000001', 'Shop OneSpin Main', bsmLocId]
     );
+    await attachBsmScopeForRetailer(dbConn, { retailerId: retRes.insertId, tag: FIX_TAG });
     const bsmRetailerId = retRes.insertId;
 
     // Seed 250 coupons across 30 customers (all with valid loan numbers)
@@ -290,6 +295,7 @@ async function runTests() {
        VALUES (?, ?, ?, ?, 'Retailer', 'Paid', FALSE)`,
       ['Retailer Recover', '9600000002', 'Shop Recover', recoverLocId]
     );
+    await attachBsmScopeForRetailer(dbConn, { retailerId: ret2Res.insertId, tag: FIX_TAG });
     const recoverRetailerId = ret2Res.insertId;
 
     const custIds2 = [];
@@ -395,12 +401,16 @@ async function runTests() {
 
     // Check DB: winners deleted, batch deleted, audit trail logged
     const [revWinners] = await dbConn.query('SELECT COUNT(*) as cnt FROM winners WHERE batch_id = ?', [recoverBatchId]);
-    const [revBatches] = await dbConn.query('SELECT COUNT(*) as cnt FROM draw_batches WHERE batch_id = ?', [recoverBatchId]);
+    // Revert keeps the batch row for audit (DRAW_RULES §9) with status REVERTED instead of deleting it
+    const [revBatches] = await dbConn.query(
+      "SELECT SUM(status IN ('IN_PROGRESS','COMPLETED')) AS active_cnt, SUM(status = 'REVERTED') AS reverted_cnt FROM draw_batches WHERE batch_id = ?",
+      [recoverBatchId]
+    );
     const [revAudits] = await dbConn.query('SELECT COUNT(*) as cnt FROM draw_audits WHERE draw_hash = ?', [recoverBatchId]);
 
-    recordTest('Suite 3: Revert Draw', 'Reverting removes all winner records and batch, records audit trail',
-      revWinners[0].cnt === 0 && revBatches[0].cnt === 0 && revAudits[0].cnt > 0,
-      `Winners left: ${revWinners[0].cnt}, Batches left: ${revBatches[0].cnt}, Audits: ${revAudits[0].cnt}`
+    recordTest('Suite 3: Revert Draw', 'Reverting removes all winner records, deactivates the batch (REVERTED), records audit trail',
+      revWinners[0].cnt === 0 && Number(revBatches[0].active_cnt || 0) === 0 && Number(revBatches[0].reverted_cnt || 0) === 1 && revAudits[0].cnt > 0,
+      `Winners left: ${revWinners[0].cnt}, Active batches left: ${revBatches[0].active_cnt || 0}, REVERTED: ${revBatches[0].reverted_cnt || 0}, Audits: ${revAudits[0].cnt}`
     );
 
     // =========================================================================
@@ -482,7 +492,9 @@ async function runTests() {
       await dbConn.query('DELETE FROM customer_coupons WHERE coupon_id LIKE "CPN-ONE-%"');
       await dbConn.query('DELETE FROM coupons WHERE id LIKE "CPN-ONE-%"');
       await dbConn.query('DELETE FROM customers WHERE mobile LIKE "96000000%"');
+      await detachBsmScope(dbConn, { tag: FIX_TAG }).catch(() => {});
       await dbConn.query('DELETE FROM retailers WHERE shop_name LIKE "Shop OneSpin%"');
+      await detachBsmScope(dbConn, { tag: FIX_TAG }).catch(() => {});
       await dbConn.query('DELETE FROM locations WHERE location_name LIKE "TEST_ONE_%"');
       await dbConn.end();
     }

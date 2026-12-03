@@ -9,6 +9,8 @@
 
 const http = require('http');
 const mysql = require('mysql2/promise');
+const { attachBsmScopeForRetailer, detachBsmScope } = require('./helpers/drawScopeFixture.cjs');
+const FIX_TAG = 'verify_single_spin_complete_draw';
 const dotenv = require('dotenv');
 
 dotenv.config();
@@ -115,7 +117,9 @@ async function runVerification() {
     await dbConn.query('DELETE FROM customer_coupons WHERE coupon_id LIKE "CPN-VERIF-%"');
     await dbConn.query('DELETE FROM coupons WHERE id LIKE "CPN-VERIF-%"');
     await dbConn.query('DELETE FROM customers WHERE mobile LIKE "97000000%"');
+    await detachBsmScope(dbConn, { tag: FIX_TAG }).catch(() => {});
     await dbConn.query('DELETE FROM retailers WHERE shop_name LIKE "Shop Verif%"');
+    await detachBsmScope(dbConn, { tag: FIX_TAG }).catch(() => {});
     await dbConn.query('DELETE FROM locations WHERE location_name LIKE "VERIF_%"');
 
     // --- TEST 1: BSM DRAW WITH 25 GIFTS (1 SPIN = ALL 25 WINNERS) ---
@@ -131,6 +135,7 @@ async function runVerification() {
        VALUES (?, ?, ?, ?, 'Retailer', 'Paid', FALSE)`,
       ['Retailer Verif 1', '9700000001', 'Shop Verif Main', locId1]
     );
+    await attachBsmScopeForRetailer(dbConn, { retailerId: ret1.insertId, tag: FIX_TAG });
     const retailerId1 = ret1.insertId;
 
     // Seed 250 coupons across 35 unique customers (all with valid loan numbers)
@@ -298,6 +303,7 @@ async function runVerification() {
        VALUES (?, ?, ?, ?, 'Retailer', 'Paid', FALSE)`,
       ['Retailer Verif 2', '9700000002', 'Shop Verif Shortage', locId2]
     );
+    await attachBsmScopeForRetailer(dbConn, { retailerId: ret2.insertId, tag: FIX_TAG });
     const retailerId2 = ret2.insertId;
 
     // Seed 250 coupons but assigned to ONLY 5 unique customers (25 gifts configured, 5 customers available)
@@ -377,21 +383,24 @@ async function runVerification() {
       'SELECT COUNT(*) as count FROM winners WHERE batch_id = ?',
       [batchId1]
     );
+    // Revert keeps the batch row for audit (DRAW_RULES §9) with status REVERTED instead of deleting it
     const [batchesAfterRevert] = await dbConn.query(
-      'SELECT COUNT(*) as count FROM draw_batches WHERE batch_id = ?',
+      "SELECT SUM(status IN ('IN_PROGRESS','COMPLETED')) AS active_count, SUM(status = 'REVERTED') AS reverted_count FROM draw_batches WHERE batch_id = ?",
       [batchId1]
     );
 
-    recordTest('Revert Draw', 'All 25 winners removed from database upon revert',
-      winnersAfterRevert[0].count === 0 && batchesAfterRevert[0].count === 0,
-      `Winners remaining: ${winnersAfterRevert[0].count}, Batches remaining: ${batchesAfterRevert[0].count}`
+    recordTest('Revert Draw', 'All 25 winners removed from database upon revert (batch kept as REVERTED)',
+      winnersAfterRevert[0].count === 0 && Number(batchesAfterRevert[0].active_count || 0) === 0 && Number(batchesAfterRevert[0].reverted_count || 0) === 1,
+      `Winners remaining: ${winnersAfterRevert[0].count}, Active batches: ${batchesAfterRevert[0].active_count || 0}, REVERTED: ${batchesAfterRevert[0].reverted_count || 0}`
     );
 
     // Cleanup test data cleanly
     await dbConn.query('DELETE FROM customer_coupons WHERE coupon_id LIKE "CPN-VERIF-%"');
     await dbConn.query('DELETE FROM coupons WHERE id LIKE "CPN-VERIF-%"');
     await dbConn.query('DELETE FROM customers WHERE mobile LIKE "97000000%"');
+    await detachBsmScope(dbConn, { tag: FIX_TAG }).catch(() => {});
     await dbConn.query('DELETE FROM retailers WHERE shop_name LIKE "Shop Verif%"');
+    await detachBsmScope(dbConn, { tag: FIX_TAG }).catch(() => {});
     await dbConn.query('DELETE FROM locations WHERE location_name LIKE "VERIF_%"');
     recordTest('Teardown', 'Cleaned up verification test records', true);
 
