@@ -134,7 +134,6 @@ const storage = multer.diskStorage({
 
 const upload = multer({ storage: storage });
 
-console.log("WHATSAPP_API_KEY =", process.env.WHATSAPP_API_KEY);
 
 const dbHost = (process.env.DB_HOST || '127.0.0.1').replace('localhost', '127.0.0.1');
 const dbPort = process.env.DB_PORT || '3306';
@@ -467,16 +466,6 @@ const checkResellerFeature = (req: any, res: any, next: any) => {
   next();
 };
 
-const WHATSAPP_API =
-  "http://195.201.12.47/wapp/api/send";
-
-
-// const API_KEY =
-//   process.env.WHATSAPP_API_KEY || "";
-
-const API_KEY =
-  process.env.WHATSAPP_API_KEY || "";
-
 async function generateUniqueCouponCode(connectionOrPool: any, existingInBatch: Set<string> = new Set()) {
   const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
   let isUnique = false;
@@ -494,131 +483,6 @@ async function generateUniqueCouponCode(connectionOrPool: any, existingInBatch: 
   }
   existingInBatch.add(code);
   return code;
-}
-
-async function sendWhatsApp(
-  mobile: string,
-  message: string
-) {
-  try {
-    let cleanMobile = mobile.trim();
-    if (!cleanMobile.startsWith("91") && cleanMobile.length === 10) {
-      cleanMobile = "91" + cleanMobile;
-    }
-
-    const url = `${WHATSAPP_API}?apikey=${API_KEY}&mobile=${cleanMobile}&msg=${encodeURIComponent(message)}`;
-
-    console.log("Mobile:", mobile);
-    console.log("Clean Mobile:", cleanMobile);
-    console.log("URL:", url);
-
-    const response = await axios.get(url);
-
-    await pool.query(
-      `
-      INSERT INTO whatsapp_logs
-      (
-       mobile,
-       message,
-       status
-      )
-      VALUES
-      (
-       ?, ?, ?
-      )
-      `,
-      [
-        mobile,
-        message,
-        "SUCCESS"
-      ]
-    );
-
-    console.log("WhatsApp Response:", response.data);
-
-    return response.data;
-
-  } catch (error: any) {
-
-    await pool.query(
-      `
-      INSERT INTO whatsapp_logs
-      (
-       mobile,
-       message,
-       status
-      )
-      VALUES
-      (
-       ?, ?, ?
-      )
-      `,
-      [
-        mobile,
-        message,
-        "FAILED"
-      ]
-    );
-
-    console.log("STATUS:", error.response?.status);
-    console.log("DATA:", error.response?.data);
-    console.log("MESSAGE:", error.message);
-  }
-}
-
-const FIDEXON_WHATSAPP_TOKEN = process.env.FIDEXON_WHATSAPP_TOKEN || "a2JQMlNMY2xDSlNQOEtBbytzT0pzQT09";
-const FIDEXON_API_BASE = "https://connect.fidexontechnologies.com/API_V2/Whatsapp";
-
-/**
- * @deprecated Legacy Fidexon WhatsApp session message sender.
- */
-async function sendFidexonSessionMessage(mobile: string, messageText: string) {
-  try {
-    let cleanMobile = mobile.trim();
-    if (!cleanMobile.startsWith("91") && cleanMobile.length === 10) {
-      cleanMobile = "91" + cleanMobile;
-    }
-    const url = `${FIDEXON_API_BASE}/send_session/${FIDEXON_WHATSAPP_TOKEN}`;
-    const payload = {
-      type: "text",
-      message: messageText,
-      sender_phone: cleanMobile
-    };
-    const response = await axios.post(url, payload);
-    console.log("Fidexon Session Message Response:", response.data);
-    return response.data;
-  } catch (error: any) {
-    console.error("Failed to send Fidexon Session message:", error.message);
-  }
-}
-
-/**
- * @deprecated Legacy Fidexon WhatsApp template sender. Replaced by sendAiSensyCouponWhatsApp.
- */
-async function sendFidexonTemplateMessage(mobile: string, templateId: string, templateArgs: string[]) {
-  try {
-    let cleanMobile = mobile.trim();
-    if (!cleanMobile.startsWith("91") && cleanMobile.length === 10) {
-      cleanMobile = "91" + cleanMobile;
-    }
-    const url = `${FIDEXON_API_BASE}/send_template/${FIDEXON_WHATSAPP_TOKEN}`;
-    const payload = {
-      type: "buttonTemplate",
-      templateId: templateId,
-      templateLanguage: "en",
-      sender_phone: cleanMobile,
-      templateArgs: templateArgs,
-      fileName: "Download Coupon.png",
-      filename: "Download Coupon.png",
-      media_name: "Download Coupon.png"
-    };
-    const response = await axios.post(url, payload);
-    console.log("Fidexon Template Message Response:", response.data);
-    return response.data;
-  } catch (error: any) {
-    console.error("Failed to send Fidexon Template message:", error.response?.data || error.message);
-    throw error;
-  }
 }
 
 /**
@@ -1376,45 +1240,6 @@ async function startServer() {
     }
   });
 
-  app.get(
-    "/api/test-whatsapp",
-    async (req, res) => {
-
-      try {
-
-        const mobile =
-          req.query.mobile as string;
-
-        if (!mobile) {
-          return res.status(400).json({
-            success: false,
-            message: "Mobile required"
-          });
-        }
-
-        const result =
-          await sendWhatsApp(
-            mobile,
-            "BJ Dhanlakshmi Events WhatsApp Test"
-          );
-
-        res.json({
-          success: true,
-          result
-        });
-
-      } catch (err) {
-
-        console.error(err);
-
-        res.status(500).json({
-          success: false,
-          error: err
-        });
-
-      }
-    }
-  );
   await seedDB();
   await migrateDB();
   await initSystemSettings(pool);
