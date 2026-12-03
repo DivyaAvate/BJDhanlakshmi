@@ -1,8 +1,14 @@
 /**
  * Import approved per-ZSM prize allocations into zsm_prize_inventory.
  *
- *   npx tsx scripts/import-zsm-allocation.ts <file.csv>            # validate + report only (default)
- *   npx tsx scripts/import-zsm-allocation.ts <file.csv> --apply    # validate, then upsert in ONE transaction
+ * USAGE (PowerShell; the DB comes from DATABASE_URL in the file DOTENV_CONFIG_PATH names, default .env)
+ *   Dry run (no flags needed, writes nothing, prints host + DB first):
+ *     $env:DOTENV_CONFIG_PATH=".env.live-local"; npx tsx scripts/import-zsm-allocation.ts docs/allocation_zsm472.csv
+ *   Apply, local DB (--db must equal the connected database name exactly):
+ *     $env:DOTENV_CONFIG_PATH=".env.live-local"; npx tsx scripts/import-zsm-allocation.ts docs/allocation_zsm472.csv --apply --db dhanlakshmi_live_local
+ *   Apply, non-local host (also needs --confirm-production; prints host, DB, per-ZSM totals and waits 10 s; Ctrl+C aborts):
+ *     $env:DOTENV_CONFIG_PATH=".env.production"; npx tsx scripts/import-zsm-allocation.ts docs/allocation_zsm472.csv --apply --db <prod_db_name> --confirm-production
+ * See docs/ZSM_ALLOCATION_IMPORT.md.
  *
  * CSV columns (header required; extra columns are ignored):
  *   zsm_id, prize_id, allocated_quantity
@@ -40,11 +46,39 @@ function parseCsv(text: string): { header: string[]; rows: string[][] } {
   return { header: parseLine(h || '').map((s) => s.toLowerCase()), rows: rest.map(parseLine) };
 }
 
+const USAGE =
+  'Usage: npx tsx scripts/import-zsm-allocation.ts <file.csv> [--apply --db <database_name> [--confirm-production]]';
+const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1']);
+const COUNTDOWN_SECONDS = 10;
+
+function parseArgs(argv: string[]) {
+  const positional: string[] = [];
+  let apply = false;
+  let confirmProduction = false;
+  let db: string | null = null;
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--apply') apply = true;
+    else if (a === '--confirm-production') confirmProduction = true;
+    else if (a === '--db') {
+      const v = argv[i + 1];
+      if (!v || v.startsWith('--')) { console.error(`--db needs a database name.\n${USAGE}`); process.exit(2); }
+      db = v; i++;
+    } else if (a.startsWith('--db=')) db = a.slice(5);
+    else if (a.startsWith('--')) { console.error(`Unknown option ${a}\n${USAGE}`); process.exit(2); }
+    else positional.push(a);
+  }
+  return { file: positional[0], apply, confirmProduction, db };
+}
+
 async function main() {
-  const file = process.argv[2];
-  const apply = process.argv.includes('--apply');
+  const { file, apply, confirmProduction, db: dbFlag } = parseArgs(process.argv.slice(2));
   if (!file || !fs.existsSync(file)) {
-    console.error('Usage: npx tsx scripts/import-zsm-allocation.ts <file.csv> [--apply]');
+    console.error(USAGE);
+    process.exit(2);
+  }
+  if (apply && !dbFlag) {
+    console.error(`REFUSED: --apply requires --db <database_name> matching the connected database.\n${USAGE}`);
     process.exit(2);
   }
   const { header, rows: raw } = parseCsv(fs.readFileSync(file, 'utf8'));
@@ -75,11 +109,25 @@ async function main() {
   }
 
   const url = String(process.env.DATABASE_URL || '').replace(/^"|"$/g, '');
+  let host = '';
+  try { host = new URL(url).hostname; } catch { console.error('DATABASE_URL is missing or not a valid URL.'); process.exit(2); }
+  const isLocal = LOCAL_HOSTS.has(host.toLowerCase());
   const pool = mysql.createPool({ uri: url, connectionLimit: 3 });
   const [[{ db }]]: any = await pool.query('SELECT DATABASE() AS db');
-  console.log(`Database: ${db}   Mode: ${apply ? 'APPLY' : 'DRY RUN (no changes)'}\n`);
+  console.log(`Host: ${host}${isLocal ? '' : '   (NOT LOCAL)'}   Database: ${db}   Mode: ${apply ? 'APPLY' : 'DRY RUN (no changes)'}\n`);
 
   try {
+    if (apply && dbFlag !== db) {
+      console.error(`REFUSED: --db "${dbFlag}" does not match the connected database "${db}". Nothing written.`);
+      process.exitCode = 2;
+      return;
+    }
+    if (apply && !isLocal && !confirmProduction) {
+      console.error(`REFUSED: host "${host}" is not localhost/127.0.0.1. Re-run with --confirm-production to write to it. Nothing written.`);
+      process.exitCode = 2;
+      return;
+    }
+
     const [zsms]: any = await pool.query("SELECT id, name, full_name FROM hierarchy_users WHERE role = 'ZSM'");
     const zsmName = new Map<number, string>(zsms.map((z: any) => [Number(z.id), `${z.name}${z.full_name ? ` (${z.full_name})` : ''}`]));
     const [prizes]: any = await pool.query('SELECT id, name, tier, total_quantity FROM prizes');
@@ -183,7 +231,23 @@ async function main() {
       process.exitCode = 1;
       return;
     }
-    if (!apply) { console.log('\nValidation passed. Re-run with --apply to write these allocations.'); return; }
+    if (!apply) { console.log('\nValidation passed. Re-run with --apply --db <database_name> to write these allocations.'); return; }
+
+    // What will be written, per ZSM, before touching anything.
+    console.log(`\nABOUT TO WRITE to host ${host}, database ${db}:`);
+    for (const zId of Array.from(new Set(toApply.map((r) => r.zsm_id))).sort((a, b) => a - b)) {
+      const zRows = toApply.filter((r) => r.zsm_id === zId);
+      const units = zRows.reduce((s, r) => s + r.qty!, 0);
+      const before = zRows.reduce((s, r) => s + (current.get(`${r.zsm_id}:${r.prize_id}`)?.alloc ?? 0), 0);
+      console.log(`  ZSM ${zId} ${zsmName.get(zId) || ''}: ${zRows.length} row(s), ${units} unit(s) (these rows currently hold ${before})`);
+    }
+    if (!isLocal) {
+      console.log(`\nPRODUCTION WRITE (host ${host}, database ${db}). Press Ctrl+C to abort.`);
+      for (let s = COUNTDOWN_SECONDS; s > 0; s--) {
+        process.stdout.write(`  writing in ${s}s...\n`);
+        await new Promise((res) => setTimeout(res, 1000));
+      }
+    }
 
     const conn = await pool.getConnection();
     try {

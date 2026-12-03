@@ -1,7 +1,7 @@
 # ZSM 472 (Diamond / Sandip karale) prize allocation — APPROVED per business PDF (BSM tier composition 25/51/71/141/201 + Activa x1 per ASM + Alto x1 per RSM + 117-gift ZSM list).
 # Computed 2026-12-03 on dhanlakshmi_live_local: 102 eligible BSM locations (45 x 250-tier, 41 x 500, 14 x 1000, 2 x 2000, 0 x 3000), 16 active ASMs, 6 active RSMs.
 # Tiers can move if more coupons are assigned before the draw; buffer_10pct is informational only and ignored by the importer.
-# Validate: $env:DOTENV_CONFIG_PATH=".env.live-local"; npx tsx scripts/import-zsm-allocation.ts docs/allocation_zsm472.csv   (add --apply to write)
+# Validate: $env:DOTENV_CONFIG_PATH=".env.live-local"; npx tsx scripts/import-zsm-allocation.ts docs/allocation_zsm472.csv   (to write add: --apply --db dhanlakshmi_live_local)
 zsm_id,prize_id,prize_name,allocated_quantity,levels_used,buffer_10pct
 472,42,Thar,1,ZSM,2
 472,44,Alto,6,RSM,7

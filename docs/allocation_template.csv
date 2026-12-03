@@ -1,7 +1,7 @@
 # Per-ZSM prize allocation template (DRAW_RULES.md §10). Fill allocated_quantity ONLY from the approved allocation sheet.
 # Empty allocated_quantity = row skipped (existing allocation untouched). levels_used / current_allocated are informational and ignored by the importer.
 # Validate:  npx tsx scripts/import-zsm-allocation.ts docs/allocation_template.csv
-# Apply:     npx tsx scripts/import-zsm-allocation.ts docs/allocation_template.csv --apply
+# Apply:     npx tsx scripts/import-zsm-allocation.ts docs/allocation_template.csv --apply --db <database_name>   (see docs/ZSM_ALLOCATION_IMPORT.md)
 zsm_id,prize_id,prize_name,allocated_quantity,levels_used,current_allocated
 472,42,Thar,,ZSM,1
 472,44,Alto,,RSM,0
