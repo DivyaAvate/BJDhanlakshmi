@@ -1,7 +1,7 @@
-# ZSM 589 (Diamond1 / Praveen mishra) prize allocation — PENDING BUSINESS CONFIRMATION. The PDF only covers ZSM 472; the same composition is assumed here (no 3000 tier: 2000+ = 141).
-# DO NOT --apply until business confirms. Combined 472+589 need exceeds global prizes.total_quantity for Alto, Activa, Cycle, Iron, Dinner Set, Silver Coin and the 134-stock BSM prizes, so the importer will reject it as-is.
-# Computed 2026-12-03 on dhanlakshmi_live_local: 77 eligible BSM locations (46 x 250-tier, 24 x 500, 7 x 1000, 0 x 2000+), 15 active ASMs, 5 active RSMs.
-# Validate: $env:DOTENV_CONFIG_PATH=".env.live-local"; npx tsx scripts/import-zsm-allocation.ts docs/allocation_zsm589_PENDING.csv
+# ZSM 589 (Diamond1) prize allocation — CONFIRMED by business 2026-12-04: same BSM tier gifts as ZSM 472 + Honda Activa x1 per ASM (Gold) + Alto x1 per RSM (Platinum) + 117-gift ZSM list.
+# Computed 2026-12-04 on dhanlakshmi_live_local: 77 eligible BSM locations (46 x 250-tier, 24 x 500, 7 x 1000, 0 x 2000+; 32 more below 250 coupons), 15 active ASMs, 5 active RSMs. Total 3008.
+# Needs prizes.total_quantity raised for 12 prizes first (business confirmed the stock): release/allocation_zsm589.sql does both. buffer_10pct is informational only and ignored by the importer.
+# Validate: $env:DOTENV_CONFIG_PATH=".env.live-local"; npx tsx scripts/import-zsm-allocation.ts docs/allocation_zsm589.csv
 zsm_id,prize_id,prize_name,allocated_quantity,levels_used,buffer_10pct
 589,42,Thar,1,ZSM,2
 589,44,Alto,5,RSM,6

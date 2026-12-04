@@ -1,8 +1,14 @@
 # Importing ZSM prize allocations
 
 `scripts/import-zsm-allocation.ts` writes approved per-ZSM quantities from a CSV into
-`zsm_prize_inventory`. Approved files live in `docs/`. `allocation_zsm472.csv` is approved;
-`allocation_zsm589_PENDING.csv` must not be applied until the business confirms it.
+`zsm_prize_inventory`. Approved files live in `docs/`: `allocation_zsm472.csv` and
+`allocation_zsm589.csv` (confirmed 2026-12-04).
+
+ZSM 589 needs more stock than `prizes.total_quantity` allowed for 12 prizes. The business confirmed
+the physical stock, so `release/allocation_zsm589.sql` first raises those totals to the combined need
+of 472 + 589 (raise-only), then loads the 589 allocation (raise-only). On production run
+`release/allocation_zsm472.sql` before `release/allocation_zsm589.sql`. Running the 589 CSV through the
+importer alone fails the stock check unless the totals were raised first.
 
 The database comes from `DATABASE_URL` in the env file named by `DOTENV_CONFIG_PATH` (default `.env`).
 Every run prints the host and database name first.
