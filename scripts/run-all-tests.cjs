@@ -26,7 +26,7 @@ const REQUIRED_DB = 'dhanlakshmi_local_test';
 const SUITE_TIMEOUT_MS = 240000;
 
 /** Suites that must run through tsx because they require() .ts sources. */
-const TSX_SUITES = new Set(['zsm_diamond_inventory_isolation.test.cjs', 'zsm_threshold_rules_regression.test.cjs']);
+const TSX_SUITES = new Set(['zsm_diamond_inventory_isolation.test.cjs', 'zsm_threshold_rules_regression.test.cjs', 'campaign_level_reset_all.test.cjs']);
 /** Suites whose checks include legacy draw routes (/api/draw/preview etc.). */
 const LEGACY_SUITES = new Set(['verify_manual_spin_25s_animation.test.cjs']);
 /** TypeScript integration suites (npm run test:draw-integrity); they need no HTTP server. */

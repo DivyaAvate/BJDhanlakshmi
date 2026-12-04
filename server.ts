@@ -77,7 +77,11 @@ import {
   listDrawsForRevert,
   previewRevertOperation,
   executeRevertOperation,
-  listRevertAuditLogs
+  listRevertAuditLogs,
+  isBulkResetEnabled,
+  getLevelResetAvailability,
+  previewLevelResetAll,
+  executeLevelResetAll
 } from "./src/server/drawRevertService";
 import { invalidateDrawListSnapshot, startDrawListSnapshotKeepWarm } from "./src/server/drawListSnapshot";
 import { isServerBundlePath } from "./src/server/staticGuard";
@@ -2519,7 +2523,30 @@ async function startServer() {
     }
   });
 
+  // Campaign-wide "Revert ALL <LEVEL> draws" (testing only): hidden and refused unless DRAW_BULK_RESET_ENABLED=true
+  const BULK_RESET_DISABLED_MSG = 'Campaign-wide level reset is disabled (DRAW_BULK_RESET_ENABLED=false).';
+  const isLevelResetAll = (body: any) => body?.operationType === 'LEVEL_RESET_ALL' || body?.mode === 'LEVEL_RESET_ALL';
+
+  app.get("/api/admin/draw-revert/level-reset-all/status", requireStrictSuperAdmin, async (_req, res) => {
+    try {
+      if (!isBulkResetEnabled()) return res.json({ success: true, enabled: false, buttons: [] });
+      res.json(await getLevelResetAvailability(pool));
+    } catch (err: any) {
+      console.error("GET /api/admin/draw-revert/level-reset-all/status error:", err);
+      res.status(500).json({ success: false, message: err.message || "Failed to load level reset status" });
+    }
+  });
+
   app.post("/api/admin/draw-revert/preview", requireStrictSuperAdmin, async (req, res) => {
+    if (isLevelResetAll(req.body)) {
+      if (!isBulkResetEnabled()) return res.status(403).json({ success: false, code: 'BULK_RESET_DISABLED', message: BULK_RESET_DISABLED_MSG });
+      try {
+        return res.json(await previewLevelResetAll(pool, String(req.body.drawLevel || '')));
+      } catch (err: any) {
+        console.error("POST /api/admin/draw-revert/preview (LEVEL_RESET_ALL) error:", err);
+        return res.status(400).json({ success: false, message: err.message || "Failed to build level reset preview" });
+      }
+    }
     try {
       const { mode, batchId, zsmId, drawLevel, scopeId, scopeName } = req.body;
       if (!mode || !['BATCH', 'LOCATION', 'LEVEL'].includes(mode)) {
@@ -2541,6 +2568,29 @@ async function startServer() {
   });
 
   app.post("/api/admin/draw-revert/execute", requireStrictSuperAdmin, async (req, res) => {
+    if (isLevelResetAll(req.body)) {
+      if (!isBulkResetEnabled()) return res.status(403).json({ success: false, code: 'BULK_RESET_DISABLED', message: BULK_RESET_DISABLED_MSG });
+      try {
+        const result = await executeLevelResetAll(pool, {
+          drawLevel: String(req.body.drawLevel || ''),
+          reason: String(req.body.reason || ''),
+          confirmPhrase: String(req.body.confirmPhrase || ''),
+          adminId: Number((req as any).user?.id || 1),
+          adminIp: req.ip || req.socket.remoteAddress || '127.0.0.1',
+        });
+        invalidateDrawListSnapshot();
+        for (const b of result.revertedBatches || []) {
+          io.emit('BATCH_DRAW_REVERTED', { batchId: b.batch_id, drawLevel: b.draw_level, scopeId: b.scope_id, scopeName: b.scope_name });
+        }
+        activeLiveBroadcastState = null;
+        io.emit('CLEAR_LIVE_SCREEN');
+        return res.json(result);
+      } catch (err: any) {
+        console.error("POST /api/admin/draw-revert/execute (LEVEL_RESET_ALL) error:", err);
+        const msg = String(err?.message || 'Failed to execute level reset');
+        return res.status(msg.startsWith('Nothing to revert') ? 409 : 400).json({ success: false, partial: false, message: `${msg} Nothing was reverted.` });
+      }
+    }
     try {
       const { mode, batchId, zsmId, drawLevel, scopeId, scopeName, reason } = req.body;
       if (!mode || !['BATCH', 'LOCATION', 'LEVEL'].includes(mode)) {

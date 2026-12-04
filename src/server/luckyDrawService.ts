@@ -4615,6 +4615,243 @@ export async function ensureDrawRevertSchema(pool: Pool): Promise<void> {
   return revertSchemaReadyPromise;
 }
 
+export type RevertDrawBatchResult = {
+  success: boolean;
+  batch_id: string;
+  draw_level: DrawLevel;
+  scope_id: number;
+  scope_name: string;
+  reverted_winners_count: number;
+  revealed_winners_count: number;
+  affected_winner_ids: number[];
+  affected_allocation_ids: number[];
+  message: string;
+};
+
+/**
+ * The transactional part of revertDrawBatch: archives the batch's winners to winners_reverted,
+ * restores prize stock, writes the audit rows and marks the batch REVERTED, all on the caller's
+ * connection inside the caller's transaction (no commit/rollback here). Used by revertDrawBatch
+ * (one batch, own transaction) and revertAllFromLevel (many batches, one transaction).
+ */
+export async function revertDrawBatchOnConnection(
+  connection: PoolConnection,
+  batchId: string,
+  adminUserId: number,
+  adminIp: string,
+  reason?: string,
+  options?: { adminName?: string; revertScope?: 'BATCH' | 'LOCATION' | 'LEVEL' }
+): Promise<RevertDrawBatchResult> {
+
+  // Double-check batch exists and is not already reverted inside transaction
+  const [[lockedBatch]]: any = await connection.query(
+    'SELECT * FROM draw_batches WHERE batch_id = ? FOR UPDATE',
+    [batchId]
+  );
+  if (!lockedBatch) {
+    throw new Error(`Draw batch "${batchId}" was not found inside transaction.`);
+  }
+  if (lockedBatch.status === 'REVERTED') {
+    throw new Error(`Draw batch "${batchId}" was already reverted by another transaction.`);
+  }
+
+  // Archive full winner records before clearing active winners lock on coupons/customers
+  const [winnerSnapshots]: any = await connection.query(
+    `SELECT
+       w.id, w.customer_id, w.retailer_id, w.coupon_id, w.loan_number, w.prize_id,
+       w.announced, w.won_at, w.reveal_order,
+       c.name AS customer_name, c.mobile AS customer_mobile,
+       p.name AS prize_name, r.shop_name
+     FROM winners w
+     LEFT JOIN customers c ON w.customer_id = c.id
+     LEFT JOIN prizes p ON w.prize_id = p.id
+     LEFT JOIN retailers r ON w.retailer_id = r.id
+     WHERE w.batch_id = ?
+     ORDER BY w.reveal_order ASC, w.id ASC`,
+    [batchId]
+  );
+
+  // Query prize usage and inventory allocation IDs for restoration
+  const [winners]: any = await connection.query(
+    `SELECT prize_id, COUNT(*) AS quantity_used
+     FROM winners
+     WHERE batch_id = ?
+     GROUP BY prize_id`,
+    [batchId]
+  );
+
+  const [[counts]]: any = await connection.query(
+    `SELECT COUNT(*) AS total_winners,
+            COUNT(CASE WHEN announced = 1 THEN 1 END) AS announced_winners
+     FROM winners
+     WHERE batch_id = ?`,
+    [batchId]
+  );
+  const totalWinners = Number(counts?.total_winners || 0);
+  const announcedWinners = Number(counts?.announced_winners || 0);
+
+  const affectedWinnerIds: number[] = (winnerSnapshots || []).map((w: any) => Number(w.id));
+  const affectedAllocationIds: number[] = [];
+
+  // Restore prize quantities in zsm_prize_inventory and prizes table
+  for (const w of winners) {
+    const qtyUsed = Number(w.quantity_used || 0);
+    if (lockedBatch.zsm_id) {
+      try {
+        const [[zsmInv]]: any = await connection.query(
+          `SELECT id FROM zsm_prize_inventory WHERE zsm_id = ? AND prize_id = ?`,
+          [lockedBatch.zsm_id, w.prize_id]
+        );
+        if (zsmInv?.id) affectedAllocationIds.push(Number(zsmInv.id));
+        await connection.query(
+          `UPDATE zsm_prize_inventory 
+           SET drawn_quantity = GREATEST(0, drawn_quantity - ?) 
+           WHERE zsm_id = ? AND prize_id = ?`,
+          [qtyUsed, lockedBatch.zsm_id, w.prize_id]
+        );
+      } catch (e) {}
+    }
+    affectedAllocationIds.push(Number(w.prize_id));
+    await connection.query(
+      `UPDATE prizes 
+       SET drawn_quantity = GREATEST(0, drawn_quantity - ?) 
+       WHERE id = ?`,
+      [qtyUsed, w.prize_id]
+    );
+  }
+
+  const uniqueAllocationIds = Array.from(new Set(affectedAllocationIds));
+
+  // Resolve campaign display name for audit log
+  const [[zsmUser]]: any = await connection.query(
+    `SELECT CONCAT(name, IF(full_name IS NOT NULL AND full_name != '', CONCAT(' (', full_name, ')'), '')) AS campaign_name
+     FROM hierarchy_users WHERE id = ?`,
+    [lockedBatch.zsm_id]
+  );
+  const campaignName = zsmUser?.campaign_name || `Campaign #${lockedBatch.zsm_id}`;
+
+  // Write audit trail entry in draw_audits (existing mechanism)
+  const auditSource = reason ? `REVERT: ${reason.slice(0, 40)}` : 'ADMIN_REVERT';
+  let auditPrizeId = Number(winners[0]?.prize_id || 0);
+  if (!auditPrizeId) {
+    try {
+      const [[fallbackPrize]]: any = await connection.query('SELECT id FROM prizes ORDER BY id ASC LIMIT 1');
+      auditPrizeId = Number(fallbackPrize?.id || 0);
+    } catch (e) {}
+  }
+  if (auditPrizeId > 0) {
+    try {
+      await connection.query(
+        `INSERT INTO draw_audits 
+         (prize_id, admin_id, ip_address, draw_type, requested_count, actual_count, draw_hash, draw_source, execution_time_ms, reason)
+         VALUES (?, ?, ?, 'REVERT_BATCH', ?, ?, ?, ?, 0, ?)`,
+        [
+          auditPrizeId,
+          adminUserId,
+          adminIp,
+          totalWinners,
+          announcedWinners,
+          batchId,
+          auditSource,
+          reason || null
+        ]
+      );
+    } catch (auditErr: any) {
+      await connection.query(
+        `INSERT INTO draw_audits 
+         (prize_id, admin_id, ip_address, draw_type, requested_count, actual_count, draw_hash, draw_source, execution_time_ms)
+         VALUES (?, ?, ?, 'REVERT_BATCH', ?, ?, ?, ?, 0)`,
+        [
+          auditPrizeId,
+          adminUserId,
+          adminIp,
+          totalWinners,
+          announcedWinners,
+          batchId,
+          auditSource
+        ]
+      );
+    }
+  }
+
+  // Preserve complete revert audit & archived winner snapshot in draw_revert_audit_logs
+  const [auditLogRes]: any = await connection.query(
+    `INSERT INTO draw_revert_audit_logs
+     (batch_id, campaign_zsm_id, campaign_name, draw_level, scope_id, scope_name, revert_scope, admin_id, admin_name, ip_address, reason, revert_result, affected_winners_count, affected_allocations_count, affected_winner_ids_json, affected_allocation_ids_json, archived_winners_json)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'SUCCESS', ?, ?, ?, ?, ?)`,
+    [
+      batchId,
+      lockedBatch.zsm_id || 0,
+      campaignName,
+      lockedBatch.draw_level,
+      lockedBatch.scope_id || 0,
+      lockedBatch.scope_name || '',
+      options?.revertScope || 'BATCH',
+      adminUserId,
+      options?.adminName || `Admin #${adminUserId}`,
+      adminIp,
+      reason || 'Admin Draw Revert',
+      totalWinners,
+      uniqueAllocationIds.length,
+      JSON.stringify(affectedWinnerIds),
+      JSON.stringify(uniqueAllocationIds),
+      JSON.stringify(winnerSnapshots || [])
+    ]
+  );
+  const revertLogId = Number(auditLogRes?.insertId || 0) || null;
+
+  // Move winner rows to winners_reverted history table before deleting from active winners
+  // (draw_batch_proofs stays intact so historical verification remains possible)
+  await connection.query(
+    `INSERT INTO winners_reverted
+     (id, customer_id, retailer_id, coupon_id, loan_number, prize_id, announced, won_at, draw_audit_id, batch_id, reveal_order, location_id, bsm_id, asm_id, rsm_id, zsm_id, reference_coupon_ids, reverted_at, revert_log_id)
+     SELECT
+       id, customer_id, retailer_id, coupon_id, loan_number, prize_id, announced, won_at, draw_audit_id, batch_id, reveal_order, location_id, bsm_id, asm_id, rsm_id, zsm_id, reference_coupon_ids, NOW(), ?
+     FROM winners
+     WHERE batch_id = ?`,
+    [revertLogId, batchId]
+  );
+
+  // Restore coupon status cleanly if marked Won, then clear active winner records for this batch
+  await connection.query(
+    `UPDATE coupons
+     SET status = 'Assigned', is_winner = 0
+     WHERE id IN (SELECT coupon_id FROM winners WHERE batch_id = ?)
+       AND (status = 'Won' OR is_winner = 1)`,
+    [batchId]
+  );
+
+  await connection.query(
+    `DELETE FROM winners WHERE batch_id = ?`,
+    [batchId]
+  );
+
+  // Mark draw_batches row REVERTED with revert metadata (preserving original batch & proof history)
+  await connection.query(
+    `UPDATE draw_batches
+     SET status = 'REVERTED',
+         revealed_winners_count = 0,
+         reverted_at = NOW(),
+         reverted_by_admin_id = ?,
+         revert_reason = ?
+     WHERE batch_id = ?`,
+    [adminUserId, reason || 'Admin Draw Revert', batchId]
+  );
+
+  return {
+    success: true,
+    batch_id: batchId,
+    draw_level: lockedBatch.draw_level,
+    scope_id: lockedBatch.scope_id,
+    scope_name: lockedBatch.scope_name,
+    reverted_winners_count: totalWinners,
+    revealed_winners_count: announcedWinners,
+    affected_winner_ids: affectedWinnerIds,
+    affected_allocation_ids: uniqueAllocationIds,
+    message: `Draw batch ${batchId} for ${lockedBatch.scope_name} reverted safely. ${totalWinners} winner records archived & cleared for re-draw, prize inventory restored, and status marked REVERTED.`
+  };
+}
+
 /**
  * Safely reverts a draw batch:
  * 1. Acquires application lock to prevent concurrent draw or revert operations.
@@ -4633,18 +4870,7 @@ export async function revertDrawBatch(
   adminIp: string = '127.0.0.1',
   reason?: string,
   options?: { adminName?: string; revertScope?: 'BATCH' | 'LOCATION' | 'LEVEL' }
-): Promise<{
-  success: boolean;
-  batch_id: string;
-  draw_level: DrawLevel;
-  scope_id: number;
-  scope_name: string;
-  reverted_winners_count: number;
-  revealed_winners_count: number;
-  affected_winner_ids: number[];
-  affected_allocation_ids: number[];
-  message: string;
-}> {
+): Promise<RevertDrawBatchResult> {
   await ensureDrawRevertSchema(pool);
 
   // 1. Find the batch first to get draw_level and scope_id for locking
@@ -4684,216 +4910,9 @@ export async function revertDrawBatch(
     const connection = await pool.getConnection();
     try {
       await connection.beginTransaction();
-
-      // Double-check batch exists and is not already reverted inside transaction
-      const [[lockedBatch]]: any = await connection.query(
-        'SELECT * FROM draw_batches WHERE batch_id = ? FOR UPDATE',
-        [batchId]
-      );
-      if (!lockedBatch) {
-        throw new Error(`Draw batch "${batchId}" was not found inside transaction.`);
-      }
-      if (lockedBatch.status === 'REVERTED') {
-        throw new Error(`Draw batch "${batchId}" was already reverted by another transaction.`);
-      }
-
-      // Archive full winner records before clearing active winners lock on coupons/customers
-      const [winnerSnapshots]: any = await connection.query(
-        `SELECT
-           w.id, w.customer_id, w.retailer_id, w.coupon_id, w.loan_number, w.prize_id,
-           w.announced, w.won_at, w.reveal_order,
-           c.name AS customer_name, c.mobile AS customer_mobile,
-           p.name AS prize_name, r.shop_name
-         FROM winners w
-         LEFT JOIN customers c ON w.customer_id = c.id
-         LEFT JOIN prizes p ON w.prize_id = p.id
-         LEFT JOIN retailers r ON w.retailer_id = r.id
-         WHERE w.batch_id = ?
-         ORDER BY w.reveal_order ASC, w.id ASC`,
-        [batchId]
-      );
-
-      // Query prize usage and inventory allocation IDs for restoration
-      const [winners]: any = await connection.query(
-        `SELECT prize_id, COUNT(*) AS quantity_used
-         FROM winners
-         WHERE batch_id = ?
-         GROUP BY prize_id`,
-        [batchId]
-      );
-
-      const [[counts]]: any = await connection.query(
-        `SELECT COUNT(*) AS total_winners,
-                COUNT(CASE WHEN announced = 1 THEN 1 END) AS announced_winners
-         FROM winners
-         WHERE batch_id = ?`,
-        [batchId]
-      );
-      const totalWinners = Number(counts?.total_winners || 0);
-      const announcedWinners = Number(counts?.announced_winners || 0);
-
-      const affectedWinnerIds: number[] = (winnerSnapshots || []).map((w: any) => Number(w.id));
-      const affectedAllocationIds: number[] = [];
-
-      // Restore prize quantities in zsm_prize_inventory and prizes table
-      for (const w of winners) {
-        const qtyUsed = Number(w.quantity_used || 0);
-        if (lockedBatch.zsm_id) {
-          try {
-            const [[zsmInv]]: any = await connection.query(
-              `SELECT id FROM zsm_prize_inventory WHERE zsm_id = ? AND prize_id = ?`,
-              [lockedBatch.zsm_id, w.prize_id]
-            );
-            if (zsmInv?.id) affectedAllocationIds.push(Number(zsmInv.id));
-            await connection.query(
-              `UPDATE zsm_prize_inventory 
-               SET drawn_quantity = GREATEST(0, drawn_quantity - ?) 
-               WHERE zsm_id = ? AND prize_id = ?`,
-              [qtyUsed, lockedBatch.zsm_id, w.prize_id]
-            );
-          } catch (e) {}
-        }
-        affectedAllocationIds.push(Number(w.prize_id));
-        await connection.query(
-          `UPDATE prizes 
-           SET drawn_quantity = GREATEST(0, drawn_quantity - ?) 
-           WHERE id = ?`,
-          [qtyUsed, w.prize_id]
-        );
-      }
-
-      const uniqueAllocationIds = Array.from(new Set(affectedAllocationIds));
-
-      // Resolve campaign display name for audit log
-      const [[zsmUser]]: any = await connection.query(
-        `SELECT CONCAT(name, IF(full_name IS NOT NULL AND full_name != '', CONCAT(' (', full_name, ')'), '')) AS campaign_name
-         FROM hierarchy_users WHERE id = ?`,
-        [lockedBatch.zsm_id]
-      );
-      const campaignName = zsmUser?.campaign_name || `Campaign #${lockedBatch.zsm_id}`;
-
-      // Write audit trail entry in draw_audits (existing mechanism)
-      const auditSource = reason ? `REVERT: ${reason.slice(0, 40)}` : 'ADMIN_REVERT';
-      let auditPrizeId = Number(winners[0]?.prize_id || 0);
-      if (!auditPrizeId) {
-        try {
-          const [[fallbackPrize]]: any = await connection.query('SELECT id FROM prizes ORDER BY id ASC LIMIT 1');
-          auditPrizeId = Number(fallbackPrize?.id || 0);
-        } catch (e) {}
-      }
-      if (auditPrizeId > 0) {
-        try {
-          await connection.query(
-            `INSERT INTO draw_audits 
-             (prize_id, admin_id, ip_address, draw_type, requested_count, actual_count, draw_hash, draw_source, execution_time_ms, reason)
-             VALUES (?, ?, ?, 'REVERT_BATCH', ?, ?, ?, ?, 0, ?)`,
-            [
-              auditPrizeId,
-              adminUserId,
-              adminIp,
-              totalWinners,
-              announcedWinners,
-              batchId,
-              auditSource,
-              reason || null
-            ]
-          );
-        } catch (auditErr: any) {
-          await connection.query(
-            `INSERT INTO draw_audits 
-             (prize_id, admin_id, ip_address, draw_type, requested_count, actual_count, draw_hash, draw_source, execution_time_ms)
-             VALUES (?, ?, ?, 'REVERT_BATCH', ?, ?, ?, ?, 0)`,
-            [
-              auditPrizeId,
-              adminUserId,
-              adminIp,
-              totalWinners,
-              announcedWinners,
-              batchId,
-              auditSource
-            ]
-          );
-        }
-      }
-
-      // Preserve complete revert audit & archived winner snapshot in draw_revert_audit_logs
-      const [auditLogRes]: any = await connection.query(
-        `INSERT INTO draw_revert_audit_logs
-         (batch_id, campaign_zsm_id, campaign_name, draw_level, scope_id, scope_name, revert_scope, admin_id, admin_name, ip_address, reason, revert_result, affected_winners_count, affected_allocations_count, affected_winner_ids_json, affected_allocation_ids_json, archived_winners_json)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'SUCCESS', ?, ?, ?, ?, ?)`,
-        [
-          batchId,
-          lockedBatch.zsm_id || 0,
-          campaignName,
-          lockedBatch.draw_level,
-          lockedBatch.scope_id || 0,
-          lockedBatch.scope_name || '',
-          options?.revertScope || 'BATCH',
-          adminUserId,
-          options?.adminName || `Admin #${adminUserId}`,
-          adminIp,
-          reason || 'Admin Draw Revert',
-          totalWinners,
-          uniqueAllocationIds.length,
-          JSON.stringify(affectedWinnerIds),
-          JSON.stringify(uniqueAllocationIds),
-          JSON.stringify(winnerSnapshots || [])
-        ]
-      );
-      const revertLogId = Number(auditLogRes?.insertId || 0) || null;
-
-      // Move winner rows to winners_reverted history table before deleting from active winners
-      // (draw_batch_proofs stays intact so historical verification remains possible)
-      await connection.query(
-        `INSERT INTO winners_reverted
-         (id, customer_id, retailer_id, coupon_id, loan_number, prize_id, announced, won_at, draw_audit_id, batch_id, reveal_order, location_id, bsm_id, asm_id, rsm_id, zsm_id, reference_coupon_ids, reverted_at, revert_log_id)
-         SELECT
-           id, customer_id, retailer_id, coupon_id, loan_number, prize_id, announced, won_at, draw_audit_id, batch_id, reveal_order, location_id, bsm_id, asm_id, rsm_id, zsm_id, reference_coupon_ids, NOW(), ?
-         FROM winners
-         WHERE batch_id = ?`,
-        [revertLogId, batchId]
-      );
-
-      // Restore coupon status cleanly if marked Won, then clear active winner records for this batch
-      await connection.query(
-        `UPDATE coupons
-         SET status = 'Assigned', is_winner = 0
-         WHERE id IN (SELECT coupon_id FROM winners WHERE batch_id = ?)
-           AND (status = 'Won' OR is_winner = 1)`,
-        [batchId]
-      );
-
-      await connection.query(
-        `DELETE FROM winners WHERE batch_id = ?`,
-        [batchId]
-      );
-
-      // Mark draw_batches row REVERTED with revert metadata (preserving original batch & proof history)
-      await connection.query(
-        `UPDATE draw_batches
-         SET status = 'REVERTED',
-             revealed_winners_count = 0,
-             reverted_at = NOW(),
-             reverted_by_admin_id = ?,
-             revert_reason = ?
-         WHERE batch_id = ?`,
-        [adminUserId, reason || 'Admin Draw Revert', batchId]
-      );
-
+      const result = await revertDrawBatchOnConnection(connection, batchId, adminUserId, adminIp, reason, options);
       await connection.commit();
-
-      return {
-        success: true,
-        batch_id: batchId,
-        draw_level: lockedBatch.draw_level,
-        scope_id: lockedBatch.scope_id,
-        scope_name: lockedBatch.scope_name,
-        reverted_winners_count: totalWinners,
-        revealed_winners_count: announcedWinners,
-        affected_winner_ids: affectedWinnerIds,
-        affected_allocation_ids: uniqueAllocationIds,
-        message: `Draw batch ${batchId} for ${lockedBatch.scope_name} reverted safely. ${totalWinners} winner records archived & cleared for re-draw, prize inventory restored, and status marked REVERTED.`
-      };
+      return result;
 
     } catch (err) {
       await connection.rollback();

@@ -1,5 +1,13 @@
-import { Pool } from 'mysql2/promise';
-import { DrawLevel, ensureDrawRevertSchema, revertDrawBatch } from './luckyDrawService';
+import { Pool, PoolConnection } from 'mysql2/promise';
+import {
+  acquireGlobalDrawLock,
+  DrawLevel,
+  ensureDrawRevertSchema,
+  releaseGlobalDrawLock,
+  revertDrawBatch,
+  revertDrawBatchOnConnection,
+  RevertDrawBatchResult,
+} from './luckyDrawService';
 
 export type TestClassification = 'VERIFIED_TEST' | 'MIXED_TEST' | 'PRODUCTION';
 export type RevertMode = 'BATCH' | 'LOCATION' | 'LEVEL';
@@ -560,4 +568,313 @@ export async function listRevertAuditLogs(
     affected_winner_ids: parseArr(row.affected_winner_ids_json),
     affected_allocation_ids: parseArr(row.affected_allocation_ids_json)
   }));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Campaign-wide level reset (operationType LEVEL_RESET_ALL)
+//
+// "Revert ALL <LEVEL> draws" reverts every COMPLETED / IN_PROGRESS batch of that level AND every
+// level above it, across all ZSMs (BSM -> BSM+ASM+RSM+ZSM, ..., ZSM -> ZSM). Already-REVERTED
+// batches are skipped. Each batch goes through revertDrawBatchOnConnection (the same steps as a
+// single-batch revert: winners -> winners_reverted, stock restored, per-batch audit rows, status
+// REVERTED), all inside ONE transaction while holding the global draw lock, so no draw can save
+// winners at the same time and a failure reverts nothing. Testing only: DRAW_BULK_RESET_ENABLED.
+// ---------------------------------------------------------------------------------------------
+
+export const LEVEL_RESET_ORDER: DrawLevel[] = ['BSM', 'ASM', 'RSM', 'ZSM'];
+export const LEVEL_RESET_MIN_REASON = 10;
+
+export function isBulkResetEnabled(): boolean {
+  return String(process.env.DRAW_BULK_RESET_ENABLED || '').trim().toLowerCase() === 'true';
+}
+
+/** The levels a "Revert ALL <level>" covers: that level and every level above it. */
+export function levelResetLevels(drawLevel: string): DrawLevel[] {
+  const idx = LEVEL_RESET_ORDER.indexOf(String(drawLevel || '').toUpperCase() as DrawLevel);
+  if (idx < 0) throw new Error(`Invalid draw level "${drawLevel}" (expected BSM, ASM, RSM or ZSM).`);
+  return LEVEL_RESET_ORDER.slice(idx);
+}
+
+export function levelResetConfirmPhrase(drawLevel: string): string {
+  return `REVERT ALL ${String(drawLevel || '').toUpperCase()}`;
+}
+
+/**
+ * Test-only options; the HTTP routes never pass them. testOnlyZsmIds restricts the reset to fixture
+ * ZSMs; testOnlyFailAfterBatches throws after that many batches (proves the rollback).
+ */
+export interface LevelResetScopeOptions {
+  testOnlyZsmIds?: number[];
+  testOnlyFailAfterBatches?: number;
+}
+
+interface LevelResetTarget {
+  batch_id: string;
+  draw_level: DrawLevel;
+  zsm_id: number;
+  scope_id: number;
+  scope_name: string;
+  status: string;
+}
+
+async function loadLevelResetTargets(
+  db: Pool | PoolConnection,
+  levels: DrawLevel[],
+  opts: LevelResetScopeOptions = {},
+  forUpdate = false
+): Promise<LevelResetTarget[]> {
+  const params: any[] = [levels];
+  let zsmFilter = '';
+  if (opts.testOnlyZsmIds) {
+    if (opts.testOnlyZsmIds.length === 0) return [];
+    zsmFilter = ' AND zsm_id IN (?)';
+    params.push(opts.testOnlyZsmIds);
+  }
+  const [rows]: any = await db.query(
+    `SELECT batch_id, draw_level, zsm_id, scope_id, scope_name, status
+       FROM draw_batches
+      WHERE draw_level IN (?) AND status IN ('COMPLETED', 'IN_PROGRESS')${zsmFilter}
+      ORDER BY FIELD(draw_level, 'ZSM', 'RSM', 'ASM', 'BSM'), zsm_id, batch_id${forUpdate ? ' FOR UPDATE' : ''}`,
+    params
+  );
+  return (rows || []).map((r: any) => ({
+    batch_id: String(r.batch_id),
+    draw_level: r.draw_level,
+    zsm_id: Number(r.zsm_id || 0),
+    scope_id: Number(r.scope_id || 0),
+    scope_name: String(r.scope_name || ''),
+    status: String(r.status),
+  }));
+}
+
+async function loadZsmNames(db: Pool | PoolConnection, zsmIds: number[]): Promise<Map<number, string>> {
+  const names = new Map<number, string>();
+  if (!zsmIds.length) return names;
+  const [rows]: any = await db.query(
+    `SELECT id, CONCAT(name, IF(full_name IS NOT NULL AND full_name != '', CONCAT(' (', full_name, ')'), '')) AS label
+       FROM hierarchy_users WHERE id IN (?)`,
+    [zsmIds]
+  );
+  for (const r of rows || []) names.set(Number(r.id), String(r.label || `ZSM #${r.id}`));
+  return names;
+}
+
+/** Batches that each of the 4 buttons would revert (0 => button disabled). */
+export async function getLevelResetAvailability(pool: Pool, opts: LevelResetScopeOptions = {}) {
+  const targets = await loadLevelResetTargets(pool, LEVEL_RESET_ORDER, opts);
+  const perLevel: Record<string, number> = { BSM: 0, ASM: 0, RSM: 0, ZSM: 0 };
+  for (const t of targets) perLevel[t.draw_level] = (perLevel[t.draw_level] || 0) + 1;
+  const buttons = LEVEL_RESET_ORDER.map((level) => {
+    const levels = levelResetLevels(level);
+    return {
+      drawLevel: level,
+      levels,
+      confirmPhrase: levelResetConfirmPhrase(level),
+      batchesToRevert: levels.reduce((sum, l) => sum + (perLevel[l] || 0), 0),
+    };
+  });
+  return { success: true, enabled: isBulkResetEnabled(), activeBatchesByLevel: perLevel, buttons };
+}
+
+/** Dry run: batches and winners per level and per ZSM, and the prize stock that will be restored. */
+export async function previewLevelResetAll(pool: Pool, drawLevel: string, opts: LevelResetScopeOptions = {}) {
+  await ensureDrawRevertSchema(pool);
+  const levels = levelResetLevels(drawLevel);
+  const targets = await loadLevelResetTargets(pool, levels, opts);
+  const batchIds = targets.map((t) => t.batch_id);
+
+  const winnersByBatch = new Map<string, number>();
+  const prizeRows: any[] = [];
+  if (batchIds.length) {
+    const [wRows]: any = await pool.query(
+      'SELECT batch_id, COUNT(*) AS n FROM winners WHERE batch_id IN (?) GROUP BY batch_id',
+      [batchIds]
+    );
+    for (const r of wRows || []) winnersByBatch.set(String(r.batch_id), Number(r.n || 0));
+    const [pRows]: any = await pool.query(
+      `SELECT b.zsm_id, w.prize_id, p.name AS prize_name, COUNT(*) AS qty
+         FROM winners w
+         JOIN draw_batches b ON b.batch_id = w.batch_id
+         JOIN prizes p ON p.id = w.prize_id
+        WHERE w.batch_id IN (?)
+        GROUP BY b.zsm_id, w.prize_id, p.name
+        ORDER BY b.zsm_id, w.prize_id`,
+      [batchIds]
+    );
+    prizeRows.push(...(pRows || []));
+  }
+
+  const reParams: any[] = [levels];
+  let reZsm = '';
+  if (opts.testOnlyZsmIds) { reZsm = ' AND zsm_id IN (?)'; reParams.push(opts.testOnlyZsmIds.length ? opts.testOnlyZsmIds : [-1]); }
+  const [[reRow]]: any = await pool.query(
+    `SELECT COUNT(*) AS n FROM draw_batches WHERE draw_level IN (?) AND status = 'REVERTED'${reZsm}`,
+    reParams
+  );
+
+  const zsmIds = Array.from(new Set([...targets.map((t) => t.zsm_id), ...prizeRows.map((r) => Number(r.zsm_id))]));
+  const zsmNames = await loadZsmNames(pool, zsmIds);
+
+  const byLevel = levels.map((level) => {
+    const lt = targets.filter((t) => t.draw_level === level);
+    const byZsm = new Map<number, { zsm_id: number; zsm_name: string; batches: number; winners: number; in_progress: number }>();
+    for (const t of lt) {
+      const z = byZsm.get(t.zsm_id) || { zsm_id: t.zsm_id, zsm_name: zsmNames.get(t.zsm_id) || `ZSM #${t.zsm_id}`, batches: 0, winners: 0, in_progress: 0 };
+      z.batches += 1;
+      z.winners += winnersByBatch.get(t.batch_id) || 0;
+      if (t.status === 'IN_PROGRESS') z.in_progress += 1;
+      byZsm.set(t.zsm_id, z);
+    }
+    const by_zsm = Array.from(byZsm.values()).sort((a, b) => a.zsm_id - b.zsm_id);
+    return {
+      level,
+      batches: lt.length,
+      winners: by_zsm.reduce((s, z) => s + z.winners, 0),
+      by_zsm,
+    };
+  });
+
+  return {
+    success: true,
+    operationType: 'LEVEL_RESET_ALL' as const,
+    drawLevel: levels[0],
+    levels,
+    confirmPhrase: levelResetConfirmPhrase(levels[0]),
+    minReasonLength: LEVEL_RESET_MIN_REASON,
+    enabled: isBulkResetEnabled(),
+    totalBatches: targets.length,
+    totalWinners: targets.reduce((s, t) => s + (winnersByBatch.get(t.batch_id) || 0), 0),
+    alreadyRevertedSkipped: Number(reRow?.n || 0),
+    byLevel,
+    prizeRestore: prizeRows.map((r) => ({
+      zsm_id: Number(r.zsm_id),
+      zsm_name: zsmNames.get(Number(r.zsm_id)) || `ZSM #${r.zsm_id}`,
+      prize_id: Number(r.prize_id),
+      prize_name: String(r.prize_name || ''),
+      quantity_to_restore: Number(r.qty || 0),
+    })),
+    batches: targets.map((t) => ({ ...t, winners: winnersByBatch.get(t.batch_id) || 0 })),
+  };
+}
+
+export async function executeLevelResetAll(
+  pool: Pool,
+  params: {
+    drawLevel: string;
+    reason: string;
+    confirmPhrase: string;
+    adminId: number;
+    adminIp: string;
+  } & LevelResetScopeOptions
+) {
+  await ensureDrawRevertSchema(pool);
+  const levels = levelResetLevels(params.drawLevel);
+  const level = levels[0];
+  const reason = String(params.reason || '').trim();
+  if (reason.length < LEVEL_RESET_MIN_REASON) {
+    throw new Error(`A reason of at least ${LEVEL_RESET_MIN_REASON} characters is required.`);
+  }
+  const expectedPhrase = levelResetConfirmPhrase(level);
+  if (String(params.confirmPhrase || '').trim() !== expectedPhrase) {
+    throw new Error(`Confirmation phrase does not match. Type exactly: ${expectedPhrase}`);
+  }
+
+  const [[adminRow]]: any = await pool.query(
+    `SELECT COALESCE(NULLIF(TRIM(name), ''), username, CONCAT('Admin #', id)) AS display_name FROM admins WHERE id = ?`,
+    [params.adminId]
+  );
+  const adminName = adminRow?.display_name || `Admin #${params.adminId}`;
+  const scopeOpts: LevelResetScopeOptions = { testOnlyZsmIds: params.testOnlyZsmIds };
+
+  const conn = await pool.getConnection();
+  let lockHeld = false;
+  try {
+    await acquireGlobalDrawLock(conn);
+    lockHeld = true;
+    await conn.beginTransaction();
+    try {
+      const targets = await loadLevelResetTargets(conn, levels, scopeOpts, true);
+      if (!targets.length) {
+        throw new Error(`Nothing to revert: no COMPLETED or IN_PROGRESS ${levels.join('/')} batches.`);
+      }
+      const batchReason = `[LEVEL_RESET_ALL ${level}] ${reason}`;
+      const results: RevertDrawBatchResult[] = [];
+      for (const t of targets) {
+        if (params.testOnlyFailAfterBatches !== undefined && results.length >= params.testOnlyFailAfterBatches) {
+          throw new Error(`Test-only failure after ${results.length} batch(es).`);
+        }
+        results.push(await revertDrawBatchOnConnection(conn, t.batch_id, params.adminId, params.adminIp, batchReason, {
+          adminName,
+          revertScope: 'LEVEL',
+        }));
+      }
+
+      const counts: Record<string, { batches: number; winners: number; by_zsm: Record<string, { batches: number; winners: number }> }> = {};
+      for (const l of levels) counts[l] = { batches: 0, winners: 0, by_zsm: {} };
+      targets.forEach((t, i) => {
+        const c = counts[t.draw_level];
+        const w = Number(results[i].reverted_winners_count || 0);
+        c.batches += 1;
+        c.winners += w;
+        const z = (c.by_zsm[String(t.zsm_id)] ||= { batches: 0, winners: 0 });
+        z.batches += 1;
+        z.winners += w;
+      });
+      const totalWinners = results.reduce((s, r) => s + Number(r.reverted_winners_count || 0), 0);
+      const allWinnerIds = results.flatMap((r) => r.affected_winner_ids || []);
+      const [prizeRows]: any = await conn.query(
+        'SELECT DISTINCT prize_id FROM winners_reverted WHERE batch_id IN (?)',
+        [targets.map((t) => t.batch_id)]
+      );
+      const prizeIds = (prizeRows || []).map((r: any) => Number(r.prize_id));
+      const levelSummary = levels.map((l) => `${l} ${counts[l].batches} batch(es)/${counts[l].winners} winner(s)`).join(', ');
+
+      // ONE campaign-wide audit entry for the whole operation (the per-batch rows above keep the
+      // archived winners, as for any revert).
+      await conn.query(
+        `INSERT INTO draw_revert_audit_logs
+         (batch_id, campaign_zsm_id, campaign_name, draw_level, scope_id, scope_name, revert_scope, admin_id, admin_name, ip_address, reason, revert_result, affected_winners_count, affected_allocations_count, affected_winner_ids_json, affected_allocation_ids_json, archived_winners_json)
+         VALUES (?, 0, 'ALL ZSMs (campaign-wide)', ?, 0, ?, 'LEVEL', ?, ?, ?, ?, 'SUCCESS', ?, ?, ?, ?, ?)`,
+        [
+          `LEVEL_RESET_ALL:${level}:${Date.now()}`,
+          levels.join('+'),
+          `LEVEL_RESET_ALL ${level}: ${targets.length} batch(es)`,
+          params.adminId,
+          adminName,
+          params.adminIp,
+          `[LEVEL_RESET_ALL ${level}] ${reason} | ${levelSummary}`,
+          totalWinners,
+          prizeIds.length,
+          JSON.stringify(allWinnerIds),
+          JSON.stringify(prizeIds),
+          JSON.stringify({
+            operation: 'LEVEL_RESET_ALL',
+            level,
+            levels,
+            counts,
+            batch_ids: targets.map((t) => t.batch_id),
+          }),
+        ]
+      );
+
+      await conn.commit();
+      return {
+        success: true,
+        operationType: 'LEVEL_RESET_ALL' as const,
+        drawLevel: level,
+        levels,
+        revertedCount: results.length,
+        totalWinnersReverted: totalWinners,
+        counts,
+        revertedBatches: results,
+        message: `Reverted ${results.length} batch(es) and ${totalWinners} winner(s) campaign-wide (${levelSummary}). Prize stock restored.`,
+      };
+    } catch (err) {
+      await conn.rollback().catch(() => {});
+      throw err;
+    }
+  } finally {
+    if (lockHeld) await releaseGlobalDrawLock(conn);
+    conn.release();
+  }
 }

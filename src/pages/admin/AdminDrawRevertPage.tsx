@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { formatISTDateTime } from '../../utils/timezone';
 import { TestCouponAssignmentSection } from '../../components/admin/TestCouponAssignmentSection';
+import { CampaignLevelResetSection } from '../../components/admin/CampaignLevelResetSection';
 
 type DrawLevel = 'BSM' | 'ASM' | 'RSM' | 'ZSM';
 type RevertMode = 'BATCH' | 'LOCATION' | 'LEVEL';
@@ -459,6 +460,16 @@ export function AdminDrawRevertPage() {
       <TestCouponAssignmentSection
         getAdminToken={getAdminToken}
         onDataChanged={loadAll}
+        refreshTrigger={testSectionRefreshKey}
+      />
+
+      {/* Campaign-wide "Revert ALL <LEVEL> draws" (hidden unless DRAW_BULK_RESET_ENABLED=true) */}
+      <CampaignLevelResetSection
+        getAdminToken={getAdminToken}
+        onDataChanged={async () => {
+          setTestSectionRefreshKey((k) => k + 1);
+          await loadAll();
+        }}
         refreshTrigger={testSectionRefreshKey}
       />
 
