@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import SpinWheel, { WheelSegment } from '../../components/draw/SpinWheel';
 import { getSpinDurationMs } from '../../utils/spinDuration';
+import '../../styles/draw-tokens.css';
 import Confetti from '../../components/draw/Confetti';
 import { levelLabel, levelPluralLabel } from '../../utils/levelLabels';
 
@@ -972,20 +973,23 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
 
   // --- RENDER 2: DEDICATED FULL-SCREEN DRAW INTERFACE (WHEEL-ONLY OR FULL-SCREEN WINNERS) ---
   return (
-    <div className="fixed inset-0 w-screen h-screen bg-[#040810] text-white flex flex-col overflow-hidden select-none">
+    <div
+      className="dl-stage dl-stage-bg fixed inset-0 w-screen h-screen text-white flex flex-col overflow-hidden select-none"
+      data-level={activeScope?.drawLevel || activeLevel}
+    >
       {showConfetti && <Confetti />}
 
       {/* Minimal Uncluttered Top Bar */}
-      <header className="h-14 shrink-0 px-4 lg:px-8 bg-gradient-to-r from-[#070f1d] via-[#0d1c33] to-[#070f1d] border-b border-amber-500/25 flex items-center justify-between gap-3">
-        <div className="flex items-center gap-3 min-w-0">
-          <span className="px-3 py-1 rounded-full text-xs font-black uppercase tracking-wider bg-amber-500 text-slate-950 shadow shrink-0">
+      <header className="dl-topbar h-16 shrink-0 px-5 lg:px-10 flex items-center justify-between gap-4">
+        <div className="flex items-center gap-4 min-w-0">
+          <span className="dl-badge dl-badge-accent shrink-0">
             {levelLabel(activeLevel, 'upper')} LEVEL
           </span>
 
           {stage === 'WHEEL_READY' && activeScope && (
-            <div className="flex items-center gap-2 text-amber-100 min-w-0">
-              <MapPin className="w-4 h-4 text-amber-400 shrink-0" />
-              <span className="font-black text-base lg:text-lg tracking-wide truncate">
+            <div className="flex items-center gap-2 min-w-0" style={{ color: 'var(--dl-text-hi)' }}>
+              <MapPin className="w-5 h-5 shrink-0" style={{ color: 'var(--dl-gold-300)' }} />
+              <span className="dl-display truncate" style={{ fontSize: 'var(--dl-fs-md)', fontWeight: 800 }}>
                 {activeScope.scopeName}
               </span>
             </div>
@@ -1000,37 +1004,37 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                 setErrorMessage('');
                 setShowLocationPopup(true);
               }}
-              className="px-3 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+              className="dl-badge dl-badge-outline cursor-pointer h-10"
             >
-              <MapPin className="w-3.5 h-3.5" />
+              <MapPin className="w-4 h-4" />
               <span>{activeLevel === 'BSM' ? 'Locations' : `${levelLabel(activeLevel)} Scopes`}</span>
             </button>
           )}
           <button
             type="button"
             onClick={() => setIsMuted(!isMuted)}
-            className="p-2 rounded-xl bg-slate-800/70 hover:bg-slate-700 text-slate-300 border border-slate-700 cursor-pointer"
+            className="dl-icon-btn cursor-pointer"
             title={isMuted ? 'Unmute Sound' : 'Mute Sound'}
           >
-            {isMuted ? <VolumeX className="w-4 h-4 text-red-400" /> : <Volume2 className="w-4 h-4 text-amber-400" />}
+            {isMuted ? <VolumeX className="w-5 h-5" style={{ color: 'var(--dl-danger)' }} /> : <Volume2 className="w-5 h-5" style={{ color: 'var(--dl-gold-300)' }} />}
           </button>
           <button
             type="button"
             id="draw-fullscreen-toggle"
             onClick={toggleFullscreen}
-            className="p-2 rounded-xl bg-slate-800/70 hover:bg-slate-700 text-slate-300 border border-slate-700 cursor-pointer"
+            className="dl-icon-btn cursor-pointer"
             title={isFullscreen ? 'Exit full screen' : 'Full screen'}
             aria-label={isFullscreen ? 'Exit full screen' : 'Full screen'}
           >
-            {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+            {isFullscreen ? <Minimize2 className="w-5 h-5" /> : <Maximize2 className="w-5 h-5" />}
           </button>
           <button
             type="button"
             onClick={handleExitDraw}
-            className="p-2 rounded-xl bg-slate-800/70 hover:bg-red-950/60 text-slate-300 hover:text-red-300 border border-slate-700 cursor-pointer"
+            className="dl-icon-btn cursor-pointer"
             title="Lock Draw Screen"
           >
-            <LogOut className="w-4 h-4" />
+            <LogOut className="w-5 h-5" />
           </button>
         </div>
       </header>
@@ -1052,93 +1056,105 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
       {stage === 'WINNERS_SCREEN' && activeBatch?.isCompleted ? (
         <div
           id="fullscreen-winners-page"
-          className="flex-1 min-h-0 flex flex-col bg-gradient-to-b from-[#071122] via-[#050b16] to-[#03060c]"
+          className="flex-1 min-h-0 flex flex-col"
         >
           {/* Celebration Header */}
-          <div className="shrink-0 px-6 lg:px-12 pt-5 pb-4 border-b border-amber-500/20 flex flex-col sm:flex-row items-center justify-between gap-4 bg-[#081326]/70">
-            <div className="flex items-center gap-4 text-center sm:text-left">
-              <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl bg-gradient-to-br from-amber-400 to-amber-600 text-slate-950 flex items-center justify-center shadow-lg shadow-amber-500/30 shrink-0">
-                <Trophy className="w-7 h-7 sm:w-8 sm:h-8" />
+          <div className="shrink-0 px-6 lg:px-12 pt-5 pb-4 flex flex-col sm:flex-row items-center justify-between gap-5 border-b" style={{ borderColor: 'var(--dl-line)' }}>
+            <div className="flex items-center gap-5 text-center sm:text-left min-w-0">
+              <div className="dl-medallion w-16 h-16 lg:w-20 lg:h-20 shrink-0">
+                <Trophy className="w-8 h-8 lg:w-10 lg:h-10" />
               </div>
-              <div>
-                <h1 className="text-2xl sm:text-3xl lg:text-4xl font-black tracking-wide text-transparent bg-clip-text bg-gradient-to-r from-amber-200 via-amber-400 to-yellow-100 uppercase">
+              <div className="min-w-0">
+                <span className="dl-eyebrow" style={{ color: 'var(--dl-accent)' }}>
+                  {levelLabel(activeScope?.drawLevel || activeLevel)} Level &middot; Lucky Draw
+                </span>
+                <h1 className="dl-display dl-gold-text uppercase mt-1" style={{ fontSize: 'clamp(32px, 3.4vw, 56px)' }}>
                   WINNERS DECLARED
                 </h1>
-                <p className="text-sm sm:text-base font-bold text-slate-300 mt-0.5">
+                <p className="mt-1.5 font-semibold truncate" style={{ fontSize: 'var(--dl-fs-md)', color: 'var(--dl-text-md)' }}>
                   {activeScope?.scopeName}
                   {activeScope?.bsmName ? ` • ${levelLabel('BSM')}: ${activeScope.bsmName}` : ''}
                 </p>
               </div>
             </div>
 
-            <div className="px-5 py-2.5 rounded-2xl bg-emerald-500/15 border border-emerald-400/40 text-center shrink-0">
-              <span className="block text-[11px] font-bold uppercase tracking-widest text-emerald-300">
-                Total Gifts Declared
-              </span>
-              <span className="text-2xl sm:text-3xl font-black text-white font-mono">
-                {totalDeclared} / {totalAllocated}
+            <div className="dl-panel px-7 py-4 text-center shrink-0" style={{ boxShadow: 'var(--dl-shadow-accent)' }}>
+              <span className="dl-eyebrow block">Total Gifts Declared</span>
+              <span className="dl-num block mt-1" style={{ fontSize: 'clamp(32px, 3vw, 48px)', color: 'var(--dl-text-hi)' }}>
+                <span style={{ color: 'var(--dl-accent)' }}>{totalDeclared}</span>
+                <span style={{ color: 'var(--dl-text-lo)' }}> / </span>
+                {totalAllocated}
               </span>
             </div>
           </div>
 
           {/* Complete Winners List Grid — Readable from a Distance */}
-          <div className="flex-1 min-h-0 w-full overflow-y-auto overflow-x-hidden px-4 sm:px-8 lg:px-10 py-5">
+          <div className="flex-1 min-h-0 w-full overflow-y-auto overflow-x-hidden px-4 sm:px-8 lg:px-12 py-5">
             <div className={winnerGridClass}>
               {winnersList.map((w: any, idx: number) => (
                 <div
                   key={w.id || `${w.coupon_id}-${idx}`}
-                  className="winner-card w-full min-w-0 h-full bg-gradient-to-br from-[#10223d] via-[#0c1a30] to-[#081120] border border-amber-500/40 rounded-2xl p-4 sm:p-5 shadow-xl flex flex-col justify-between gap-3"
+                  className="winner-card dl-card dl-winner-card dl-enter w-full min-w-0 h-full px-5 py-4 lg:px-6 flex flex-col gap-2.5"
+                  style={{ ['--dl-delay' as any]: `${Math.min(idx, 24) * 40}ms` }}
                 >
-                  {/* Top Row: WINNER #Badge + Coupon ID */}
-                  <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-amber-500/20 min-w-0">
-                    <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-black tracking-wider bg-gradient-to-r from-amber-400 to-amber-500 text-slate-950 whitespace-nowrap shrink-0 shadow-sm">
+                  {/* Winner # */}
+                  <div className="flex items-center justify-between gap-2 min-w-0">
+                    <span className="dl-badge dl-badge-accent shrink-0">
                       WINNER #{w.reveal_order || idx + 1}
                     </span>
-
-                    <div className="px-2.5 sm:px-3 py-1 rounded-xl bg-amber-500/15 border border-amber-400/40 text-amber-300 font-mono font-bold text-xs sm:text-sm min-w-0 max-w-full flex items-center gap-1.5">
-                      <Ticket className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                      <span className="truncate">{w.coupon_id}</span>
-                    </div>
                   </div>
 
-                  {/* Middle Section: Full-Width Customer Name + Location Name */}
+                  {/* Customer Name (largest text on the card) + Loan No */}
                   <div className="min-w-0 w-full space-y-1.5">
                     <h2
-                      className="text-lg sm:text-xl font-black text-white leading-snug whitespace-normal"
+                      className="dl-winner-name whitespace-normal"
                       style={{ wordBreak: 'normal', overflowWrap: 'anywhere' }}
+                      title={w.customer_name || undefined}
                     >
                       {w.customer_name || 'Dhanlakshmi Customer'}
                     </h2>
 
                     <div
-                      className="flex items-center gap-1.5 text-xs sm:text-sm text-slate-300 font-medium min-w-0"
+                      className="flex items-center gap-2 font-semibold min-w-0"
+                      style={{ fontSize: 'var(--dl-fs-sm)', color: 'var(--dl-text-md)' }}
                       data-testid="winner-card-loan"
                     >
-                      <FileText className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                      <span className="truncate" title={getWinnerLoanNumber(w) || undefined}>
+                      <FileText className="w-4 h-4 shrink-0" style={{ color: 'var(--dl-gold-400)' }} />
+                      <span className="truncate dl-mono" title={getWinnerLoanNumber(w) || undefined}>
                         Loan No: {getWinnerLoanNumber(w) || 'Not Available'}
                       </span>
                     </div>
                   </div>
 
-                  {/* Bottom Row: Prize Name + Retailer Shop */}
-                  <div className="pt-2.5 border-t border-slate-800/90 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm min-w-0">
-                    <div className="flex items-center gap-1.5 font-extrabold text-emerald-300 min-w-0">
-                      <Gift className="w-4 h-4 text-emerald-400 shrink-0" />
-                      <span className="whitespace-normal">{w.prize_name || activePrizeName}</span>
-                    </div>
+                  {/* Prize */}
+                  <div
+                    className="flex items-center gap-2.5 px-3.5 py-2 min-w-0"
+                    style={{ borderRadius: 'var(--dl-radius-md)', background: 'var(--dl-accent-soft)', border: '1px solid var(--dl-line)' }}
+                  >
+                    <Gift className="w-5 h-5 shrink-0" style={{ color: 'var(--dl-gold-300)' }} />
+                    <span className="dl-display truncate" style={{ fontSize: 'var(--dl-fs-md)', fontWeight: 800, color: 'var(--dl-gold-200)' }}>
+                      {w.prize_name || activePrizeName}
+                    </span>
+                  </div>
 
-                    {w.shop_name && (
-                      <div className="flex items-center gap-1.5 text-slate-400 font-medium min-w-0 max-w-full">
-                        <Store className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                        <span className="truncate">{w.shop_name}</span>
-                      </div>
-                    )}
+                  {/* Retailer + Coupon */}
+                  <div
+                    className="mt-auto pt-2.5 border-t dl-divider flex items-center justify-between gap-3 min-w-0"
+                    style={{ fontSize: 'var(--dl-fs-xs)', color: 'var(--dl-text-lo)' }}
+                  >
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <Store className="w-4 h-4 shrink-0" />
+                      <span className="truncate" title={w.shop_name || undefined}>{w.shop_name || '—'}</span>
+                    </div>
+                    <div className="flex items-center gap-1.5 min-w-0 shrink-0 max-w-[50%]" title={w.coupon_id}>
+                      <Ticket className="w-4 h-4 shrink-0" style={{ color: 'var(--dl-gold-400)' }} />
+                      <span className="truncate dl-mono font-semibold" style={{ color: 'var(--dl-text-md)' }}>{w.coupon_id}</span>
+                    </div>
                   </div>
 
                   {isTharPrize && w.loan_number && (
-                    <div className="pt-2 border-t border-slate-800/60 text-xs sm:text-sm font-mono text-amber-200">
-                      Official Loan No: <strong className="text-white">{w.loan_number}</strong>
+                    <div className="pt-2 border-t dl-divider dl-mono" style={{ fontSize: 'var(--dl-fs-xs)', color: 'var(--dl-gold-200)' }}>
+                      Official Loan No: <strong style={{ color: 'var(--dl-text-hi)' }}>{w.loan_number}</strong>
                     </div>
                   )}
                 </div>
@@ -1147,17 +1163,18 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
           </div>
 
           {/* Bottom Prominent NEXT Button */}
-          <div className="shrink-0 py-4 px-6 bg-[#071122] border-t border-amber-500/30 flex items-center justify-center">
+          <div className="dl-topbar shrink-0 py-4 px-6 flex items-center justify-center" style={{ borderTop: '1px solid var(--dl-line)', borderBottom: 'none' }}>
             <button
               id="winners-next-button"
               type="button"
               onClick={handleNextAfterWinners}
               disabled={loadingNext}
-              className="px-14 py-4 rounded-2xl font-black text-slate-950 bg-gradient-to-r from-amber-400 via-amber-300 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-lg sm:text-xl tracking-widest uppercase shadow-2xl shadow-amber-500/30 disabled:opacity-50 cursor-pointer flex items-center justify-center gap-3 transition-transform active:scale-95"
+              className="dl-btn-gold px-16 py-4 cursor-pointer flex items-center justify-center gap-3"
+              style={{ fontSize: 'var(--dl-fs-lg)', minWidth: 280 }}
             >
               {loadingNext ? (
                 <>
-                  <RotateCw className="w-6 h-6 animate-spin text-slate-950" />
+                  <RotateCw className="w-6 h-6 animate-spin" />
                   <span>LOADING NEXT...</span>
                 </>
               ) : (
