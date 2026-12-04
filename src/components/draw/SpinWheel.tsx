@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { PlayCircle, RotateCw } from 'lucide-react';
 import LoanNumberSlotMachine from './LoanNumberSlotMachine';
 import { maskLoanNumber } from '../../utils/maskLoanNumber';
-import '../../styles/draw-tokens.css';
+// Broadcast-variant styles (draw-tokens.css) are imported by the pages that render it.
 
 export interface WheelSegment {
   id: string;

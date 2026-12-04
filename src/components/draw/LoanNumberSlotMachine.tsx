@@ -258,7 +258,7 @@ export default function LoanNumberSlotMachine({
       <div
         className={
           isBroadcast
-            ? 'relative rounded-2xl p-2.5 sm:p-3 bg-gradient-to-b from-[#140205] via-[#0d0103] to-[#060002] border border-[#D4AF37]/50 shadow-[0_8px_24px_rgba(0,0,0,0.85),0_0_15px_rgba(212,175,55,0.12)]'
+            ? 'relative rounded-2xl p-2.5 sm:p-3 bg-gradient-to-b from-[#101a2f] via-[#0b1222] to-[#070b16] border border-[#D4AF37]/50 shadow-[0_8px_24px_rgba(0,0,0,0.85),0_0_15px_rgba(212,175,55,0.12)]'
             : 'relative rounded-2xl sm:rounded-3xl p-3 sm:p-4 bg-gradient-to-b from-[#0B1F3A] via-[#0E2849] to-[#061224] border-2 sm:border-[3px] border-[#C79A3B] shadow-[0_12px_36px_rgba(4,9,20,0.7),0_0_24px_rgba(199,154,59,0.3),inset_0_1px_1px_rgba(255,255,255,0.2)]'
         }
       >
@@ -280,7 +280,7 @@ export default function LoanNumberSlotMachine({
                 isSpinning ? 'bg-amber-400 animate-ping' : isLandedFinal ? 'bg-emerald-400' : 'bg-[#D4AF37]'
               }`}
             />
-            <span className="text-[10px] sm:text-xs font-black tracking-[0.2em] uppercase text-[#F5D77F]/90">
+            <span className="text-[10px] sm:text-xs xl:text-sm font-black tracking-[0.2em] xl:tracking-[0.12em] whitespace-nowrap uppercase text-[#F5D77F]/90">
               {isSpinning
                 ? 'SCANNING LOAN ACCOUNTS...'
                 : isLandedFinal
@@ -291,17 +291,17 @@ export default function LoanNumberSlotMachine({
 
           <div className="flex items-center gap-1.5">
             {isSpinning ? (
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-950/60 border border-amber-400/40 text-[9px] sm:text-[10px] font-bold text-amber-300 tracking-wider animate-pulse">
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-950/60 border border-amber-400/40 text-[9px] sm:text-[10px] xl:text-[13px] font-bold text-amber-300 tracking-wider animate-pulse">
                 <RotateCw className="w-2.5 h-2.5 animate-spin text-amber-400" />
                 <span>SYNCED</span>
               </span>
             ) : isLandedFinal ? (
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-950/60 border border-emerald-400/40 text-[9px] sm:text-[10px] font-bold text-emerald-300 tracking-wider">
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-950/60 border border-emerald-400/40 text-[9px] sm:text-[10px] xl:text-[13px] font-bold text-emerald-300 tracking-wider">
                 <CheckCircle2 className="w-2.5 h-2.5 text-emerald-400" />
                 <span>VERIFIED</span>
               </span>
             ) : (
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-black/40 border border-[#D4AF37]/30 text-[9px] sm:text-[10px] font-bold text-[#F5D77F]/80 tracking-wider">
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-black/40 border border-[#D4AF37]/30 text-[9px] sm:text-[10px] xl:text-[13px] font-bold text-[#F5D77F]/80 tracking-wider">
                 <Sparkles className="w-2.5 h-2.5 text-[#D4AF37]" />
                 <span>STANDBY</span>
               </span>
@@ -313,7 +313,7 @@ export default function LoanNumberSlotMachine({
         <div
           className={`relative p-1 rounded-xl ${
             isBroadcast
-              ? 'bg-[#050001] border border-[#D4AF37]/30 shadow-inner'
+              ? 'bg-[#04060c] border border-[#D4AF37]/30 shadow-inner'
               : 'p-1.5 sm:p-2 bg-gradient-to-b from-[#181C24] via-[#0E121A] to-[#202530] border-2 border-[#C79A3B]/70 shadow-[inset_0_2px_6px_rgba(0,0,0,0.8)]'
           }`}
         >
@@ -321,7 +321,7 @@ export default function LoanNumberSlotMachine({
           <div
             id="loan-number-slot-window"
             data-testid="loan-number-slot-window"
-            className="relative w-full h-12 sm:h-14 overflow-hidden rounded-lg bg-gradient-to-b from-[#020001] via-[#090103] to-[#020001] border border-[#D4AF37]/40 shadow-[inset_0_6px_14px_rgba(0,0,0,0.95),inset_0_-6px_14px_rgba(0,0,0,0.95)]"
+            className="relative w-full h-12 sm:h-14 overflow-hidden rounded-lg bg-gradient-to-b from-[#04060c] via-[#070b16] to-[#04060c] border border-[#D4AF37]/40 shadow-[inset_0_6px_14px_rgba(0,0,0,0.95),inset_0_-6px_14px_rgba(0,0,0,0.95)]"
           >
             {/* Left & Right Alignment Indicators */}
             <div className="absolute left-2 sm:left-3 top-1/2 -translate-y-1/2 z-20 pointer-events-none text-[#F5D77F] text-xs sm:text-sm drop-shadow-[0_0_6px_#D4AF37]">
@@ -362,7 +362,7 @@ export default function LoanNumberSlotMachine({
                       <span
                         className={`transition-colors duration-300 truncate max-w-full ${
                           isIdleSlot
-                            ? 'font-sans font-black tracking-widest text-xs sm:text-sm uppercase text-[#F5D77F] drop-shadow-[0_0_8px_rgba(245,215,127,0.4)]'
+                            ? 'font-sans font-black tracking-widest text-xs sm:text-sm xl:text-base uppercase text-[#F5D77F] drop-shadow-[0_0_8px_rgba(245,215,127,0.4)]'
                             : isHighlighted
                             ? 'font-mono font-black tracking-widest text-lg sm:text-2xl md:text-3xl text-[#FFFDD0] drop-shadow-[0_0_14px_rgba(245,215,127,0.9)] scale-105'
                             : isSpinning
@@ -379,7 +379,7 @@ export default function LoanNumberSlotMachine({
             ) : (
               /* Truthful Empty / No-Winner State */
               <div className="h-full flex items-center justify-center px-4">
-                <span className="font-mono text-xs sm:text-sm font-semibold tracking-wider text-gray-400 flex items-center gap-2">
+                <span className="font-mono text-xs sm:text-sm xl:text-lg font-semibold tracking-wider text-gray-400 flex items-center gap-2">
                   <AlertCircle className="w-4 h-4 text-amber-500/80" />
                   <span>{emptyMessage}</span>
                 </span>
@@ -390,7 +390,7 @@ export default function LoanNumberSlotMachine({
 
         {/* Footer Verification Badge (only in default mode) */}
         {!isBroadcast && (
-          <div className="mt-2.5 sm:mt-3 flex flex-col sm:flex-row items-center justify-between gap-1.5 px-2 text-[11px] sm:text-xs">
+          <div className="mt-2.5 sm:mt-3 flex flex-col sm:flex-row items-center justify-between gap-1.5 px-2 text-[11px] sm:text-xs xl:text-base">
             <div className="flex items-center gap-1.5 text-gray-300">
               <ShieldCheck className="w-3.5 h-3.5 text-[#C79A3B]" />
               <span className="font-medium text-gray-400">Dhanlakshmi Mahaevents System</span>
