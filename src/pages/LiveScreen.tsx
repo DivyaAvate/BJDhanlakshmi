@@ -501,11 +501,9 @@ export default function LiveScreen() {
 
     s.on('connect_error', (err: any) => {
       console.warn('[LiveScreen Socket Auth Error]:', err.message);
-      if (
-        err.message?.includes('Token expired') ||
-        err.message?.includes('Unauthorized') ||
-        err.message?.includes('Forbidden')
-      ) {
+      // Only a rejected token ends the session ("Unauthorized: Token expired" / "Unauthorized: Invalid token");
+      // a Forbidden (role) or any other connection error never logs the admin out.
+      if (err.message?.includes('Token expired') || err.message?.includes('Invalid token')) {
         handleLogout('Session expired or unauthorized. Please log in again.');
       }
     });

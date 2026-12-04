@@ -42,6 +42,7 @@ const TS_SUITES = [
   'tests/diamond_independent_stock.test.ts',
   'tests/draw_sync_and_audio.test.ts',
   'tests/diamond_two_draws.test.ts',
+  'tests/admin_session_401_logout.test.ts',
 ];
 
 function readEnvDbUrl() {

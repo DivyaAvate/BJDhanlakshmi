@@ -27,6 +27,7 @@ import { estimateClockOffsetMs, computeSpinTiming } from '../../utils/spinSync';
 import '../../styles/draw-tokens.css';
 import Confetti from '../../components/draw/Confetti';
 import { levelLabel, levelPluralLabel } from '../../utils/levelLabels';
+import { isJwtExpired, DRAW_OPERATOR_SESSION_KEYS } from '../../utils/authSession';
 
 export type DrawLevel = 'BSM' | 'ASM' | 'RSM' | 'ZSM';
 
@@ -160,15 +161,33 @@ const DEFAULT_SEGMENTS: WheelSegment[] = [
   { id: '8', couponId: 'DM-08', customerName: 'Dhanlakshmi', color: '#be185d' },
 ];
 
-const getAuthToken = () => {
+const getAdminSessionToken = (): string =>
+  sessionStorage.getItem('admin_token') || localStorage.getItem('admin_token') || localStorage.getItem('token') || '';
+
+/**
+ * Token for the draw API calls. A logged-in admin's own (unexpired) token always wins: every draw
+ * endpoint accepts it. The draw-key operator token is used only without an admin login, and never
+ * once it has expired (an old operator token left in the tab must not be sent for a fresh admin).
+ */
+const getAuthToken = (): string => {
   if (typeof window === 'undefined') return '';
-  return (
-    sessionStorage.getItem('draw_operator_token') ||
-    sessionStorage.getItem('admin_token') ||
-    localStorage.getItem('admin_token') ||
-    localStorage.getItem('token') ||
-    ''
-  );
+  const admin = getAdminSessionToken();
+  if (admin && !isJwtExpired(admin)) return admin;
+  const op = sessionStorage.getItem('draw_operator_token') || '';
+  if (op && !isJwtExpired(op)) return op;
+  return admin || '';
+};
+
+/** True when the draw-key session stored in this tab can still be used (admin login or a live operator token). */
+const hasUsableDrawSession = (): boolean => {
+  const admin = getAdminSessionToken();
+  if (admin && !isJwtExpired(admin)) return true;
+  const op = sessionStorage.getItem('draw_operator_token') || '';
+  return Boolean(op) && !isJwtExpired(op);
+};
+
+const clearDrawOperatorSession = () => {
+  for (const k of DRAW_OPERATOR_SESSION_KEYS) sessionStorage.removeItem(k);
 };
 
 const getPendingForLevel = (wf: WorkflowStatus | null, level: DrawLevel): any[] => {
@@ -264,7 +283,13 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
     try {
       const saved = sessionStorage.getItem('draw_access_verified');
       const savedOp = sessionStorage.getItem('workflow_operator');
-      return saved === 'true' && savedOp ? JSON.parse(savedOp) : null;
+      if (saved !== 'true' || !savedOp) return null;
+      // An old draw-key session whose token has expired is dropped: ask for the draw key again
+      if (!hasUsableDrawSession()) {
+        clearDrawOperatorSession();
+        return null;
+      }
+      return JSON.parse(savedOp);
     } catch {
       return null;
     }
@@ -558,6 +583,16 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
         const res = await fetch('/api/draw/workflow/status', {
           headers: token ? { Authorization: `Bearer ${token}` } : {}
         });
+        if (res.status === 401 && token && token !== getAdminSessionToken()) {
+          // The draw-key operator token was refused (expired / invalid): end the draw-key session only,
+          // never the admin login. The operator enters the draw key again.
+          if (isLatest()) {
+            clearDrawOperatorSession();
+            setOperator(null);
+            setAuthError('Draw access has expired. Please enter the draw key again.');
+          }
+          return null;
+        }
         const data: WorkflowStatus = await res.json();
         if (!isLatest()) return null;
 
@@ -702,9 +737,7 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
   };
 
   const handleExitDraw = () => {
-    sessionStorage.removeItem('draw_access_verified');
-    sessionStorage.removeItem('workflow_operator');
-    sessionStorage.removeItem('draw_operator_token');
+    clearDrawOperatorSession();
     setControllerOwner(null);
     setActiveRemoteDraw(null);
     setSpinStartedAtLocalMs(null);

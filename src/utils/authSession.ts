@@ -43,6 +43,9 @@ export const AUTH_STORAGE_KEYS = {
   RETAILER_USER: 'retailer',
 };
 
+/** Draw-key (operator) session of the Lucky Draw screen (sessionStorage); ends with the admin session. */
+export const DRAW_OPERATOR_SESSION_KEYS = ['draw_access_verified', 'workflow_operator', 'draw_operator_token'] as const;
+
 /**
  * Login URL mapping based on existing application routing architecture
  */
@@ -201,6 +204,7 @@ export function clearAuthStorage(role?: UserRole | 'ALL'): void {
       localStorage.removeItem(AUTH_STORAGE_KEYS.ADMIN_LOCAL_USER);
       localStorage.removeItem(AUTH_STORAGE_KEYS.ADMIN_LOCAL_ID);
       localStorage.removeItem(AUTH_STORAGE_KEYS.ADMIN_DIAMOND_SCOPE_LOCAL);
+      for (const k of DRAW_OPERATOR_SESSION_KEYS) sessionStorage.removeItem(k);
     }
 
     if (!role || role === 'ALL' || role === 'HIERARCHY' || role === 'OPERATOR') {
@@ -354,6 +358,72 @@ export function handleAuthSessionExpired(options?: {
   }, 3000);
 }
 
+/** "Bearer <t>" -> "<t>" ('' when absent). */
+export function bearerFromHeaderValue(value: unknown): string {
+  const s = typeof value === 'string' ? value.trim() : '';
+  return /^Bearer\s+/i.test(s) ? s.replace(/^Bearer\s+/i, '').trim() : '';
+}
+
+/** Bearer token a fetch() call sends (Request object, Headers, plain object or [k, v][] headers). */
+export function getRequestBearerToken(input: any, init?: any): string {
+  try {
+    const headers = init?.headers ?? (typeof Request !== 'undefined' && input instanceof Request ? input.headers : undefined);
+    if (!headers) return '';
+    if (typeof headers.get === 'function') return bearerFromHeaderValue(headers.get('Authorization'));
+    if (Array.isArray(headers)) {
+      const hit = headers.find((p: any) => String(p?.[0] || '').toLowerCase() === 'authorization');
+      return bearerFromHeaderValue(hit?.[1]);
+    }
+    const key = Object.keys(headers).find((k) => k.toLowerCase() === 'authorization');
+    return key ? bearerFromHeaderValue(headers[key]) : '';
+  } catch {
+    return '';
+  }
+}
+
+/** The stored login (role + token) that a request token belongs to, or null (e.g. a draw-key operator token). */
+export function sessionRoleForToken(token: string): UserRole | null {
+  if (!token) return null;
+  try {
+    const admin = [
+      sessionStorage.getItem(AUTH_STORAGE_KEYS.ADMIN_SESSION_TOKEN),
+      localStorage.getItem(AUTH_STORAGE_KEYS.ADMIN_SESSION_TOKEN),
+      localStorage.getItem(AUTH_STORAGE_KEYS.ADMIN_LOCAL_TOKEN),
+      localStorage.getItem(AUTH_STORAGE_KEYS.ADMIN_LOCAL_TOKEN_ALT),
+    ];
+    if (admin.includes(token)) return 'ADMIN';
+    if (sessionStorage.getItem(AUTH_STORAGE_KEYS.HIERARCHY_TOKEN) === token) return 'OPERATOR';
+    if (localStorage.getItem(AUTH_STORAGE_KEYS.RETAILER_TOKEN) === token) return 'RETAILER';
+    const rawRetailer = localStorage.getItem(AUTH_STORAGE_KEYS.RETAILER_USER);
+    if (rawRetailer && JSON.parse(rawRetailer)?.token === token) return 'RETAILER';
+  } catch {
+    // ignore storage / JSON errors
+  }
+  return null;
+}
+
+/**
+ * Whether a 401 means the user's login is no longer valid. Only then the user is logged out:
+ *  - TOKEN_EXPIRED / INVALID_TOKEN (or an "expired"/"invalid token" message without a code) for a
+ *    request that sent the user's OWN stored login token. A 401 for any other token (e.g. an old
+ *    draw-key operator token) or for a call that sent no token at all (TOKEN_MISSING) says nothing
+ *    about the login and never logs out.
+ *  - USER_NOT_FOUND / INVALID_CREDENTIALS: the retailer account/session credentials are gone.
+ */
+export function isSessionInvalid401(body: any, requestToken: string): { logout: boolean; role?: UserRole } {
+  const code = String(body?.code || '').toUpperCase();
+  if (code === 'USER_NOT_FOUND' || code === 'INVALID_CREDENTIALS') {
+    const role = sessionRoleForToken(requestToken) || undefined;
+    return { logout: true, role };
+  }
+  const msg = `${body?.error || ''} ${body?.message || ''}`.toLowerCase();
+  const tokenRejected =
+    code === 'TOKEN_EXPIRED' || code === 'INVALID_TOKEN' || (!code && (msg.includes('expired') || msg.includes('invalid token')));
+  if (!tokenRejected) return { logout: false };
+  const role = sessionRoleForToken(requestToken);
+  return role ? { logout: true, role } : { logout: false };
+}
+
 /**
  * Setup Global Interceptors:
  * - window.fetch
@@ -410,37 +480,16 @@ export function setupAuthInterceptors(): void {
 
     const requestUrl = typeof args[0] === 'string' ? args[0] : (args[0] as Request)?.url || '';
 
-    // Check for HTTP 401 Unauthorized on protected API endpoints
-    // Note: Do NOT log out on HTTP 403 Forbidden, 500, or public/login endpoint requests
+    // Only a 401 saying the SESSION's own token is invalid/expired logs out (see isSessionInvalid401).
+    // 403, 500, network errors, public/login endpoints and 401s for other tokens never do.
     if (response.status === 401 && !isPublicOrLoginUrl(requestUrl)) {
       try {
-        // Clone response stream to inspect body without consuming the stream for the caller
-        const cloned = response.clone();
-        const contentType = cloned.headers.get('content-type') || '';
-        if (contentType.includes('application/json')) {
-          const json = await cloned.json();
-          const code = (json?.code || '').toUpperCase();
-          const errorMsg = `${json?.error || ''} ${json?.message || ''}`.toLowerCase();
-
-          if (
-            code === 'TOKEN_EXPIRED' ||
-            code === 'INVALID_TOKEN' ||
-            code === 'TOKEN_MISSING' ||
-            code === 'USER_NOT_FOUND' ||
-            code === 'INVALID_CREDENTIALS' ||
-            errorMsg.includes('expired') ||
-            errorMsg.includes('invalid token') ||
-            errorMsg.includes('authentication required') ||
-            errorMsg.includes('unauthorized')
-          ) {
-            handleAuthSessionExpired();
-          }
-        } else {
-          // Non-JSON 401 on protected endpoint
-          handleAuthSessionExpired();
-        }
+        const contentType = response.headers.get('content-type') || '';
+        const json = contentType.includes('application/json') ? await response.clone().json() : null;
+        const decision = isSessionInvalid401(json, getRequestBearerToken(args[0], args[1]));
+        if (decision.logout) handleAuthSessionExpired({ role: decision.role });
       } catch {
-        handleAuthSessionExpired();
+        // Unreadable 401 body: not proof that the session is invalid, keep the user logged in
       }
     }
 
@@ -461,22 +510,10 @@ export function setupAuthInterceptors(): void {
       (error) => {
         const url = error.config?.url || '';
         if (error.response?.status === 401 && !isPublicOrLoginUrl(url)) {
-          const data = error.response.data;
-          const code = (data?.code || '').toUpperCase();
-          const errorMsg = `${data?.error || ''} ${data?.message || ''}`.toLowerCase();
-
-          if (
-            code === 'TOKEN_EXPIRED' ||
-            code === 'INVALID_TOKEN' ||
-            code === 'TOKEN_MISSING' ||
-            code === 'USER_NOT_FOUND' ||
-            errorMsg.includes('expired') ||
-            errorMsg.includes('invalid token') ||
-            errorMsg.includes('authentication required') ||
-            errorMsg.includes('unauthorized')
-          ) {
-            handleAuthSessionExpired();
-          }
+          const h = error.config?.headers || {};
+          const auth = typeof h.get === 'function' ? h.get('Authorization') : h.Authorization || h.authorization;
+          const decision = isSessionInvalid401(error.response.data, bearerFromHeaderValue(auth));
+          if (decision.logout) handleAuthSessionExpired({ role: decision.role });
         }
         return Promise.reject(error);
       }
