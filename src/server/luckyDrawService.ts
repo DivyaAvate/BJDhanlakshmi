@@ -1360,43 +1360,206 @@ const isBatchFullyCompleted = (b: any): boolean =>
       Number(b.revealed_winners_count || 0) >= Number(b.total_winners_count || 0)
   );
 
+/** Diamond1 BSM cap: keeps the first `cap` gifts of a breakdown (same rule as previewDrawScope). */
+export function capGiftBreakdown(breakdown: GiftItem[], cap: number): GiftItem[] {
+  let running = 0;
+  const capped: GiftItem[] = [];
+  for (const g of breakdown || []) {
+    const qty = Number(g.quantity || 0);
+    if (running + qty <= cap) {
+      capped.push(g);
+      running += qty;
+    } else if (running < cap) {
+      capped.push({ ...g, quantity: cap - running });
+      running = cap;
+    }
+  }
+  return capped;
+}
+
 /**
- * Enforces strict sequential level ordering: BSM -> ASM -> RSM -> ZSM.
- * Never permits starting an upper level while any eligible location/scope or
- * active batch at a prior level remains incomplete.
+ * Allocation check for a scope that still has to be drawn: every prize of its gift breakdown needs a
+ * zsm_prize_inventory row with allocated_quantity > 0 for the scope's ZSM. Such a scope stays pending
+ * (it blocks the next level) and is reported as "allocation missing".
+ */
+function allocationCheck(
+  needsDraw: boolean,
+  breakdown: GiftItem[],
+  allocatedByPrize: Map<number, number>
+): { missing: boolean; missingPrizes: string[] } {
+  if (!needsDraw || !breakdown || breakdown.length === 0) return { missing: false, missingPrizes: [] };
+  const missingPrizes = breakdown
+    .filter((g) => Number(g.quantity || 0) > 0 && !(Number(allocatedByPrize.get(Number(g.prize_id)) || 0) > 0))
+    .map((g) => String(g.name || `Prize #${g.prize_id}`));
+  return { missing: missingPrizes.length > 0, missingPrizes };
+}
+
+/** A scope that must still be drawn: eligible (or a batch is open) and not fully completed. */
+export const isScopePending = (s: any): boolean =>
+  Boolean(s) && !s.is_completed && (Boolean(s.is_eligible) || Boolean(s.active_batch));
+
+/** Scopes counted in progress totals: eligible, in progress or completed (not-eligible scopes never count). */
+export const isScopeCounted = (s: any): boolean =>
+  Boolean(s) && (Boolean(s.is_completed) || isScopePending(s));
+
+export interface ZsmLevelProgress {
+  zsm_id: number;
+  zsm_name: string;
+  total: number;
+  completed: number;
+  pending: number;
+  allocation_missing: number;
+}
+
+export interface CampaignLevelProgress {
+  level: DrawLevel;
+  total: number;
+  completed: number;
+  pending: number;
+  allocation_missing: number;
+  by_zsm: ZsmLevelProgress[];
+  /** e.g. "BSM: 150/179 completed (472: 102/102, 589: 48/77)" */
+  label: string;
+}
+
+/** Campaign-wide progress of one level from the per-ZSM scope lists. */
+export function summarizeCampaignLevel(
+  level: DrawLevel,
+  scopesByZsm: { zsm_id: number; zsm_name: string; scopes: any[] }[]
+): CampaignLevelProgress {
+  const by_zsm: ZsmLevelProgress[] = scopesByZsm.map(({ zsm_id, zsm_name, scopes }) => {
+    const counted = (scopes || []).filter(isScopeCounted);
+    const pendingScopes = counted.filter(isScopePending);
+    return {
+      zsm_id: Number(zsm_id),
+      zsm_name,
+      total: counted.length,
+      completed: counted.filter((s: any) => s.is_completed).length,
+      pending: pendingScopes.length,
+      allocation_missing: pendingScopes.filter((s: any) => s.allocation_missing).length,
+    };
+  });
+  const sum = (k: keyof ZsmLevelProgress) => by_zsm.reduce((a, z) => a + Number(z[k] || 0), 0);
+  const total = sum('total');
+  const completed = sum('completed');
+  return {
+    level,
+    total,
+    completed,
+    pending: sum('pending'),
+    allocation_missing: sum('allocation_missing'),
+    by_zsm,
+    label: `${level}: ${completed}/${total} completed (${by_zsm.map((z) => `${z.zsm_id}: ${z.completed}/${z.total}`).join(', ')})`,
+  };
+}
+
+const LEVEL_ORDER: DrawLevel[] = ['BSM', 'ASM', 'RSM', 'ZSM'];
+const levelUnit = (level: DrawLevel, n: number) =>
+  level === 'BSM' ? `BSM location${n === 1 ? '' : 's'}` : `${level} scope${n === 1 ? '' : 's'}`;
+
+/**
+ * Campaign-wide lock reason for `target`, or null when it is unlocked: every eligible scope of every
+ * previous level in EVERY active ZSM must be fully completed. Not-eligible scopes never block, an
+ * eligible scope without allocation does ("allocation missing"), REVERTED batches count as not done.
+ * e.g. "ASM locked: 12 BSM locations pending (ZSM 589: 12)".
+ */
+export function campaignLevelLockReason(
+  target: DrawLevel,
+  progress: Partial<Record<DrawLevel, CampaignLevelProgress>>
+): string | null {
+  const targetIdx = LEVEL_ORDER.indexOf(target);
+  for (let i = 0; i < targetIdx; i++) {
+    const prior = LEVEL_ORDER[i];
+    const p = progress[prior];
+    if (!p) continue;
+    if (p.pending > 0) {
+      const parts = p.by_zsm
+        .filter((z) => z.pending > 0)
+        .map((z) => `ZSM ${z.zsm_id}: ${z.pending}${z.allocation_missing > 0 ? `, ${z.allocation_missing} allocation missing` : ''}`);
+      return `${target} locked: ${p.pending} ${levelUnit(prior, p.pending)} pending (${parts.join('; ')})`;
+    }
+    if (prior === 'BSM' && p.completed === 0) {
+      return `${target} locked: no BSM location has been completed yet`;
+    }
+  }
+  return null;
+}
+
+/**
+ * The ZSM a draw scope belongs to (no default ZSM): BSM -> locations.zsm_id, ASM/RSM -> the ZSM at the
+ * root of the user's hierarchy path, ZSM -> the scope itself. null when it cannot be resolved.
+ */
+export async function resolveScopeZsmId(pool: Pool, drawLevel: DrawLevel, scopeId: number): Promise<number | null> {
+  const id = Number(scopeId);
+  if (!id) return null;
+  if (drawLevel === 'BSM') {
+    const [[loc]]: any = await pool.query('SELECT zsm_id FROM locations WHERE id = ?', [id]);
+    return loc?.zsm_id ? Number(loc.zsm_id) : null;
+  }
+  if (drawLevel === 'ZSM') {
+    const [[z]]: any = await pool.query("SELECT id FROM hierarchy_users WHERE id = ? AND role = 'ZSM'", [id]);
+    return z ? id : null;
+  }
+  const [[u]]: any = await pool.query(
+    `SELECT zsm.id AS zsm_id
+       FROM hierarchy_users hu
+       JOIN hierarchy_users zsm ON zsm.role = 'ZSM' AND hu.path LIKE CONCAT(zsm.path, '%')
+      WHERE hu.id = ? AND hu.role = ?
+      LIMIT 1`,
+    [id, drawLevel]
+  );
+  return u?.zsm_id ? Number(u.zsm_id) : null;
+}
+
+/** Per-ZSM scope lists for the given levels across every active ZSM (authoritative SQL path). */
+export async function loadCampaignScopes(
+  pool: Pool,
+  levels: DrawLevel[],
+  preloadedConflicts?: Map<string, GlobalLoanMapping>,
+  /** Tests only: restrict to these ZSM ids. Production callers never pass it (= every active ZSM). */
+  onlyZsmIds?: number[]
+): Promise<Partial<Record<DrawLevel, { zsm_id: number; zsm_name: string; scopes: any[] }[]>>> {
+  const conflicts = preloadedConflicts ?? (await loadConflictingLoans(pool));
+  const allZsms = await getActiveZsms(pool);
+  const zsms = onlyZsmIds ? allZsms.filter((z) => onlyZsmIds.includes(Number(z.id))) : allZsms;
+  const out: Partial<Record<DrawLevel, { zsm_id: number; zsm_name: string; scopes: any[] }[]>> = {};
+  // Every (level, ZSM) pair in parallel: the gate costs the slowest pair, not the sum
+  const lists = await Promise.all(
+    levels.map((level) =>
+      Promise.all(
+        zsms.map(async (z) => ({
+          zsm_id: Number(z.id),
+          zsm_name: String(z.name || z.full_name || `ZSM ${z.id}`),
+          scopes: await getDrawScopes(pool, level, Number(z.id), conflicts),
+        }))
+      )
+    )
+  );
+  levels.forEach((level, i) => { out[level] = lists[i]; });
+  return out;
+}
+
+/**
+ * Enforces the campaign-wide level order BSM -> ASM -> RSM -> ZSM across ALL active ZSMs:
+ * a level unlocks only when every eligible scope of every previous level in every active ZSM is
+ * fully completed. `_zsmId` (the ZSM being drawn) does not narrow the check.
  */
 export async function assertLevelUnlocked(
   pool: Pool,
   drawLevel: DrawLevel,
-  zsmId: number,
-  preloadedConflicts?: Map<string, GlobalLoanMapping>
+  _zsmId?: number,
+  preloadedConflicts?: Map<string, GlobalLoanMapping>,
+  /** Tests only (fixture campaigns): restrict to these ZSM ids. Draw paths never pass it. */
+  testOnlyZsmIds?: number[]
 ): Promise<void> {
-  const order: DrawLevel[] = ['BSM', 'ASM', 'RSM', 'ZSM'];
-  const targetIdx = order.indexOf(drawLevel);
+  const targetIdx = LEVEL_ORDER.indexOf(drawLevel);
   if (targetIdx <= 0) return;
-
-  const conflicts = preloadedConflicts ?? (await loadConflictingLoans(pool));
-  for (let i = 0; i < targetIdx; i++) {
-    const priorLevel = order[i];
-    const priorScopes = await getDrawScopes(pool, priorLevel, zsmId, conflicts);
-    const pendingPrior = priorScopes.filter(
-      (s: any) => !s.is_completed && (s.is_eligible || Boolean(s.active_batch))
-    );
-
-    if (pendingPrior.length > 0) {
-      throw new Error(
-        `Progression Blocked: ${pendingPrior.length} eligible ${priorLevel} ${
-          priorLevel === 'BSM' ? 'location(s)' : 'scope(s)'
-        } remain pending. Complete all ${priorLevel} draws and gifts before proceeding to ${drawLevel}.`
-      );
-    }
-
-    if (priorLevel === 'BSM' && priorScopes.filter((s: any) => s.is_completed).length === 0) {
-      throw new Error(
-        `Progression Blocked: Complete at least one eligible BSM location before proceeding to ${drawLevel}.`
-      );
-    }
-  }
+  const priorLevels = LEVEL_ORDER.slice(0, targetIdx);
+  const scopes = await loadCampaignScopes(pool, priorLevels, preloadedConflicts, testOnlyZsmIds);
+  const progress: Partial<Record<DrawLevel, CampaignLevelProgress>> = {};
+  for (const lvl of priorLevels) progress[lvl] = summarizeCampaignLevel(lvl, scopes[lvl] || []);
+  const reason = campaignLevelLockReason(drawLevel, progress);
+  if (reason) throw new Error(`Progression Blocked: ${reason}`);
 }
 
 /**
@@ -1729,6 +1892,14 @@ export async function assembleDrawScopes(
      ORDER BY created_at DESC`,
     [zsmId, drawLevel]
   );
+  // ZSM prize allocation (zsm_prize_inventory) for the allocation check of pending scopes
+  const [invRows]: any = await pool.query(
+    'SELECT prize_id, allocated_quantity FROM zsm_prize_inventory WHERE zsm_id = ?',
+    [zsmId]
+  );
+  const allocatedByPrize = new Map<number, number>();
+  for (const r of invRows || []) allocatedByPrize.set(Number(r.prize_id), Number(r.allocated_quantity || 0));
+
   const activeBatchMap = new Map<number, any>();
   const completedBatchMap = new Map<number, any>();
   for (const b of allBatches || []) {
@@ -1797,6 +1968,11 @@ export async function assembleDrawScopes(
       }
 
       const isEligible = !isLocked && !isCompleted;
+      const allocation = allocationCheck(
+        isEligible || Boolean(activeBatch),
+        isDiamond1 ? capGiftBreakdown(ruleCheck.rule?.gift_breakdown || [], 141) : (ruleCheck.rule?.gift_breakdown || []),
+        allocatedByPrize
+      );
 
       result.push({
         scope_id: loc.location_id,
@@ -1820,6 +1996,8 @@ export async function assembleDrawScopes(
         exclusion_reason: exclusionReason,
         condition_name: ruleCheck.rule?.condition_name || (ruleCheck.isEligible ? 'Standard Draw' : 'Below Minimum Threshold'),
         total_gifts: totalGifts,
+        allocation_missing: allocation.missing,
+        allocation_missing_prizes: allocation.missingPrizes,
         active_batch: activeBatch,
         completed_batch: completedBatch
       });
@@ -1886,6 +2064,12 @@ export async function assembleDrawScopes(
       exclusionReason = lockReason;
     }
 
+    const allocation = allocationCheck(
+      (!isLocked && !isCompleted) || Boolean(activeBatch),
+      levelRule?.gift_breakdown || [],
+      allocatedByPrize
+    );
+
     return {
       scope_id: u.scope_id,
       scope_name: `${u.scope_name || (drawLevel === 'ZSM' ? 'Diamond' : drawLevel)} (${u.full_name || drawLevel})`,
@@ -1906,6 +2090,8 @@ export async function assembleDrawScopes(
       exclusion_reason: exclusionReason,
       condition_name: levelRule?.condition_name || fallback.condition,
       total_gifts: requiredGifts,
+      allocation_missing: allocation.missing,
+      allocation_missing_prizes: allocation.missingPrizes,
       active_batch: activeBatch,
       completed_batch: completedBatch
     };
@@ -2731,6 +2917,12 @@ export async function executeCompleteDrawBatch(
     zsmId: number;
     scopeId: number;
     adminUserId: number;
+    /**
+     * Tests only (isolated fixture campaigns): restrict the campaign-wide level gate to these ZSMs.
+     * Never set by the HTTP routes, which build this object field by field: production always
+     * gates on every active ZSM.
+     */
+    testOnlyCampaignZsmIds?: number[];
   }
 ): Promise<{
   success: boolean;
@@ -2775,7 +2967,7 @@ export async function executeCompleteDrawBatch(
     const conflicts = await loadConflictingLoans(pool);
 
     // Enforce strict sequential level progression (BSM -> ASM -> RSM -> ZSM)
-    await assertLevelUnlocked(pool, drawLevel, zsmId, conflicts);
+    await assertLevelUnlocked(pool, drawLevel, zsmId, conflicts, params.testOnlyCampaignZsmIds);
 
     // Validate scope belongs to authorized ZSM hierarchy
     const validation = await validateScopeBelongsToZsm(pool, drawLevel, zsmId, scopeId);

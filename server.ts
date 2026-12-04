@@ -63,7 +63,8 @@ import {
   fisherYatesShuffle,
   notPreviousWinnerSql,
   getDrawDataIssues,
-  getBsmLocationEligibility
+  getBsmLocationEligibility,
+  resolveScopeZsmId
 } from "./src/server/luckyDrawService";
 import { maskPhonesDeep } from "./src/utils/maskMobile";
 import { maskWheelSegments } from "./src/utils/maskLoanNumber";
@@ -1972,13 +1973,11 @@ async function startServer() {
       if (!drawLevel || !scopeId) {
         return res.status(400).json({ success: false, message: "Missing drawLevel or scopeId" });
       }
-      if (!zsmId && drawLevel === 'BSM') {
-        const [[loc]]: any = await pool.query('SELECT zsm_id FROM locations WHERE id = ?', [scopeId]);
-        if (loc?.zsm_id) {
-          zsmId = Number(loc.zsm_id);
-        }
+      // Campaign-wide workflow: no default ZSM, use the scope's own ZSM
+      if (!zsmId) zsmId = await resolveScopeZsmId(pool, drawLevel as DrawLevel, Number(scopeId));
+      if (!zsmId) {
+        return res.status(400).json({ success: false, message: `Cannot resolve the ZSM of ${drawLevel} scope #${scopeId}.` });
       }
-      if (!zsmId) zsmId = 472;
       const adminUserId = (req as any).user?.id || 1;
 
       // If caller requested immediate full batch completion in one transaction:
@@ -2075,13 +2074,11 @@ async function startServer() {
       if (!drawLevel || !scopeId) {
         return res.status(400).json({ success: false, message: "Missing drawLevel or scopeId" });
       }
-      if (!zsmId && drawLevel === 'BSM') {
-        const [[loc]]: any = await pool.query('SELECT zsm_id FROM locations WHERE id = ?', [scopeId]);
-        if (loc?.zsm_id) {
-          zsmId = Number(loc.zsm_id);
-        }
+      // Campaign-wide workflow: no default ZSM, use the scope's own ZSM
+      if (!zsmId) zsmId = await resolveScopeZsmId(pool, drawLevel as DrawLevel, Number(scopeId));
+      if (!zsmId) {
+        return res.status(400).json({ success: false, message: `Cannot resolve the ZSM of ${drawLevel} scope #${scopeId}.` });
       }
-      if (!zsmId) zsmId = 472;
 
       const adminUserId = (req as any).user?.id || 1;
       const result = await executeCompleteDrawBatch(pool, {
@@ -2440,13 +2437,11 @@ async function startServer() {
       const drawLevel = ((req.query.drawLevel as string) || 'BSM') as DrawLevel;
       const scopeId = req.query.scopeId ? Number(req.query.scopeId) : null;
       let zsmId = req.query.zsmId ? Number(req.query.zsmId) : 0;
-      if (!zsmId && scopeId && drawLevel === 'BSM') {
-        const [[loc]]: any = await pool.query('SELECT zsm_id FROM locations WHERE id = ?', [scopeId]);
-        if (loc?.zsm_id) {
-          zsmId = Number(loc.zsm_id);
-        }
+      // Campaign-wide workflow: no default ZSM, use the scope's own ZSM
+      if (!zsmId && scopeId) zsmId = (await resolveScopeZsmId(pool, drawLevel, scopeId)) || 0;
+      if (!zsmId) {
+        return res.status(400).json({ success: false, message: `Cannot resolve the ZSM of ${drawLevel} scope #${scopeId ?? '?'}.` });
       }
-      if (!zsmId) zsmId = 472;
       const data = await getScopePrizes(pool, drawLevel, zsmId, scopeId);
       res.json({ success: true, ...data });
     } catch (err: any) {
@@ -2767,12 +2762,12 @@ async function startServer() {
 
   app.get("/api/draw/workflow/status", authenticateDrawWorkflowToken, async (req, res) => {
     try {
-      const zsmId = req.query.zsmId ? Number(req.query.zsmId) : 472;
       const operatorId = req.query.operatorId ? Number(req.query.operatorId) : undefined;
       const role = typeof req.query.role === 'string' ? req.query.role : undefined;
 
+      // Campaign-wide (all active ZSMs; a zsmId query parameter is ignored).
       // List view: cached snapshot (identical output, see drawListSnapshot.ts). Draw execution keeps the SQL path.
-      const result = await getWorkflowStatus(pool, { zsmId, operatorId, role }, { source: 'snapshot' });
+      const result = await getWorkflowStatus(pool, { operatorId, role }, { source: 'snapshot' });
       res.json(result);
     } catch (err: any) {
       console.error("GET /api/draw/workflow/status error:", err);
@@ -2791,7 +2786,7 @@ async function startServer() {
         operator,
         drawLevel: drawLevel as DrawLevel,
         scopeId: Number(scopeId),
-        zsmId: Number(zsmId || 472)
+        zsmId: zsmId ? Number(zsmId) : undefined
       });
 
       // Synchronize with broadcast screen via Socket.IO (phones masked)

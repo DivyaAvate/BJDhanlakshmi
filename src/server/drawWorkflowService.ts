@@ -6,6 +6,13 @@ import {
   getDrawScopes,
   getUnmappedRetailers,
   executeCompleteDrawBatch,
+  getActiveZsms,
+  summarizeCampaignLevel,
+  campaignLevelLockReason,
+  isScopePending,
+  assertLevelUnlocked,
+  resolveScopeZsmId,
+  CampaignLevelProgress,
   DrawLevel
 } from './luckyDrawService';
 import { loadConflictingLoans } from './drawPool';
@@ -17,7 +24,8 @@ export interface WorkflowOperator {
   name: string;
   fullName: string;
   phone: string;
-  zsmId: number;
+  /** null: the draw operator works campaign-wide across every ZSM (no default ZSM). */
+  zsmId: number | null;
   allowedLevels: DrawLevel[];
   assignedLocationIds: number[];
 }
@@ -105,7 +113,7 @@ export async function authenticateWorkflowOperator(
     name: 'Draw Operator',
     fullName: 'Draw Operator',
     phone: '',
-    zsmId: 472,
+    zsmId: null,
     allowedLevels: ['BSM', 'ASM', 'RSM', 'ZSM'],
     assignedLocationIds: []
   };
@@ -126,49 +134,64 @@ export async function authenticateWorkflowOperator(
 }
 
 /**
- * Returns the complete sequential workflow progression status across BSM -> ASM -> RSM -> ZSM
- * using authoritative getDrawScopes and database bsm_locations assignments.
+ * Campaign-wide workflow status across ALL active ZSMs: BSM -> ASM -> RSM -> ZSM.
+ * Every list holds the scopes of every ZSM (each item carries zsm_id / zsm_name), and a level unlocks
+ * only when every eligible scope of the previous level(s) in every ZSM is completed
+ * (campaignLevelLockReason: the same rule assertLevelUnlocked enforces on the server).
  */
 export async function getWorkflowStatus(
   pool: Pool,
-  params: {
+  _params: {
     operatorId?: number;
     role?: string;
     zsmId?: number;
-  },
+  } = {},
   options: {
     /**
-     * 'sql' (default): authoritative getDrawScopes()/getUnmappedRetailers() queries; used by draw execution.
+     * 'sql' (default): authoritative getDrawScopes()/getUnmappedRetailers() queries.
      * 'snapshot': same result from the cached list snapshot (drawListSnapshot.ts); used by the list view.
      */
     source?: 'sql' | 'snapshot';
   } = {}
 ) {
-  const zsmId = Number(params.zsmId || 472);
+  const zsms = await getActiveZsms(pool);
+  const conflicts = options.source === 'snapshot' ? null : await loadConflictingLoans(pool);
 
-  let bsmScopes: any[], asmScopesRaw: any[], rsmScopesRaw: any[], zsmScopesRaw: any[];
-  let unmappedInfo: Awaited<ReturnType<typeof getUnmappedRetailers>>;
-  let timings: Record<string, number> | undefined;
-  if (options.source === 'snapshot') {
-    const s = await loadWorkflowScopesFromSnapshot(pool, zsmId);
-    [bsmScopes, asmScopesRaw, rsmScopesRaw, zsmScopesRaw, unmappedInfo] = [s.BSM, s.ASM, s.RSM, s.ZSM, s.unmapped];
-    timings = s.timings;
-  } else {
-    // Load campaign-wide conflict map once and share across all 4 levels
-    const conflicts = await loadConflictingLoans(pool);
+  const perZsm = await Promise.all(
+    zsms.map(async (z) => {
+      const zsmId = Number(z.id);
+      const zsmName = String(z.name || z.full_name || `ZSM ${zsmId}`);
+      if (options.source === 'snapshot') {
+        const s = await loadWorkflowScopesFromSnapshot(pool, zsmId);
+        if (s.timings && (s.timings.snapshot_load_ms > 0 || s.timings.total_ms > 1000)) {
+          console.log(`[DrawWorkflow] status zsm=${zsmId} source=snapshot ${JSON.stringify(s.timings)}`);
+        }
+        return { zsmId, zsmName, BSM: s.BSM, ASM: s.ASM, RSM: s.RSM, ZSM: s.ZSM, unmapped: s.unmapped };
+      }
+      const [BSM, ASM, RSM, ZSM, unmapped] = await Promise.all([
+        getDrawScopes(pool, 'BSM', zsmId, conflicts!),
+        getDrawScopes(pool, 'ASM', zsmId, conflicts!),
+        getDrawScopes(pool, 'RSM', zsmId, conflicts!),
+        getDrawScopes(pool, 'ZSM', zsmId, conflicts!),
+        getUnmappedRetailers(pool, zsmId)
+      ]);
+      return { zsmId, zsmName, BSM, ASM, RSM, ZSM, unmapped };
+    })
+  );
 
-    // Fetch authoritative scopes across all 4 sequential levels + unmapped retailer warning counts
-    [bsmScopes, asmScopesRaw, rsmScopesRaw, zsmScopesRaw, unmappedInfo] = await Promise.all([
-      getDrawScopes(pool, 'BSM', zsmId, conflicts),
-      getDrawScopes(pool, 'ASM', zsmId, conflicts),
-      getDrawScopes(pool, 'RSM', zsmId, conflicts),
-      getDrawScopes(pool, 'ZSM', zsmId, conflicts),
-      getUnmappedRetailers(pool, zsmId)
-    ]);
-  }
-  if (timings && (timings.snapshot_load_ms > 0 || timings.total_ms > 1000)) {
-    console.log(`[DrawWorkflow] status zsm=${zsmId} source=snapshot ${JSON.stringify(timings)}`);
-  }
+  const tag = (scopes: any[], zsmId: number, zsmName: string) =>
+    (scopes || []).map((s: any) => ({ ...s, zsm_id: zsmId, zsm_name: zsmName }));
+  const levelLists = (level: DrawLevel) =>
+    perZsm.map((z) => ({ zsm_id: z.zsmId, zsm_name: z.zsmName, scopes: tag(z[level], z.zsmId, z.zsmName) }));
+  const merged = (level: DrawLevel) => levelLists(level).flatMap((l) => l.scopes);
+
+  const progress: Record<DrawLevel, CampaignLevelProgress> = {
+    BSM: summarizeCampaignLevel('BSM', levelLists('BSM')),
+    ASM: summarizeCampaignLevel('ASM', levelLists('ASM')),
+    RSM: summarizeCampaignLevel('RSM', levelLists('RSM')),
+    ZSM: summarizeCampaignLevel('ZSM', levelLists('ZSM')),
+  };
+  const lockReason = (level: DrawLevel) => campaignLevelLockReason(level, progress);
 
   // Enrich BSM locations with BSM assignment from bsm_locations (show all BSM names for shared locations)
   const [bsmAssignRows]: any = await pool.query(
@@ -189,11 +212,13 @@ export async function getWorkflowStatus(
     }
   }
 
-  const bsmAllLocations = bsmScopes.map((s: any) => {
+  const bsmAllLocations = merged('BSM').map((s: any) => {
     const assign = bsmAssignMap.get(s.scope_id);
     return {
       location_id: s.scope_id,
       location_name: s.scope_name,
+      zsm_id: s.zsm_id,
+      zsm_name: s.zsm_name,
       bsm_id: assign?.bsm_id || null,
       bsm_name: assign ? assign.bsm_names.join(', ') : null,
       customer_assigned_coupons: Number(s.customer_assigned_coupons || 0),
@@ -202,8 +227,10 @@ export async function getWorkflowStatus(
       meets_threshold: Number(s.customer_assigned_coupons || 0) >= Number(s.min_coupons_required || 250),
       condition_name: s.condition_name,
       total_gifts: Number(s.total_gifts || 0),
+      allocation_missing: Boolean(s.allocation_missing),
+      allocation_missing_prizes: s.allocation_missing_prizes || [],
       is_completed: Boolean(s.is_completed),
-      is_eligible: Boolean(s.is_eligible || s.active_batch) && !s.is_completed,
+      is_eligible: isScopePending(s),
       active_batch: s.active_batch || null,
       completed_batch: s.completed_batch || null
     };
@@ -213,65 +240,64 @@ export async function getWorkflowStatus(
   const bsmCompletedLocations = bsmAllLocations.filter((l: any) => l.is_completed);
   // Only eligible locations (pending or already completed), each once, for the operator dropdown
   const bsmEligibleLocations = bsmAllLocations.filter((l: any) => l.is_eligible || l.is_completed);
-  const isBsmLevelCompleted = bsmPendingLocations.length === 0 && bsmCompletedLocations.length > 0;
 
   const mapUpperScopes = (raw: any[], prizeName: string) =>
     raw.map((s: any) => ({
       scope_id: s.scope_id,
       scope_name: s.scope_name,
+      zsm_id: s.zsm_id,
+      zsm_name: s.zsm_name,
       total_gifts: Number(s.total_gifts || 1),
       prize_name: prizeName,
       customer_assigned_coupons: Number(s.customer_assigned_coupons || 0),
       excluded_no_loan_number_count: Number(s.excluded_no_loan_number_count || 0),
+      allocation_missing: Boolean(s.allocation_missing),
+      allocation_missing_prizes: s.allocation_missing_prizes || [],
       is_completed: Boolean(s.is_completed),
-      is_eligible: Boolean(s.is_eligible || s.active_batch) && !s.is_completed,
+      is_eligible: isScopePending(s),
       active_batch: s.active_batch || null,
       completed_batch: s.completed_batch || null
     }));
 
-  const asmScopes = mapUpperScopes(asmScopesRaw, 'Honda Activa');
-  const asmPending = asmScopes.filter((s: any) => s.is_eligible && !s.is_completed);
-  const asmCompleted = asmScopes.filter((s: any) => s.is_completed);
-  const isAsmLevelCompleted =
-    isBsmLevelCompleted && asmPending.length === 0 && (asmCompleted.length > 0 || asmScopes.length === 0);
+  const asmScopes = mapUpperScopes(merged('ASM'), 'Honda Activa');
+  const rsmScopes = mapUpperScopes(merged('RSM'), 'Maruti Alto Car');
+  const zsmScopes = mapUpperScopes(merged('ZSM'), 'Diamond Mega Draw (117 Prizes)');
+  const pendingOf = (list: any[]) => list.filter((s: any) => s.is_eligible && !s.is_completed);
+  const completedOf = (list: any[]) => list.filter((s: any) => s.is_completed);
 
-  const rsmScopes = mapUpperScopes(rsmScopesRaw, 'Maruti Alto Car');
-  const rsmPending = rsmScopes.filter((s: any) => s.is_eligible && !s.is_completed);
-  const rsmCompleted = rsmScopes.filter((s: any) => s.is_completed);
-  const isRsmLevelCompleted =
-    isAsmLevelCompleted && rsmPending.length === 0 && (rsmCompleted.length > 0 || rsmScopes.length === 0);
-
-  const zsmScopes = mapUpperScopes(zsmScopesRaw, 'Diamond Mega Draw (117 Prizes)');
-  const zsmPending = zsmScopes.filter((s: any) => s.is_eligible && !s.is_completed);
-  const zsmCompleted = zsmScopes.filter((s: any) => s.is_completed);
-  const isZsmLevelCompleted = isRsmLevelCompleted && zsmPending.length === 0 && zsmCompleted.length > 0;
+  // Level done = unlocked campaign-wide and nothing pending in any ZSM (BSM/ZSM also need >= 1 completed)
+  const isBsmLevelCompleted = progress.BSM.pending === 0 && progress.BSM.completed > 0;
+  const isAsmLevelCompleted = isBsmLevelCompleted && lockReason('ASM') === null && progress.ASM.pending === 0;
+  const isRsmLevelCompleted = isAsmLevelCompleted && lockReason('RSM') === null && progress.RSM.pending === 0;
+  const isZsmLevelCompleted =
+    isRsmLevelCompleted && lockReason('ZSM') === null && progress.ZSM.pending === 0 && progress.ZSM.completed > 0;
 
   let currentActiveLevel: DrawLevel = 'BSM';
-  if (!isBsmLevelCompleted) {
-    currentActiveLevel = 'BSM';
-  } else if (!isAsmLevelCompleted) {
-    currentActiveLevel = 'ASM';
-  } else if (!isRsmLevelCompleted) {
-    currentActiveLevel = 'RSM';
-  } else {
-    currentActiveLevel = 'ZSM';
-  }
+  if (!isBsmLevelCompleted) currentActiveLevel = 'BSM';
+  else if (!isAsmLevelCompleted) currentActiveLevel = 'ASM';
+  else if (!isRsmLevelCompleted) currentActiveLevel = 'RSM';
+  else currentActiveLevel = 'ZSM';
 
-  const allLevelsCompleted =
-    isBsmLevelCompleted && isAsmLevelCompleted && isRsmLevelCompleted && isZsmLevelCompleted;
+  const allLevelsCompleted = isBsmLevelCompleted && isAsmLevelCompleted && isRsmLevelCompleted && isZsmLevelCompleted;
+
+  const unmappedRetailers = perZsm.flatMap((z) => z.unmapped.retailers || []);
 
   return {
     success: true,
-    zsmId,
+    /** Campaign-wide: every active ZSM. */
+    zsmId: null as number | null,
+    zsms: perZsm.map((z) => ({ zsm_id: z.zsmId, zsm_name: z.zsmName })),
+    progress,
     currentActiveLevel,
     allLevelsCompleted,
-    unmapped_retailers_count: unmappedInfo.unmapped_retailers_count,
-    unmapped_coupons_count: unmappedInfo.unmapped_coupons_count,
-    unmapped_retailers: unmappedInfo.retailers,
+    unmapped_retailers_count: perZsm.reduce((a, z) => a + Number(z.unmapped.unmapped_retailers_count || 0), 0),
+    unmapped_coupons_count: perZsm.reduce((a, z) => a + Number(z.unmapped.unmapped_coupons_count || 0), 0),
+    unmapped_retailers: unmappedRetailers,
     bsm: {
       isCompleted: isBsmLevelCompleted,
       totalEligible: bsmPendingLocations.length + bsmCompletedLocations.length,
       completedCount: bsmCompletedLocations.length,
+      progressLabel: progress.BSM.label,
       pendingLocations: bsmPendingLocations,
       completedLocations: bsmCompletedLocations,
       eligibleLocations: bsmEligibleLocations,
@@ -279,27 +305,30 @@ export async function getWorkflowStatus(
     },
     asm: {
       isCompleted: isAsmLevelCompleted,
-      canAdvance: isBsmLevelCompleted,
-      lockReason: isBsmLevelCompleted ? null : 'Complete all BSM locations before proceeding to ASM level.',
-      completedCount: asmCompleted.length,
+      canAdvance: lockReason('ASM') === null,
+      lockReason: lockReason('ASM'),
+      completedCount: completedOf(asmScopes).length,
+      progressLabel: progress.ASM.label,
       scopes: asmScopes,
-      pendingScopes: asmPending
+      pendingScopes: pendingOf(asmScopes)
     },
     rsm: {
       isCompleted: isRsmLevelCompleted,
-      canAdvance: isAsmLevelCompleted,
-      lockReason: isAsmLevelCompleted ? null : 'Complete all ASM draws before proceeding to RSM level.',
-      completedCount: rsmCompleted.length,
+      canAdvance: lockReason('RSM') === null,
+      lockReason: lockReason('RSM'),
+      completedCount: completedOf(rsmScopes).length,
+      progressLabel: progress.RSM.label,
       scopes: rsmScopes,
-      pendingScopes: rsmPending
+      pendingScopes: pendingOf(rsmScopes)
     },
     zsm: {
       isCompleted: isZsmLevelCompleted,
-      canAdvance: isRsmLevelCompleted,
-      lockReason: isRsmLevelCompleted ? null : 'Complete all RSM draws before proceeding to ZSM level.',
-      completedCount: zsmCompleted.length,
+      canAdvance: lockReason('ZSM') === null,
+      lockReason: lockReason('ZSM'),
+      completedCount: completedOf(zsmScopes).length,
+      progressLabel: progress.ZSM.label,
       scopes: zsmScopes,
-      pendingScopes: zsmPending
+      pendingScopes: pendingOf(zsmScopes)
     }
   };
 }
@@ -317,18 +346,14 @@ export async function executeWorkflowDraw(
   }
 ) {
   const { operator, drawLevel, scopeId } = params;
-  const zsmId = params.zsmId || operator.zsmId || 472;
+  // No default ZSM: the scope's own ZSM (validated again inside executeCompleteDrawBatch)
+  const zsmId = Number(params.zsmId || operator?.zsmId || 0) || (await resolveScopeZsmId(pool, drawLevel, scopeId));
+  if (!zsmId) {
+    throw new Error(`Cannot resolve the ZSM of ${drawLevel} scope #${scopeId}.`);
+  }
 
-  const status = await getWorkflowStatus(pool, { zsmId });
-  if (drawLevel === 'ASM' && !status.bsm.isCompleted) {
-    throw new Error('Progression Blocked: Complete all BSM locations first.');
-  }
-  if (drawLevel === 'RSM' && !status.asm.isCompleted) {
-    throw new Error('Progression Blocked: Complete all ASM draws first.');
-  }
-  if (drawLevel === 'ZSM' && !status.rsm.isCompleted) {
-    throw new Error('Progression Blocked: Complete all RSM draws first.');
-  }
+  // Campaign-wide level order across every active ZSM (executeCompleteDrawBatch checks it again under its lock)
+  await assertLevelUnlocked(pool, drawLevel, zsmId);
 
   return executeCompleteDrawBatch(pool, {
     drawLevel,

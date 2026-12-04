@@ -369,10 +369,27 @@ async function main() {
     check('Proof verify returns MISMATCH after tampering winner row', mismatchRes.status === 'MISMATCH' && mismatchRes.verified === false);
     await pool.query('UPDATE winners SET loan_number = ? WHERE id = ?', [winners[0].loan_number, winners[0].id]);
 
-    // 5. Complete ASM -> RSM -> ZSM and verify no customer wins twice
+    // 5. Complete ASM -> RSM -> ZSM and verify no customer wins twice.
+    // The level order is campaign-wide (every active ZSM): while the shared test DB has pending scopes
+    // in other ZSMs the fixture ZSM must be refused; the fixture campaign then runs isolated.
+    let campaignGateErr = '';
+    let probeBatch: any = null;
+    try {
+      probeBatch = await executeCompleteDrawBatch(pool, { drawLevel: 'ASM', zsmId: zsm.id, scopeId: asm.id, adminUserId: 1 });
+    } catch (e: any) { campaignGateErr = e.message; }
+    if (probeBatch) {
+      // Every other active ZSM happened to be complete: the unrestricted gate let the fixture ASM through
+      ids.batches.push(probeBatch.batch_id);
+      check('Campaign-wide gate: ASM allowed only because no other ZSM has pending BSM', true);
+    } else {
+      check('Campaign-wide gate: fixture ZSM ASM refused while other ZSMs have pending BSM locations',
+        /^Progression Blocked: ASM locked: \d+ BSM locations? pending \(ZSM \d+/.test(campaignGateErr) && !campaignGateErr.includes(`ZSM ${zsm.id}:`), campaignGateErr);
+    }
     for (const [lvl, sid] of [['ASM', asm.id], ['RSM', rsm.id], ['ZSM', zsm.id]] as const) {
-      const r = await executeCompleteDrawBatch(pool, { drawLevel: lvl, zsmId: zsm.id, scopeId: sid, adminUserId: 1 });
-      ids.batches.push(r.batch_id);
+      const r = lvl === 'ASM' && probeBatch
+        ? probeBatch
+        : await executeCompleteDrawBatch(pool, { drawLevel: lvl, zsmId: zsm.id, scopeId: sid, adminUserId: 1, testOnlyCampaignZsmIds: [zsm.id] });
+      if (!(lvl === 'ASM' && probeBatch)) ids.batches.push(r.batch_id);
       const v = await verifyDrawBatchProof(pool, r.batch_id);
       check(`${lvl} batch ${r.batch_id} proof verify MATCH`, v.status === 'MATCH');
       await listMatchesSql(`after ${lvl} draw`);

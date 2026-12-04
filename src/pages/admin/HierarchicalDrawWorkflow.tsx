@@ -32,7 +32,8 @@ export interface WorkflowOperator {
   name: string;
   fullName: string;
   phone: string;
-  zsmId: number;
+  /** null: campaign-wide operator (every ZSM). */
+  zsmId: number | null;
   allowedLevels: DrawLevel[];
   assignedLocationIds: number[];
 }
@@ -40,6 +41,10 @@ export interface WorkflowOperator {
 export interface LocationItem {
   location_id: number;
   location_name: string;
+  zsm_id?: number;
+  zsm_name?: string;
+  allocation_missing?: boolean;
+  allocation_missing_prizes?: string[];
   bsm_id: number | null;
   bsm_name: string | null;
   customer_assigned_coupons: number;
@@ -57,6 +62,10 @@ export interface LocationItem {
 export interface ScopeItem {
   scope_id: number;
   scope_name: string;
+  zsm_id?: number;
+  zsm_name?: string;
+  allocation_missing?: boolean;
+  allocation_missing_prizes?: string[];
   total_gifts: number;
   prize_name: string;
   customer_assigned_coupons: number;
@@ -67,9 +76,22 @@ export interface ScopeItem {
   completed_batch?: any | null;
 }
 
+export interface CampaignLevelProgress {
+  level: DrawLevel;
+  total: number;
+  completed: number;
+  pending: number;
+  allocation_missing: number;
+  by_zsm: { zsm_id: number; zsm_name: string; total: number; completed: number; pending: number; allocation_missing: number }[];
+  label: string;
+}
+
 export interface WorkflowStatus {
   success: boolean;
-  zsmId: number;
+  /** Campaign-wide status: null (every active ZSM). */
+  zsmId: number | null;
+  zsms?: { zsm_id: number; zsm_name: string }[];
+  progress?: Record<DrawLevel, CampaignLevelProgress>;
   currentActiveLevel: DrawLevel;
   allLevelsCompleted: boolean;
   unmapped_retailers_count?: number;
@@ -79,6 +101,7 @@ export interface WorkflowStatus {
     isCompleted: boolean;
     totalEligible: number;
     completedCount: number;
+    progressLabel?: string;
     pendingLocations: LocationItem[];
     completedLocations: LocationItem[];
     eligibleLocations?: LocationItem[];
@@ -89,6 +112,7 @@ export interface WorkflowStatus {
     canAdvance: boolean;
     lockReason: string | null;
     completedCount: number;
+    progressLabel?: string;
     scopes: ScopeItem[];
     pendingScopes: ScopeItem[];
   };
@@ -97,6 +121,7 @@ export interface WorkflowStatus {
     canAdvance: boolean;
     lockReason: string | null;
     completedCount: number;
+    progressLabel?: string;
     scopes: ScopeItem[];
     pendingScopes: ScopeItem[];
   };
@@ -105,6 +130,7 @@ export interface WorkflowStatus {
     canAdvance: boolean;
     lockReason: string | null;
     completedCount: number;
+    progressLabel?: string;
     scopes: ScopeItem[];
     pendingScopes: ScopeItem[];
   };
@@ -152,6 +178,10 @@ const getWinnerLoanNumber = (w: any): string => {
   const v = w?.loan_number ?? w?.loanNumber;
   return v === null || v === undefined ? '' : String(v).trim();
 };
+
+/** The ZSM a list item belongs to (campaign-wide lists hold every ZSM's scopes). */
+const getZsmIdForLevelItem = (item: any): number | null =>
+  item?.zsm_id !== undefined && item?.zsm_id !== null ? Number(item.zsm_id) : null;
 
 const getNameForLevelItem = (item: any, level: DrawLevel): string =>
   level === 'BSM' ? item?.location_name || 'Location' : item?.scope_name || 'Scope';
@@ -394,9 +424,9 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
       try {
         if (background) setStatusRefreshing(true);
         else setStatusLoading(true);
-        const zsmId = operator?.zsmId || 472;
         const token = getAuthToken();
-        const res = await fetch(`/api/draw/workflow/status?zsmId=${zsmId}`, {
+        // Campaign-wide status: every active ZSM in one list
+        const res = await fetch('/api/draw/workflow/status', {
           headers: token ? { Authorization: `Bearer ${token}` } : {}
         });
         const data: WorkflowStatus = await res.json();
@@ -463,8 +493,12 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
       return;
     }
     const token = getAuthToken();
-    const zsmId = operator.zsmId || 472;
-    fetch(`/api/draw/prizes?drawLevel=${activeLevel}&zsmId=${zsmId}&scopeId=${selectedScopeId}`, {
+    const previewItem = getPendingForLevel(status, activeLevel).find(
+      (it) => getIdForLevelItem(it, activeLevel) === selectedScopeId
+    );
+    const previewZsmId = getZsmIdForLevelItem(previewItem);
+    const zsmParam = previewZsmId ? `&zsmId=${previewZsmId}` : '';
+    fetch(`/api/draw/prizes?drawLevel=${activeLevel}${zsmParam}&scopeId=${selectedScopeId}`, {
       headers: token ? { Authorization: `Bearer ${token}` } : {}
     })
       .then((r) => r.json())
@@ -476,7 +510,7 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
         }
       })
       .catch(() => setPopupPrizesPreview([]));
-  }, [operator, showLocationPopup, selectedScopeId, activeLevel]);
+  }, [operator, showLocationPopup, selectedScopeId, activeLevel, status]);
 
   // Missing/insufficient ZSM allocation for the selected scope. The server refuses to start such a
   // draw anyway; this keeps START DRAW disabled while the error is on screen.
@@ -576,17 +610,18 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
       // Client-side progression guard (backed up by backend assertLevelUnlocked)
       const wfCheck = workflowSnapshot || status;
       if (wfCheck) {
+        // Campaign-wide rule (every ZSM); the reason text comes from the server
         if (targetLevel === 'ASM' && !wfCheck.bsm.isCompleted) {
-          throw new Error('Progression Blocked: Complete all BSM locations before starting ASM.');
+          throw new Error(`Progression Blocked: ${wfCheck.asm.lockReason || 'complete every BSM location of all ZSMs first.'}`);
         }
         if (targetLevel === 'RSM' && (!wfCheck.bsm.isCompleted || !wfCheck.asm.isCompleted)) {
-          throw new Error('Progression Blocked: Complete all ASM scopes before starting RSM.');
+          throw new Error(`Progression Blocked: ${wfCheck.rsm.lockReason || 'complete every ASM scope of all ZSMs first.'}`);
         }
         if (
           targetLevel === 'ZSM' &&
           (!wfCheck.bsm.isCompleted || !wfCheck.asm.isCompleted || !wfCheck.rsm.isCompleted)
         ) {
-          throw new Error('Progression Blocked: Complete all RSM scopes before starting ZSM.');
+          throw new Error(`Progression Blocked: ${wfCheck.zsm.lockReason || 'complete every RSM scope of all ZSMs first.'}`);
         }
       }
 
@@ -595,18 +630,20 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
         'Content-Type': 'application/json',
         ...(token ? { Authorization: `Bearer ${token}` } : {})
       };
-      const zsmId = operator.zsmId || 472;
       const wf = workflowSnapshot || status;
 
       // Resolve display metadata for selected scope
       const pendingAtLevel = getPendingForLevel(wf, targetLevel);
       const matchedItem = pendingAtLevel.find((it) => getIdForLevelItem(it, targetLevel) === targetScopeId);
+      // The scope's own ZSM (campaign-wide list); the server resolves it from the scope when absent
+      const zsmId = getZsmIdForLevelItem(matchedItem);
+      const zsmParam = zsmId ? `&zsmId=${zsmId}` : '';
       const scopeName = matchedItem ? getNameForLevelItem(matchedItem, targetLevel) : `Scope #${targetScopeId}`;
       const bsmName = targetLevel === 'BSM' ? matchedItem?.bsm_name || null : null;
 
       // 1. Fetch allocated prizes for this location/scope (needed to detect Thar exception and prizes)
       const prizesRes = await fetch(
-        `/api/draw/prizes?drawLevel=${targetLevel}&zsmId=${zsmId}&scopeId=${targetScopeId}`,
+        `/api/draw/prizes?drawLevel=${targetLevel}${zsmParam}&scopeId=${targetScopeId}`,
         { headers }
       );
       const prizesData = await prizesRes.json();
@@ -622,7 +659,7 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
         headers,
         body: JSON.stringify({
           drawLevel: targetLevel,
-          zsmId,
+          ...(zsmId ? { zsmId } : {}),
           scopeId: targetScopeId
         })
       });
@@ -1320,10 +1357,13 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                       (lvl === 'ZSM' &&
                         (!status?.bsm.isCompleted || !status?.asm.isCompleted || !status?.rsm.isCompleted));
                     const isCurr = activeLevel === lvl;
+                    const lvlLockReason =
+                      lvl === 'ASM' ? status?.asm.lockReason : lvl === 'RSM' ? status?.rsm.lockReason : lvl === 'ZSM' ? status?.zsm.lockReason : null;
                     return (
                       <React.Fragment key={lvl}>
                         {idx > 0 && <ChevronRight className="w-3.5 h-3.5 text-slate-600 shrink-0" />}
                         <div
+                          title={lvlLocked ? lvlLockReason || `${lvl} locked` : status?.progress?.[lvl]?.label || lvl}
                           className={`flex-1 py-1 px-2 rounded-xl text-[11px] font-black uppercase tracking-wider flex items-center justify-center gap-1 ${isCurr
                             ? 'bg-amber-500 text-slate-950 shadow'
                             : lvlDone
@@ -1350,6 +1390,15 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                     <h2 className="text-xl font-black text-amber-200 mt-2">
                       {activeLevel === 'BSM' ? 'Select BSM Location for Draw' : `Select Pending ${activeLevel} Scope`}
                     </h2>
+                    {status?.progress?.[activeLevel]?.label && (
+                      <p
+                        className="text-[11px] font-bold text-slate-400 mt-1"
+                        data-testid="campaign-level-progress"
+                        title="All ZSMs: completed / eligible (per ZSM)"
+                      >
+                        {status.progress[activeLevel].label}
+                      </p>
+                    )}
                   </div>
                   <div className="text-right text-xs text-slate-400">
                     <span className="flex items-center justify-end gap-1.5 font-bold text-amber-300">
@@ -1401,7 +1450,9 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                         {dropdownItems.map((item) => {
                           const id = getIdForLevelItem(item, activeLevel);
                           const name = getNameForLevelItem(item, activeLevel);
+                          const zsmTag = item.zsm_name ? ` — ZSM: ${item.zsm_name}` : '';
                           const bsmTag = activeLevel === 'BSM' && item.bsm_name ? ` — BSM: ${item.bsm_name}` : '';
+                          const allocTag = !item.is_completed && item.allocation_missing ? ' — allocation missing' : '';
                           const prog = item.is_completed
                             ? ` — Completed (${item.total_gifts} Gifts)`
                             : item.active_batch
@@ -1410,8 +1461,10 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                           return (
                             <option key={id} value={id} disabled={Boolean(item.is_completed)}>
                               {name}
+                              {zsmTag}
                               {bsmTag} — {item.customer_assigned_coupons} Coupons
                               {prog}
+                              {allocTag}
                             </option>
                           );
                         })}

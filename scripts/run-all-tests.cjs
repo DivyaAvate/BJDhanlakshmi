@@ -37,6 +37,7 @@ const TS_SUITES = [
   'tests/server_bundle_not_served.test.ts',
   'tests/mask_loan_number.test.ts',
   'tests/draw_screen_fullscreen_and_cheer.test.ts',
+  'tests/campaign_wide_level_order.test.ts',
 ];
 
 function readEnvDbUrl() {
