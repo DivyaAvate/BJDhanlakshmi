@@ -445,3 +445,94 @@ export function requireAdminAuth(req: any, res: any, next: any) {
     return next();
   });
 }
+
+/**
+ * Strict Retailer Bearer-JWT Authentication Middleware.
+ * Extracts retailer identity strictly from a verified Bearer JWT (`role === 'retailer'`)
+ * and live `retailers` table lookup — NEVER falls back to query/body/header `retailer_id`.
+ */
+export function createStrictRetailerAuthMiddleware(pool: any) {
+  return (req: any, res: any, next: any) => {
+    const authHeader = req.headers?.['authorization'];
+    const token = authHeader && typeof authHeader === 'string' && authHeader.startsWith('Bearer ')
+      ? authHeader.slice(7).trim()
+      : '';
+
+    if (!token) {
+      return res.status(401).json({
+        success: false,
+        code: 'TOKEN_MISSING',
+        error: 'Unauthorized: Authentication token required',
+        message: 'Unauthorized: Authentication token required',
+      });
+    }
+
+    jwt.verify(token, JWT_SECRET, async (err: any, decoded: any) => {
+      if (err) {
+        const isExpired = err?.name === 'TokenExpiredError';
+        return res.status(401).json({
+          success: false,
+          code: isExpired ? 'TOKEN_EXPIRED' : 'INVALID_TOKEN',
+          error: isExpired ? 'Unauthorized: Token has expired' : 'Unauthorized: Invalid or expired token',
+          message: isExpired ? 'Your session has expired. Please log in again.' : 'Invalid or expired token',
+        });
+      }
+
+      const role = String(decoded?.role || '').toLowerCase();
+      if (role !== 'retailer') {
+        return res.status(403).json({
+          success: false,
+          code: 'FORBIDDEN',
+          error: 'Forbidden: Retailer role required',
+          message: 'Forbidden: Retailer role required',
+        });
+      }
+
+      const tokenRetailerId = Number(decoded?.id);
+      if (!Number.isInteger(tokenRetailerId) || tokenRetailerId <= 0) {
+        return res.status(401).json({
+          success: false,
+          code: 'INVALID_TOKEN',
+          error: 'Unauthorized: Invalid retailer token payload',
+          message: 'Invalid retailer token payload',
+        });
+      }
+
+      try {
+        const [rows]: any = await pool.query(
+          'SELECT id, shop_name, owner_name, contact_no, status, role FROM retailers WHERE id = ? LIMIT 1',
+          [tokenRetailerId]
+        );
+        if (!rows || rows.length === 0) {
+          return res.status(401).json({
+            success: false,
+            code: 'USER_NOT_FOUND',
+            error: 'Unauthorized: Retailer account not found',
+            message: 'Unauthorized: Retailer account not found',
+          });
+        }
+
+        const retailer = rows[0];
+        if (String(retailer.status || '') !== 'Active') {
+          return res.status(403).json({
+            success: false,
+            code: 'ACCOUNT_DEACTIVATED',
+            error: 'Your retailer account has been deactivated. Please contact the administrator.',
+            message: 'Your retailer account has been deactivated. Please contact the administrator.',
+          });
+        }
+
+        req.retailer = retailer;
+        req.retailerId = Number(retailer.id);
+        return next();
+      } catch (dbErr) {
+        console.error('createStrictRetailerAuthMiddleware error:', dbErr);
+        return res.status(500).json({
+          success: false,
+          error: 'Internal server error during retailer authentication',
+          message: 'Internal server error during retailer authentication',
+        });
+      }
+    });
+  };
+}

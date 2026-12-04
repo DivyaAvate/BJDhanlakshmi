@@ -8,6 +8,7 @@ import {
   FileText,
   User,
   Settings,
+  Trophy,
 } from 'lucide-react';
 import { DashboardLayout } from '../dashboard/DashboardLayout';
 import { NavItem, UserProfile } from '../dashboard/types';
@@ -52,6 +53,11 @@ export const RetailerLayout: React.FC<RetailerLayoutProps> = ({
       name: t('dashboard.customers', 'Customers'),
       path: '/dashboard/customers',
       icon: Users,
+    },
+    {
+      name: t('dashboard.winners', 'Winners'),
+      path: '/dashboard/winners',
+      icon: Trophy,
     },
     {
       name: t('dashboard.myInvoices', 'My Invoices'),

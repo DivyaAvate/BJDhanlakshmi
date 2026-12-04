@@ -23,7 +23,8 @@ import {
   PackageCheck,
   Layers,
   Sparkles,
-  ShoppingBag
+  ShoppingBag,
+  Trophy
 } from 'lucide-react';
 import { 
   AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
@@ -38,6 +39,7 @@ import InvoicesView from './retailer/InvoicesView';
 import ProfileView from './retailer/ProfileView';
 import SettingsView from './retailer/SettingsView';
 import BuyCouponsView from './retailer/BuyCouponsView';
+import RetailerWinnersView from './retailer/RetailerWinnersView';
 
 interface RetailerProfile {
   id?: number;
@@ -695,6 +697,7 @@ export default function DashboardPage() {
     { name: t('dashboard.issueCoupons', 'Issue Coupons'), path: '/dashboard/coupons', icon: Ticket },
     { name: t('dashboard.buyCoupons', 'Buy Coupons'), path: '/dashboard/buy-coupons', icon: ShoppingBag },
     { name: 'Customers', path: '/dashboard/customers', icon: Users },
+    { name: t('dashboard.winners', 'Winners'), path: '/dashboard/winners', icon: Trophy },
     { name: t('dashboard.myInvoices', 'My Invoices'), path: '/dashboard/invoices', icon: FileText },
     { name: t('dashboard.myProfile', 'My Profile'), path: '/dashboard/profile', icon: User },
     { name: t('dashboard.settings', 'Settings'), path: '/dashboard/settings', icon: Settings },
@@ -831,6 +834,7 @@ export default function DashboardPage() {
             <Route path="/customers" element={<CustomersView />} />
             <Route path="/coupons" element={<CouponGeneratorView />} />
             <Route path="/buy-coupons" element={<BuyCouponsView />} />
+            <Route path="/winners" element={<RetailerWinnersView />} />
             <Route path="/invoices" element={<InvoicesView />} />
             <Route path="/profile" element={<ProfileView />} />
             <Route path="/settings" element={<SettingsView />} />

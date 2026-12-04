@@ -154,8 +154,13 @@ import {
   authenticateToken,
   authenticateDrawWorkflowToken,
   authenticateAdminOrHierarchy,
-  requireStrictSuperAdmin
+  requireStrictSuperAdmin,
+  createStrictRetailerAuthMiddleware
 } from "./src/server/authMiddleware";
+import {
+  getRetailerDeclaredWinners,
+  exportRetailerWinnersWorkbook
+} from "./src/server/retailerWinnersService";
 export { authenticateToken };
 import { setupHierarchyRoutes } from "./src/server/hierarchy/hierarchyRoutes";
 import { setupBsmRetailerReportRoutes } from "./src/server/reports/bsmRetailerReportRoutes";
@@ -5579,6 +5584,44 @@ LIMIT 5
     } catch (err) {
       console.error(err);
       res.status(500).json({ error: "Failed to fetch sales" });
+    }
+  });
+
+  const requireStrictRetailerJwt = createStrictRetailerAuthMiddleware(pool);
+
+  // Strict Bearer-JWT endpoint: retailer's own declared winners only (ID taken strictly from token)
+  app.get("/api/retailer/winners", requireStrictRetailerJwt, async (req: any, res: any) => {
+    try {
+      const retailerId = Number(req.retailerId);
+      const data = await getRetailerDeclaredWinners(pool, {
+        retailerId,
+        shopName: req.retailer?.shop_name || null,
+        page: req.query.page as string | undefined,
+        limit: req.query.limit as string | undefined,
+        search: typeof req.query.search === "string" ? req.query.search : undefined,
+      });
+      res.json({ success: true, ...data });
+    } catch (err: any) {
+      console.error("GET /api/retailer/winners error:", err);
+      res.status(500).json({ success: false, error: "Failed to fetch retailer winners" });
+    }
+  });
+
+  // Optional Excel export: same strict token auth and declared-winner filtering
+  app.get("/api/retailer/winners/export", requireStrictRetailerJwt, async (req: any, res: any) => {
+    try {
+      const retailerId = Number(req.retailerId);
+      const { buffer, filename } = await exportRetailerWinnersWorkbook(pool, {
+        retailerId,
+        shopName: req.retailer?.shop_name || null,
+        search: typeof req.query.search === "string" ? req.query.search : undefined,
+      });
+      res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+      res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+      res.send(buffer);
+    } catch (err: any) {
+      console.error("GET /api/retailer/winners/export error:", err);
+      res.status(500).json({ success: false, error: "Failed to export retailer winners" });
     }
   });
 

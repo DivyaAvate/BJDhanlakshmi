@@ -2547,6 +2547,7 @@ const resources = {
       "dashboard": {
         "dashboard": "Dashboard",
         "issueCoupons": "Issue Coupons",
+        "winners": "Winners",
         "myInvoices": "My Invoices",
         "myProfile": "My Profile",
         "settings": "Settings",
@@ -2900,6 +2901,34 @@ const resources = {
         "saving": "Saving...",
         "alertRetailer": "Please select retailer",
         "successMsg": "Coupon allocation saved successfully"
+      },
+      "retailerWinners": {
+        "title": "Shop Winners",
+        "subtitle": "Declared lucky draw winners from coupons issued at your shop.",
+        "totalWinners": "Total Winners",
+        "prizeBreakdown": "Prizes Won",
+        "searchPlaceholder": "Search name, mobile, loan no, or coupon...",
+        "clear": "Clear",
+        "exportExcel": "Export Excel",
+        "exporting": "Exporting...",
+        "colName": "Name",
+        "colMobile": "Mobile",
+        "colLoanNo": "Loan No",
+        "colCoupon": "Coupon",
+        "colPrize": "Prize",
+        "colLevel": "Level",
+        "colDate": "Date (IST)",
+        "colLocation": "Location",
+        "callCustomer": "Call Customer",
+        "emptyTitle": "No winners from your shop yet",
+        "emptySubtitle": "Declared winners from completed lucky draws for your shop coupons will appear here.",
+        "noSearchResults": "No winners match your search query.",
+        "showingResults": "Showing {{from}}–{{to}} of {{total}} winners",
+        "pageOf": "Page {{page}} of {{totalPages}}",
+        "prev": "Previous",
+        "next": "Next",
+        "retry": "Retry",
+        "authError": "Your retailer session has expired. Please log in again."
       }
     }
   },
@@ -3462,6 +3491,7 @@ const resources = {
       "dashboard": {
         "dashboard": "डैशबोर्ड",
         "issueCoupons": "कूपन जारी करें",
+        "winners": "विजेता",
         "myInvoices": "मेरे चालान",
         "myProfile": "मेरी प्रोफ़ाइल",
         "settings": "सेटिंग्स",
@@ -3774,6 +3804,34 @@ const resources = {
         "saving": "सहेजा जा रहा है...",
         "alertRetailer": "कृपया रिटेलर चुनें",
         "successMsg": "कूपन आवंटन सफलतापूर्वक सहेजा गया"
+      },
+      "retailerWinners": {
+        "title": "दुकान के विजेता",
+        "subtitle": "आपकी दुकान से जारी कूपनों के घोषित लकी ड्रा विजेता।",
+        "totalWinners": "कुल विजेता",
+        "prizeBreakdown": "जीते गए पुरस्कार",
+        "searchPlaceholder": "नाम, मोबाइल, लोन नं. या कूपन खोजें...",
+        "clear": "साफ़ करें",
+        "exportExcel": "एक्सेल निर्यात करें",
+        "exporting": "निर्यात हो रहा है...",
+        "colName": "नाम",
+        "colMobile": "मोबाइल",
+        "colLoanNo": "लोन नं.",
+        "colCoupon": "कूपन",
+        "colPrize": "पुरस्कार",
+        "colLevel": "स्तर",
+        "colDate": "दिनांक (IST)",
+        "colLocation": "स्थान",
+        "callCustomer": "ग्राहक को कॉल करें",
+        "emptyTitle": "अभी तक आपकी दुकान से कोई विजेता नहीं है",
+        "emptySubtitle": "पूर्ण हुए लकी ड्रा में आपकी दुकान के घोषित विजेता यहाँ दिखाई देंगे।",
+        "noSearchResults": "आपकी खोज से मेल खाने वाला कोई विजेता नहीं मिला।",
+        "showingResults": "{{total}} में से {{from}}–{{to}} विजेता",
+        "pageOf": "पृष्ठ {{page}} / {{totalPages}}",
+        "prev": "पिछला",
+        "next": "अगला",
+        "retry": "पुनः प्रयास करें",
+        "authError": "आपका सत्र समाप्त हो गया है। कृपया फिर से लॉगिन करें।"
       }
     }
   },
@@ -4336,6 +4394,7 @@ const resources = {
       "dashboard": {
         "dashboard": "डॅशबोर्ड",
         "issueCoupons": "कूपन जारी करा",
+        "winners": "विजेते",
         "myInvoices": "माझे चालान",
         "myProfile": "माझी प्रोफाइल",
         "settings": "सेटिंग्ज",
@@ -4648,6 +4707,34 @@ const resources = {
         "saving": "जतन होत आहे...",
         "alertRetailer": "कृपया विक्रेता निवडा",
         "successMsg": "कूपन वाटप यशस्वीरित्या जतन झाले"
+      },
+      "retailerWinners": {
+        "title": "दुकानातील विजेते",
+        "subtitle": "तुमच्या दुकानातून दिलेल्या कूपनचे घोषित लकी ड्रॉ विजेते.",
+        "totalWinners": "एकूण विजेते",
+        "prizeBreakdown": "जिंकलेली बक्षिसे",
+        "searchPlaceholder": "नाव, मोबाईल, लोन क्र. किंवा कूपन शोधा...",
+        "clear": "साफ करा",
+        "exportExcel": "एक्सेल डाउनलोड",
+        "exporting": "डाउनलोड होत आहे...",
+        "colName": "नाव",
+        "colMobile": "मोबाईल",
+        "colLoanNo": "लोन क्र.",
+        "colCoupon": "कूपन",
+        "colPrize": "बक्षीस",
+        "colLevel": "स्तर",
+        "colDate": "दिनांक (IST)",
+        "colLocation": "ठिकाण",
+        "callCustomer": "ग्राहकाला कॉल करा",
+        "emptyTitle": "तुमच्या दुकानातून अद्याप कोणताही विजेता नाही",
+        "emptySubtitle": "पूर्ण झालेल्या लकी ड्रॉमधील तुमच्या दुकानाचे घोषित विजेते येथे दिसतील.",
+        "noSearchResults": "तुमच्या शोधाशी जुळणारे कोणतेही विजेते आढळले नाहीत.",
+        "showingResults": "{{total}} पैकी {{from}}–{{to}} विजेते",
+        "pageOf": "पृष्ठ {{page}} / {{totalPages}}",
+        "prev": "मागील",
+        "next": "पुढील",
+        "retry": "पुन्हा प्रयत्न करा",
+        "authError": "तुमचे लॉगिन सत्र संपले आहे. कृपया पुन्हा लॉगिन करा."
       }
     }
   }
