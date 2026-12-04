@@ -1256,9 +1256,11 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
           className="flex-1 min-h-0 flex flex-col items-center justify-center px-4 py-2 overflow-hidden"
         >
           {(statusLoading || loadingNext) && !showLocationPopup && (
-            <div className="flex flex-col items-center gap-3 text-amber-200/80">
-              <RotateCw className="w-8 h-8 animate-spin text-amber-400" />
-              <span className="text-sm font-bold tracking-wider uppercase">
+            <div className="w-full max-w-2xl flex flex-col items-center gap-4" aria-busy="true">
+              <div className="dl-skeleton w-full h-12" style={{ borderRadius: 'var(--dl-radius-pill)' }} />
+              <div className="dl-skeleton w-full h-24" />
+              <div className="dl-skeleton w-full h-16" />
+              <span className="dl-eyebrow" style={{ color: 'var(--dl-gold-300)' }}>
                 Loading Available {activeLevel === 'BSM' ? 'Locations' : `${levelLabel(activeLevel)} Scopes`}...
               </span>
             </div>
@@ -1268,16 +1270,15 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
 
       {/* --- LOCATION / LEVEL SELECTION POPUP MODAL --- */}
       {showLocationPopup && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-2xl bg-gradient-to-b from-[#132238] to-[#0d1726] border border-amber-500/50 rounded-3xl p-6 sm:p-7 shadow-2xl relative overflow-hidden">
-            <div className="absolute top-0 left-0 right-0 h-1.5 bg-gradient-to-r from-amber-500 via-yellow-400 to-amber-500" />
+        <div className="fixed inset-0 z-50 bg-[rgba(4,6,12,0.84)] backdrop-blur-md flex items-center justify-center p-4">
+          <div className="dl-modal dl-enter w-full max-w-2xl p-6 sm:p-8">
 
             {/* Close button only when switching from an already-loaded active batch */}
             {stage === 'WHEEL_READY' && activeBatch && !activeBatch.isCompleted && (
               <button
                 type="button"
                 onClick={() => setShowLocationPopup(false)}
-                className="absolute right-5 top-5 p-2 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+                className="dl-icon-btn absolute right-5 top-5 cursor-pointer"
                 title="Close popup"
               >
                 <X className="w-5 h-5" />
@@ -1286,10 +1287,10 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
 
             {/* Unmapped Retailers Warning Banner */}
             {(status?.unmapped_retailers_count || 0) > 0 && (
-              <div className="mb-4 p-3 rounded-2xl bg-amber-500/15 border border-amber-400/50 text-amber-200 text-xs flex items-start gap-2.5">
-                <AlertCircle className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
+              <div className="dl-alert dl-alert-warning mb-5">
+                <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" style={{ color: 'var(--dl-warning)' }} />
                 <div>
-                  <span className="font-bold text-amber-100">
+                  <span className="font-bold" style={{ color: 'var(--dl-text-hi)' }}>
                     {status?.unmapped_retailers_count} unmapped paid retailer{status?.unmapped_retailers_count === 1 ? '' : 's'}
                   </span>{' '}
                   ({Number(status?.unmapped_coupons_count || 0).toLocaleString('en-IN')} assigned coupon{status?.unmapped_coupons_count === 1 ? '' : 's'})
@@ -1300,46 +1301,49 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
 
             {/* Case A: ALL 4 LEVELS COMPLETED */}
             {status?.allLevelsCompleted ? (
-              <div className="text-center py-4 space-y-4">
-                <div className="w-16 h-16 rounded-full bg-amber-400 text-slate-950 flex items-center justify-center mx-auto shadow-lg">
+              <div className="text-center py-4 space-y-5">
+                <div className="dl-medallion mx-auto">
                   <Trophy className="w-8 h-8" />
                 </div>
-                <h2 className="text-2xl sm:text-3xl font-black text-transparent bg-clip-text bg-gradient-to-r from-amber-200 via-amber-400 to-yellow-100">
+                <h2 className="dl-display dl-gold-text" style={{ fontSize: 'var(--dl-fs-xl)' }}>
                   ALL DRAW LEVELS COMPLETED!
                 </h2>
-                <p className="text-sm text-slate-300">
+                <p style={{ color: 'var(--dl-text-md)', fontSize: 'var(--dl-fs-xs)' }}>
                   All eligible {levelLabel('BSM')}, {levelLabel('ASM')}, {levelLabel('RSM')}, and {levelLabel('ZSM')} draws have been declared and saved.
                 </p>
                 <div className="grid grid-cols-4 gap-3 pt-2">
-                  <div className="p-3 bg-slate-900/70 rounded-xl border border-slate-800">
-                    <span className="block text-xl font-black text-amber-400">{status.bsm.completedCount}</span>
-                    <span className="text-[10px] text-slate-400 uppercase font-bold">{levelLabel('BSM')} Locations</span>
+                  <div className="dl-stat">
+                    <span className="dl-num block" style={{ fontSize: 'var(--dl-fs-xl)', color: 'var(--dl-gold-300)', lineHeight: 1.1 }}>{status.bsm.completedCount}</span>
+                    <span className="dl-eyebrow" style={{ letterSpacing: '0.12em' }}>{levelLabel('BSM')} Locations</span>
                   </div>
-                  <div className="p-3 bg-slate-900/70 rounded-xl border border-slate-800">
-                    <span className="block text-xl font-black text-amber-400">{status.asm.completedCount}</span>
-                    <span className="text-[10px] text-slate-400 uppercase font-bold">{levelLabel('ASM')} Draws</span>
+                  <div className="dl-stat">
+                    <span className="dl-num block" style={{ fontSize: 'var(--dl-fs-xl)', color: 'var(--dl-gold-300)', lineHeight: 1.1 }}>{status.asm.completedCount}</span>
+                    <span className="dl-eyebrow" style={{ letterSpacing: '0.12em' }}>{levelLabel('ASM')} Draws</span>
                   </div>
-                  <div className="p-3 bg-slate-900/70 rounded-xl border border-slate-800">
-                    <span className="block text-xl font-black text-amber-400">{status.rsm.completedCount}</span>
-                    <span className="text-[10px] text-slate-400 uppercase font-bold">{levelLabel('RSM')} Draws</span>
+                  <div className="dl-stat">
+                    <span className="dl-num block" style={{ fontSize: 'var(--dl-fs-xl)', color: 'var(--dl-gold-300)', lineHeight: 1.1 }}>{status.rsm.completedCount}</span>
+                    <span className="dl-eyebrow" style={{ letterSpacing: '0.12em' }}>{levelLabel('RSM')} Draws</span>
                   </div>
-                  <div className="p-3 bg-slate-900/70 rounded-xl border border-slate-800">
-                    <span className="block text-xl font-black text-amber-400">{status.zsm.completedCount}</span>
-                    <span className="text-[10px] text-slate-400 uppercase font-bold">{levelLabel('ZSM')} Draws</span>
+                  <div className="dl-stat">
+                    <span className="dl-num block" style={{ fontSize: 'var(--dl-fs-xl)', color: 'var(--dl-gold-300)', lineHeight: 1.1 }}>{status.zsm.completedCount}</span>
+                    <span className="dl-eyebrow" style={{ letterSpacing: '0.12em' }}>{levelLabel('ZSM')} Draws</span>
                   </div>
                 </div>
               </div>
             ) : isCurrentLevelCompleted && nextSequentialLevel ? (
               /* Case B: CURRENT LEVEL COMPLETED -> ADVANCE TO NEXT LEVEL */
-              <div className="text-center py-4 space-y-5">
-                <div className="w-16 h-16 rounded-full bg-emerald-500/20 border border-emerald-500/40 text-emerald-400 flex items-center justify-center mx-auto">
+              <div className="text-center py-4 space-y-6">
+                <div
+                  className="w-16 h-16 rounded-full flex items-center justify-center mx-auto"
+                  style={{ background: 'var(--dl-success-soft)', border: '1px solid rgba(95,212,164,0.4)', color: 'var(--dl-success)' }}
+                >
                   <CheckCircle2 className="w-8 h-8" />
                 </div>
                 <div>
-                  <h2 className="text-2xl sm:text-3xl font-black text-transparent bg-clip-text bg-gradient-to-r from-amber-200 via-amber-400 to-yellow-100">
+                  <h2 className="dl-display dl-gold-text" style={{ fontSize: 'var(--dl-fs-xl)' }}>
                     {levelLabel(activeLevel, 'upper')} LEVEL COMPLETED
                   </h2>
-                  <p className="text-sm text-slate-300 mt-1">
+                  <p className="mt-2" style={{ color: 'var(--dl-text-md)', fontSize: 'var(--dl-fs-xs)' }}>
                     All eligible {levelLabel(activeLevel)} draws and allocated gifts have been declared.
                   </p>
                 </div>
@@ -1362,7 +1366,8 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                       setSelectedScopeId(null);
                     }
                   }}
-                  className="w-full py-3.5 px-6 rounded-2xl font-black text-slate-950 bg-gradient-to-r from-amber-400 via-amber-300 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-base shadow-xl flex items-center justify-center gap-2 cursor-pointer"
+                  className="dl-btn-gold w-full py-4 px-6 flex items-center justify-center gap-2 cursor-pointer"
+                  style={{ fontSize: 'var(--dl-fs-sm)' }}
                 >
                   <span>PROCEED TO {levelLabel(nextSequentialLevel, 'upper')} LEVEL</span>
                   <ChevronRight className="w-5 h-5" />
@@ -1372,7 +1377,7 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
               /* Case C: SELECT PENDING LOCATION / SCOPE */
               <div className="space-y-5">
                 {/* Sequential Hierarchy Progress Bar: BSM -> ASM -> RSM -> ZSM */}
-                <div className="flex items-center justify-between gap-1.5 bg-[#0a121e] px-3 py-2 rounded-2xl border border-slate-800">
+                <div className="dl-steps">
                   {(['BSM', 'ASM', 'RSM', 'ZSM'] as DrawLevel[]).map((lvl, idx) => {
                     const lvlDone =
                       (lvl === 'BSM' && status?.bsm.isCompleted) ||
@@ -1389,17 +1394,11 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                       lvl === 'ASM' ? status?.asm.lockReason : lvl === 'RSM' ? status?.rsm.lockReason : lvl === 'ZSM' ? status?.zsm.lockReason : null;
                     return (
                       <React.Fragment key={lvl}>
-                        {idx > 0 && <ChevronRight className="w-3.5 h-3.5 text-slate-600 shrink-0" />}
+                        {idx > 0 && <ChevronRight className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--dl-text-lo)' }} />}
                         <div
                           title={lvlLocked ? lvlLockReason || `${levelLabel(lvl)} locked` : status?.progress?.[lvl]?.label || levelLabel(lvl)}
-                          className={`flex-1 py-1 px-2 rounded-xl text-[11px] font-black uppercase tracking-wider flex items-center justify-center gap-1 ${isCurr
-                            ? 'bg-amber-500 text-slate-950 shadow'
-                            : lvlDone
-                              ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
-                              : lvlLocked
-                                ? 'text-slate-600 bg-slate-900/50'
-                                : 'text-slate-300 bg-slate-800/60'
-                            }`}
+                          className="dl-step"
+                          data-state={isCurr ? 'current' : lvlDone ? 'done' : lvlLocked ? 'locked' : 'open'}
                         >
                           {lvlLocked && <Lock className="w-3 h-3 shrink-0" />}
                           {lvlDone && <CheckCircle2 className="w-3 h-3 shrink-0" />}
@@ -1410,17 +1409,18 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                   })}
                 </div>
 
-                <div className="flex items-center justify-between border-b border-slate-800 pb-4">
-                  <div>
-                    <span className="px-3 py-1 rounded-full text-xs font-black uppercase tracking-wider bg-amber-500 text-slate-950">
+                <div className="flex items-end justify-between gap-4 border-b dl-divider pb-5">
+                  <div className="min-w-0">
+                    <span className="dl-badge dl-badge-accent">
                       {levelLabel(activeLevel, 'upper')} LEVEL
                     </span>
-                    <h2 className="text-xl font-black text-amber-200 mt-2">
+                    <h2 className="dl-display mt-3" style={{ fontSize: 'var(--dl-fs-lg)', fontWeight: 800, color: 'var(--dl-text-hi)' }}>
                       {activeLevel === 'BSM' ? `Select ${levelLabel('BSM')} Location for Draw` : `Select Pending ${levelLabel(activeLevel)} Scope`}
                     </h2>
                     {status?.progress?.[activeLevel]?.label && (
                       <p
-                        className="text-[11px] font-bold text-slate-400 mt-1"
+                        className="mt-1.5 font-semibold"
+                        style={{ fontSize: 'var(--dl-fs-2xs)', color: 'var(--dl-text-lo)' }}
                         data-testid="campaign-level-progress"
                         title={`All ${levelPluralLabel('ZSM')}: completed / eligible (per ${levelLabel('ZSM')})`}
                       >
@@ -1428,11 +1428,11 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                       </p>
                     )}
                   </div>
-                  <div className="text-right text-xs text-slate-400">
-                    <span className="flex items-center justify-end gap-1.5 font-bold text-amber-300">
+                  <div className="text-right shrink-0 flex flex-col items-end gap-0.5" style={{ fontSize: 'var(--dl-fs-2xs)', color: 'var(--dl-text-lo)' }}>
+                    <span className="flex items-center justify-end gap-1.5 font-bold" style={{ color: 'var(--dl-gold-300)', fontSize: 'var(--dl-fs-xs)' }}>
                       {statusRefreshing && (
                         <RotateCw
-                          className="w-3.5 h-3.5 animate-spin text-amber-400"
+                          className="w-3.5 h-3.5 animate-spin"
                           aria-label="Refreshing list"
                           data-testid="status-refreshing"
                         />
@@ -1455,14 +1455,16 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                 </div>
 
                 {statusLoading ? (
-                    <div className="py-8 text-center text-slate-400 text-sm flex items-center justify-center gap-2">
-                      <RotateCw className="w-5 h-5 animate-spin text-amber-400" />
-                      <span>Loading eligible {levelLabel(activeLevel)} scopes...</span>
+                    <div className="space-y-3 py-2" aria-busy="true">
+                      <div className="dl-skeleton h-4 w-56" />
+                      <div className="dl-skeleton h-12 w-full" />
+                      <div className="dl-skeleton h-28 w-full" />
+                      <span className="dl-eyebrow block text-center pt-1">Loading eligible {levelLabel(activeLevel)} scopes...</span>
                     </div>
                   ) : pendingItems.length > 0 ? (
                     <>
                       <div>
-                        <label className="block text-xs font-bold text-amber-300 uppercase tracking-wider mb-2">
+                        <label className="dl-eyebrow block mb-2.5" style={{ color: 'var(--dl-gold-300)', letterSpacing: '0.16em' }}>
                           {activeLevel === 'BSM'
                             ? 'Available Locations (Pending Gifts)'
                             : `Available ${levelLabel(activeLevel)} Draw Scopes`}
@@ -1473,7 +1475,7 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                           setSelectedScopeId(Number(e.target.value));
                           setErrorMessage('');
                         }}
-                        className="w-full bg-[#0a121e] border-2 border-amber-500/40 focus:border-amber-400 rounded-2xl px-4 py-3 text-white font-bold text-sm sm:text-base focus:outline-none cursor-pointer"
+                        className="dl-select"
                       >
                         {dropdownItems.map((item) => {
                           const id = getIdForLevelItem(item, activeLevel);
@@ -1617,10 +1619,10 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                     </button>
                   </>
                 ) : (
-                  <div className="p-4 bg-amber-500/10 border border-amber-500/30 rounded-2xl text-amber-200 text-xs text-center">
+                  <div className="dl-alert dl-alert-warning justify-center text-center">
                     {statusRefreshing ? (
                       <span className="inline-flex items-center gap-2">
-                        <RotateCw className="w-4 h-4 animate-spin text-amber-400" />
+                        <RotateCw className="w-4 h-4 animate-spin" />
                         Updating {levelLabel(activeLevel)} list...
                       </span>
                     ) : (
