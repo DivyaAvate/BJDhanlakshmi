@@ -21,6 +21,7 @@ import {
   X
 } from 'lucide-react';
 import SpinWheel, { WheelSegment } from '../../components/draw/SpinWheel';
+import { getSpinDurationMs } from '../../utils/spinDuration';
 import Confetti from '../../components/draw/Confetti';
 
 export type DrawLevel = 'BSM' | 'ASM' | 'RSM' | 'ZSM';
@@ -269,6 +270,10 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const tickAudioRef = useRef<HTMLAudioElement | null>(null);
   const winAudioRef = useRef<HTMLAudioElement | null>(null);
+  // Wheel spin phase (spin request in flight or wheel turning): the DRAW button is hidden, not replaced.
+  const isWheelSpinPhase = (isSpinning || actionLoading) && !isFinalizingDraw;
+  // Batches whose winner-reveal cheer already played (no replay on re-render / re-entry)
+  const cheeredBatchIdsRef = useRef<Set<string>>(new Set());
 
   // Determine active prize and Thar special exception
   const activePrizeName =
@@ -310,12 +315,31 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
     return () => window.removeEventListener('resize', updateSize);
   }, [isTharPrize]);
 
+  // Preload the winner-reveal cheer so it starts exactly when the winners grid appears
+  useEffect(() => {
+    if (typeof Audio === 'undefined') return;
+    if (!winAudioRef.current) {
+      const audio = new Audio('/cheer.mp3');
+      audio.preload = 'auto';
+      audio.load();
+      winAudioRef.current = audio;
+    }
+  }, []);
+
+  // Muting also silences a cheer that is already playing
+  useEffect(() => {
+    if (isMuted && winAudioRef.current) {
+      winAudioRef.current.pause();
+      winAudioRef.current.currentTime = 0;
+    }
+  }, [isMuted]);
+
   const playSound = useCallback(
     (type: 'tick' | 'win') => {
       if (isMuted) return;
       try {
         if (type === 'win') {
-          if (!winAudioRef.current) winAudioRef.current = new Audio('/sounds/win.mp3');
+          if (!winAudioRef.current) winAudioRef.current = new Audio('/cheer.mp3');
           winAudioRef.current.currentTime = 0;
           winAudioRef.current.play().catch(() => { });
         } else if (type === 'tick') {
@@ -330,15 +354,32 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
     [isMuted]
   );
 
+  /** Winner-reveal cheer: once per batch, respecting the mute button. */
+  const playWinnerCheer = useCallback(
+    (batchId: string | null | undefined) => {
+      const key = String(batchId || '');
+      if (key && cheeredBatchIdsRef.current.has(key)) return;
+      if (key) cheeredBatchIdsRef.current.add(key);
+      playSound('win');
+    },
+    [playSound]
+  );
+
+  // Full screen on the whole page; the icon follows the real state (Esc / F11 exits included)
   const toggleFullscreen = () => {
     if (!document.fullscreenElement) {
-      document.documentElement.requestFullscreen().catch(() => { });
-      setIsFullscreen(true);
+      document.documentElement.requestFullscreen?.().catch(() => { });
     } else if (document.exitFullscreen) {
       document.exitFullscreen().catch(() => { });
-      setIsFullscreen(false);
     }
   };
+
+  useEffect(() => {
+    const onFullscreenChange = () => setIsFullscreen(!!document.fullscreenElement);
+    onFullscreenChange();
+    document.addEventListener('fullscreenchange', onFullscreenChange);
+    return () => document.removeEventListener('fullscreenchange', onFullscreenChange);
+  }, []);
 
   // --- FETCH WORKFLOW STATUS ---
   const fetchStatus = useCallback(
@@ -678,7 +719,8 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
           totalWinnersCount: activeBatch.totalWinnersCount,
           wheelSegments,
           winningIndex,
-          featuredWinner: targetWinner
+          featuredWinner: targetWinner,
+          drawLevel: activeScope.drawLevel
         })
       });
 
@@ -750,7 +792,7 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
       await fetchStatus(false);
 
       setShowConfetti(true);
-      playSound('win');
+      playWinnerCheer(activeBatch.batchId);
       setStage('WINNERS_SCREEN');
     } catch (err: any) {
       drawExecutionLockRef.current = false;
@@ -936,9 +978,11 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
           </button>
           <button
             type="button"
+            id="draw-fullscreen-toggle"
             onClick={toggleFullscreen}
             className="p-2 rounded-xl bg-slate-800/70 hover:bg-slate-700 text-slate-300 border border-slate-700 cursor-pointer"
-            title="Toggle Fullscreen"
+            title={isFullscreen ? 'Exit full screen' : 'Full screen'}
+            aria-label={isFullscreen ? 'Exit full screen' : 'Full screen'}
           >
             {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
           </button>
@@ -1101,7 +1145,7 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
               onSpinEnd={handleSpinEnd}
               prizeName={activePrizeName}
               size={wheelSize}
-              spinDurationMs={25000}
+              spinDurationMs={getSpinDurationMs(activeScope?.drawLevel || activeLevel)}
               variant="broadcast"
               showSlotMachine={isTharPrize}
               winningLoanNumber={
@@ -1112,19 +1156,23 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
               winnerCustomerName={isTharPrize ? activeBatch?.currentWinner?.customer_name || null : null}
             />
 
-            {/* Single Centered DRAW Action Button */}
+            {/* Single Centered DRAW Action Button.
+                While the wheel spins the button is hidden (no "drawing" label, no replacement) but keeps
+                its space, so the wheel and countdown stay centred. handleClickDraw keeps its own guards. */}
             <div className="mt-5 flex flex-col items-center justify-center shrink-0">
               <button
                 id="wheel-draw-button"
                 type="button"
                 onClick={handleClickDraw}
                 disabled={isSpinning || actionLoading || isFinalizingDraw}
-                className="px-14 py-3.5 sm:py-4 rounded-2xl font-black text-slate-950 bg-gradient-to-r from-amber-400 via-amber-300 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-lg sm:text-xl tracking-widest uppercase shadow-2xl shadow-amber-500/35 disabled:opacity-70 disabled:cursor-not-allowed cursor-pointer flex items-center justify-center gap-3 transition-transform active:scale-95"
+                aria-hidden={isWheelSpinPhase}
+                tabIndex={isWheelSpinPhase ? -1 : undefined}
+                className={`px-14 py-3.5 sm:py-4 rounded-2xl font-black text-slate-950 bg-gradient-to-r from-amber-400 via-amber-300 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-lg sm:text-xl tracking-widest uppercase shadow-2xl shadow-amber-500/35 disabled:opacity-70 disabled:cursor-not-allowed cursor-pointer flex items-center justify-center gap-3 transition-transform active:scale-95${isWheelSpinPhase ? ' invisible pointer-events-none' : ''}`}
               >
-                {isSpinning || actionLoading || isFinalizingDraw ? (
+                {isFinalizingDraw ? (
                   <>
                     <RotateCw className="w-6 h-6 animate-spin text-slate-950" />
-                    <span>{isFinalizingDraw ? 'DECLARING ALL WINNERS...' : 'DRAWING ALL PRIZES...'}</span>
+                    <span>DECLARING ALL WINNERS...</span>
                   </>
                 ) : (
                   <>

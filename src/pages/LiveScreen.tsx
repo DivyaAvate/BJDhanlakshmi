@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import Confetti from '../components/draw/Confetti';
 import SpinWheel, { WheelSegment } from '../components/draw/SpinWheel';
+import { getSpinDurationMs } from '../utils/spinDuration';
 import GoldenAmbientParticles from '../components/draw/GoldenAmbientParticles';
 import { maskMobile } from '../utils/maskMobile';
 import {
@@ -109,6 +110,9 @@ export default function LiveScreen() {
 
   // Batch Progress Metrics
   const [batchId, setBatchId] = useState<string | null>(null);
+  useEffect(() => {
+    currentBatchIdRef.current = batchId || '';
+  }, [batchId]);
   const [scopeName, setScopeName] = useState<string>('');
   const [totalWinnersCount, setTotalWinnersCount] = useState<number>(0);
   const [revealedCount, setRevealedCount] = useState<number>(0);
@@ -134,6 +138,11 @@ export default function LiveScreen() {
 
   const tickAudioRef = useRef<HTMLAudioElement | null>(null);
   const winAudioRef = useRef<HTMLAudioElement | null>(null);
+  // Draw level of the current batch: drives the per-level spin duration (same constant as the operator screen)
+  const [drawLevel, setDrawLevel] = useState<string>('');
+  // Batches whose winner-reveal cheer already played (socket replays / re-renders must not replay it)
+  const cheeredBatchIdsRef = useRef<Set<string>>(new Set());
+  const currentBatchIdRef = useRef<string>('');
   const isSpinningRef = useRef<boolean>(false);
   const cursorTimerRef = useRef<any>(null);
 
@@ -252,6 +261,22 @@ export default function LiveScreen() {
     audio.currentTime = 0;
   }, []);
 
+  /** Winner-reveal cheer: once per batch, respects mute, fails silently if autoplay is blocked. */
+  const playWinnerCheer = useCallback((batchKey?: string | null) => {
+    const key = String(batchKey || '');
+    if (key && cheeredBatchIdsRef.current.has(key)) return;
+    if (key) cheeredBatchIdsRef.current.add(key);
+    const audio = winAudioRef.current;
+    if (!audio || isMuted) return;
+    try {
+      audio.loop = false;
+      audio.currentTime = 0;
+      audio.play().catch(() => {});
+    } catch {
+      // autoplay blocked / not ready: stay silent
+    }
+  }, [isMuted]);
+
   const handleEnableAudio = () => {
     setAudioBlocked(false);
     setIsMuted(false);
@@ -264,7 +289,7 @@ export default function LiveScreen() {
   const handleWheelSpinEnd = useCallback((winnerSegment: WheelSegment) => {
     setIsSpinning(false);
     stopAudio(tickAudioRef.current);
-    playAudio(winAudioRef.current);
+    playWinnerCheer(currentBatchIdRef.current || lastProcessedDrawIdRef.current);
     setShowConfetti(true);
 
     if (pendingWinnersRef.current && pendingWinnersRef.current.length > 0) {
@@ -292,13 +317,14 @@ export default function LiveScreen() {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-broadcast-passcode': 'START123' },
     }).catch(console.error);
-  }, [playAudio, stopAudio]);
+  }, [playWinnerCheer, stopAudio]);
 
   // Apply Live Broadcast State Helper (for reconnect / sync)
   const applyLiveBroadcastState = useCallback((state: any) => {
     if (!state) return;
 
     if (state.batchId) setBatchId(state.batchId);
+    if (state.drawLevel) setDrawLevel(String(state.drawLevel));
     if (state.scopeName) setScopeName(state.scopeName);
     if (typeof state.totalWinnersCount === 'number') setTotalWinnersCount(state.totalWinnersCount);
     if (typeof state.revealedCount === 'number') setRevealedCount(state.revealedCount);
@@ -515,6 +541,7 @@ export default function LiveScreen() {
       setShowWinnerOverlay(false);
       setIsBatchCompleted(false);
       setBatchId(data.batchId || null);
+      if (data.drawLevel) setDrawLevel(String(data.drawLevel));
       setScopeName(data.scopeName || '');
       setTotalWinnersCount(data.totalWinnersCount || 0);
       setRevealedCount(data.revealedCount || 0);
@@ -550,6 +577,9 @@ export default function LiveScreen() {
         if (data.batchId) {
           lastProcessedDrawIdRef.current = data.batchId;
           setBatchId(data.batchId);
+        }
+        if (data.drawLevel) {
+          setDrawLevel(String(data.drawLevel));
         }
         if (data.scopeName) {
           setScopeName(data.scopeName);
@@ -621,7 +651,7 @@ export default function LiveScreen() {
         setWheelData(prev => prev ? { ...prev, winner: topWinner } : prev);
       }
       stopAudio(tickAudioRef.current);
-      playAudio(winAudioRef.current);
+      playWinnerCheer(data.batchId);
     });
 
     s.on('BATCH_DRAW_COMPLETED', (data) => {
@@ -641,7 +671,7 @@ export default function LiveScreen() {
       setIsBatchCompleted(true);
       setShowConfetti(true);
       stopAudio(tickAudioRef.current);
-      playAudio(winAudioRef.current);
+      playWinnerCheer(data.batchId);
     });
 
     s.on('DRAW_TRIGGERED', (data) => {
@@ -675,7 +705,7 @@ export default function LiveScreen() {
         setShowConfetti(true);
         setIsBatchCompleted(true);
         stopAudio(tickAudioRef.current);
-        playAudio(winAudioRef.current);
+        playWinnerCheer(data.drawId);
 
         fetch('/api/draw/reveal-done', {
           method: 'POST',
@@ -702,6 +732,7 @@ export default function LiveScreen() {
     applyLiveBroadcastState,
     handleLogout,
     playAudio,
+    playWinnerCheer,
     stopAudio,
   ]);
 
@@ -962,7 +993,8 @@ export default function LiveScreen() {
           <button
             onClick={toggleFullscreen}
             className="p-2 rounded-xl bg-black/40 hover:bg-[#D4AF37]/20 border border-[#D4AF37]/40 text-[#F5D77F] transition shadow-md flex items-center justify-center cursor-pointer"
-            title="Toggle Projector Fullscreen (F)"
+            title={isFullscreen ? 'Exit full screen (F)' : 'Full screen (F)'}
+            aria-label={isFullscreen ? 'Exit full screen' : 'Full screen'}
           >
             {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
           </button>
@@ -1017,7 +1049,7 @@ export default function LiveScreen() {
               onSpinEnd={handleWheelSpinEnd}
               prizeName={currentPrize?.name || 'Mahindra Thar 4×4'}
               size={wheelSize}
-              spinDurationMs={25000}
+              spinDurationMs={getSpinDurationMs(drawLevel)}
               showSpinButton={false}
               showSlotMachine={true}
               winningLoanNumber={winningLoanNumber}

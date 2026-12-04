@@ -1,6 +1,8 @@
 /**
  * ============================================================================
- * VERIFICATION TEST: MANUAL DRAW SPIN WITH 25-SECOND PROFESSIONAL ANIMATION
+ * VERIFICATION TEST: MANUAL DRAW SPIN WITH PER-LEVEL PROFESSIONAL ANIMATION
+ * (BSM 10 s, ASM 20 s, RSM 30 s, ZSM 45 s via SPIN_DURATION_MS_BY_LEVEL; SpinWheel's own
+ *  default stays 25 s for screens without a draw level)
  * Project: B.J. Dhanlakshmi Mahaevents
  * Path: tests/verify_manual_spin_25s_animation.test.cjs
  * ============================================================================
@@ -117,9 +119,26 @@ async function runVerification() {
     const liveScreenCode = fs.readFileSync(path.join(__dirname, '../src/pages/LiveScreen.tsx'), 'utf8');
     const serverCode = fs.readFileSync(path.join(__dirname, '../server.ts'), 'utf8');
 
-    // 1.1 SpinWheel default duration = 25000 ms (25 seconds)
+    // 1.1 SpinWheel default duration = 25000 ms (25 seconds) for screens without a draw level
     const has25sDefault = spinWheelCode.includes('spinDurationMs = 25000');
-    recordTest('Component Contract', 'Default duration is 25 seconds (25,000 ms)', has25sDefault, 'spinDurationMs = 25000 in SpinWheel');
+    recordTest('Component Contract', 'Default duration (no draw level) is 25 seconds (25,000 ms)', has25sDefault, 'spinDurationMs = 25000 in SpinWheel');
+
+    // 1.1b Per-level durations: one constant shared by the operator screen and the LiveScreen
+    const spinDurationCode = fs.readFileSync(path.join(__dirname, '../src/utils/spinDuration.ts'), 'utf8');
+    const workflowCode = fs.readFileSync(path.join(__dirname, '../src/pages/admin/HierarchicalDrawWorkflow.tsx'), 'utf8');
+    const perLevel = /BSM:\s*10000,/.test(spinDurationCode) && /ASM:\s*20000,/.test(spinDurationCode)
+      && /RSM:\s*30000,/.test(spinDurationCode) && /ZSM:\s*45000,/.test(spinDurationCode)
+      && spinDurationCode.includes('export const SPIN_DURATION_MS_BY_LEVEL');
+    recordTest('Component Contract', 'Per-level durations BSM 10s / ASM 20s / RSM 30s / ZSM 45s in SPIN_DURATION_MS_BY_LEVEL', perLevel, 'src/utils/spinDuration.ts');
+    const bothScreensShareIt = workflowCode.includes('spinDurationMs={getSpinDurationMs(activeScope?.drawLevel || activeLevel)}')
+      && liveScreenCode.includes('spinDurationMs={getSpinDurationMs(drawLevel)}')
+      && !workflowCode.includes('spinDurationMs={25000}') && !liveScreenCode.includes('spinDurationMs={25000}');
+    recordTest('Component Contract', 'Operator screen and LiveScreen take the duration from the same constant', bothScreensShareIt, 'getSpinDurationMs(level) on both wheels');
+
+    // 1.1c The ease-out still runs for exactly the configured duration and lands on winningIndex
+    const landsOnWinner = spinWheelCode.includes('transform ${durationSec}s cubic-bezier(0.12, 0.8, 0.2, 1)')
+      && spinWheelCode.includes('}, durationMs);') && spinWheelCode.includes('segmentsRef.current[targetIdx]');
+    recordTest('Component Contract', 'Ease-out transition length = duration; onSpinEnd reports the winning segment', landsOnWinner, 'CSS transition and timer share durationMs');
 
     // 1.2 Button label is SPIN TO REVEAL WINNER
     const hasInitialLabel = spinWheelCode.includes("spinButtonLabel = 'SPIN TO REVEAL WINNER'") || spinWheelCode.includes("'SPIN TO REVEAL WINNER'");

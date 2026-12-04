@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { PlayCircle, RotateCw } from 'lucide-react';
 import LoanNumberSlotMachine from './LoanNumberSlotMachine';
+import { maskLoanNumber } from '../../utils/maskLoanNumber';
 
 export interface WheelSegment {
   id: string;
@@ -403,6 +404,11 @@ export default function SpinWheel({
 
               // Abbreviate name to fit comfortably on slice
               const rawName = segment.customerName || '';
+              // Segments show the MASKED loan number (server already masks; masking again is a no-op).
+              // Placeholder segments without a loan number fall back to their label.
+              const segmentLabel = segment.loanNumber && String(segment.loanNumber).trim()
+                ? maskLoanNumber(segment.loanNumber)
+                : segment.couponId;
               const displayName = rawName.length > 14 ? rawName.slice(0, 12) + '..' : rawName;
 
               return (
@@ -428,7 +434,7 @@ export default function SpinWheel({
                         letterSpacing="0.05em"
                         style={{ textShadow: '0 2px 4px rgba(0,0,0,0.9)' }}
                       >
-                        {segment.couponId}
+                        {segmentLabel}
                       </text>
                       <text 
                         x="0" 

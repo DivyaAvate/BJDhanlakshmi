@@ -66,6 +66,7 @@ import {
   getBsmLocationEligibility
 } from "./src/server/luckyDrawService";
 import { maskPhonesDeep } from "./src/utils/maskMobile";
+import { maskWheelSegments } from "./src/utils/maskLoanNumber";
 import {
   authenticateWorkflowOperator,
   getWorkflowStatus,
@@ -2191,11 +2192,28 @@ async function startServer() {
   });
 
   // 5b. Synchronize Batch Wheel Spin to Live Broadcast Screen
-  app.post("/api/draw/batch/spin", authenticateDrawWorkflowToken, (req, res) => {
-    const { batchId, scopeName, scopeId, totalWinnersCount, wheelSegments, winningIndex, featuredWinner } = req.body;
+  app.post("/api/draw/batch/spin", authenticateDrawWorkflowToken, async (req, res) => {
+    const { batchId, scopeName, scopeId, totalWinnersCount, winningIndex, featuredWinner } = req.body;
+    // Segments are relayed from the operator screen: re-mask loan numbers before any broadcast.
+    const wheelSegments = maskWheelSegments(req.body.wheelSegments);
     const maskedFeatured = featuredWinner ? maskPhonesDeep(featuredWinner) : featuredWinner;
+    // Draw level drives the per-level spin duration on the LiveScreen (SPIN_DURATION_MS_BY_LEVEL).
+    const LEVELS = ['BSM', 'ASM', 'RSM', 'ZSM'];
+    let drawLevel: string | null = LEVELS.includes(String(req.body.drawLevel || '').toUpperCase())
+      ? String(req.body.drawLevel).toUpperCase()
+      : null;
+    if (!drawLevel && batchId) {
+      try {
+        const [rows]: any = await pool.query('SELECT draw_level FROM draw_batches WHERE batch_id = ? LIMIT 1', [String(batchId)]);
+        const lvl = String(rows?.[0]?.draw_level || '').toUpperCase();
+        if (LEVELS.includes(lvl)) drawLevel = lvl;
+      } catch (err: any) {
+        console.error("POST /api/draw/batch/spin draw_level lookup failed:", err?.message || err);
+      }
+    }
     if (activeLiveBroadcastState) {
       activeLiveBroadcastState.isSpinning = true;
+      if (drawLevel) activeLiveBroadcastState.drawLevel = drawLevel;
       activeLiveBroadcastState.isBatchCompleted = false;
       if (wheelSegments) activeLiveBroadcastState.wheelSegments = maskPhonesDeep(wheelSegments);
       if (typeof winningIndex === 'number') activeLiveBroadcastState.winningIndex = winningIndex;
@@ -2207,6 +2225,7 @@ async function startServer() {
       activeLiveBroadcastState = maskPhonesDeep({
         type: 'BATCH_SPIN',
         batchId,
+        drawLevel,
         scopeName,
         scopeId,
         totalWinnersCount,
@@ -2223,6 +2242,7 @@ async function startServer() {
     }
     io.emit('BATCH_SPIN_TRIGGERED', maskPhonesDeep({
       batchId,
+      drawLevel,
       scopeName,
       scopeId,
       totalWinnersCount,
@@ -2235,7 +2255,9 @@ async function startServer() {
 
   // 5b-2. Synchronize Batch Completion / Winner Reveal to Live Stage
   app.post("/api/draw/batch/completed", authenticateDrawWorkflowToken, async (req, res) => {
-    const { batchId, scopeName, scopeId, totalWinnersCount, winners, featuredWinner, wheelSegments, winningIndex } = req.body;
+    const { batchId, scopeName, scopeId, totalWinnersCount, winners, featuredWinner, winningIndex } = req.body;
+    // Wheel segments are relayed from the operator screen: re-mask loan numbers (winner cards keep the full number).
+    const wheelSegments = maskWheelSegments(req.body.wheelSegments);
     // Winner cards show the drawn loan number: fill any missing loan_number from winners.loan_number
     const needsLoan = (w: any) => w && !(w.loan_number && String(w.loan_number).trim());
     if (batchId && ((Array.isArray(winners) && winners.some(needsLoan)) || needsLoan(featuredWinner))) {

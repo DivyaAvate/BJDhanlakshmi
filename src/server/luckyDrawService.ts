@@ -38,6 +38,7 @@ import {
   LoanCandidate
 } from './drawPool';
 import { maskMobile } from '../utils/maskMobile';
+import { maskWheelSegments } from '../utils/maskLoanNumber';
 
 export {
   verifyTestEnvironmentSafety,
@@ -690,7 +691,9 @@ export function generateWheelSegments(
     color: WHEEL_COLORS[idx % WHEEL_COLORS.length]
   }));
 
-  return { segments, winningIndex: winningIndex >= 0 ? winningIndex : 0 };
+  // Wheel segments go to the operator screen and the LiveScreen: never send full loan numbers
+  // through the wheel (last 4 characters masked; segment ids no longer embed the loan number).
+  return { segments: maskWheelSegments(segments) as WheelSegment[], winningIndex: winningIndex >= 0 ? winningIndex : 0 };
 }
 
 /**
