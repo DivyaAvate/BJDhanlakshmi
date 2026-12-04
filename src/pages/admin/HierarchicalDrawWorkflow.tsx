@@ -1500,18 +1500,25 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                     </div>
 
                     {selectedItem && (
-                      <div className="p-4 bg-[#0a121e] border border-amber-500/25 rounded-2xl space-y-3">
-                        <div className="flex items-center justify-between text-xs">
-                          <span className="text-slate-400">
-                            Selected:{' '}
-                            <strong className="text-white">{getNameForLevelItem(selectedItem, activeLevel)}</strong>
-                          </span>
-                          <span className="text-emerald-400 font-bold">{selectedItem.total_gifts} Total Gifts</span>
+                      <div className="dl-card p-5 space-y-4" style={{ boxShadow: 'var(--dl-shadow-accent)' }}>
+                        <div className="flex items-center justify-between gap-4">
+                          <div className="min-w-0">
+                            <span className="dl-eyebrow block">Selected</span>
+                            <strong className="dl-display block truncate mt-1" style={{ fontSize: 'var(--dl-fs-lg)', fontWeight: 800 }}>
+                              {getNameForLevelItem(selectedItem, activeLevel)}
+                            </strong>
+                          </div>
+                          <div className="text-right shrink-0">
+                            <span className="dl-num block" style={{ fontSize: 'var(--dl-fs-2xl)', color: 'var(--dl-accent)', lineHeight: 1 }}>
+                              {selectedItem.total_gifts}
+                            </span>
+                            <span className="dl-eyebrow">Total Gifts</span>
+                          </div>
                         </div>
 
                         {popupPrizesPreview.length > 0 && (
-                          <div className="space-y-2 pt-2 border-t border-slate-800/80">
-                            <div className="flex flex-wrap gap-1.5">
+                          <div className="space-y-3 pt-4 border-t dl-divider">
+                            <div className="flex flex-wrap gap-2">
                               {popupPrizesPreview.slice(0, 8).map((p: any, i: number) => {
                                 const rem = Number(p.remaining_quantity ?? p.available_quantity ?? 0);
                                 const needQty = Number(p.quantity || 1);
@@ -1519,26 +1526,36 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                                 return (
                                   <span
                                     key={i}
-                                    className={`px-2 py-0.5 rounded-lg border text-[11px] ${
-                                      isShort
-                                        ? 'bg-red-950/60 border-red-500/40 text-red-200'
-                                        : 'bg-slate-900 border-slate-800 text-amber-200'
-                                    }`}
+                                    className="inline-flex items-center gap-2 pl-3 pr-1.5 py-1 font-semibold"
+                                    style={{
+                                      fontSize: 'var(--dl-fs-xs)',
+                                      borderRadius: 'var(--dl-radius-pill)',
+                                      background: isShort ? 'var(--dl-danger-soft)' : 'rgba(255,255,255,0.04)',
+                                      border: `1px solid ${isShort ? 'rgba(243,145,145,0.45)' : 'var(--dl-line)'}`,
+                                      color: isShort ? 'var(--dl-danger)' : 'var(--dl-gold-200)',
+                                    }}
                                   >
-                                    {p.name} x{needQty}
-                                    {isShort ? ` (${rem} left)` : ''}
+                                    <Gift className="w-4 h-4 shrink-0" />
+                                    {p.name}
+                                    <span
+                                      className="dl-num px-2 py-0.5"
+                                      style={{ fontSize: 'var(--dl-fs-2xs)', borderRadius: 'var(--dl-radius-pill)', background: isShort ? 'rgba(243,145,145,0.18)' : 'var(--dl-accent-soft)', color: isShort ? 'var(--dl-danger)' : 'var(--dl-text-hi)' }}
+                                    >
+                                      x{needQty}
+                                      {isShort ? ` (${rem} left)` : ''}
+                                    </span>
                                   </span>
                                 );
                               })}
                               {popupPrizesPreview.length > 8 && (
-                                <span className="px-2 py-0.5 text-[11px] text-slate-400">
+                                <span className="px-2 py-1 font-semibold" style={{ fontSize: 'var(--dl-fs-xs)', color: 'var(--dl-text-lo)' }}>
                                   +{popupPrizesPreview.length - 8} more prizes
                                 </span>
                               )}
                             </div>
                             {allocationError && (
-                              <div className="p-2.5 bg-red-950/50 border border-red-500/40 rounded-xl text-red-200 text-xs flex items-start gap-2">
-                                <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                              <div className="p-3 flex items-start gap-2.5" style={{ fontSize: 'var(--dl-fs-xs)', borderRadius: 'var(--dl-radius-md)', background: 'var(--dl-danger-soft)', border: '1px solid rgba(243,145,145,0.45)', color: 'var(--dl-danger)' }}>
+                                <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" />
                                 <span>{allocationError}</span>
                               </div>
                             )}
@@ -1546,8 +1563,8 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                         )}
 
                         {Number(selectedItem?.excluded_no_loan_number_count || 0) > 0 && (
-                          <div className="p-2.5 bg-amber-950/60 border border-amber-500/40 rounded-xl text-amber-200 text-xs flex items-center gap-2">
-                            <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" />
+                          <div className="p-3 flex items-center gap-2.5" style={{ fontSize: 'var(--dl-fs-xs)', borderRadius: 'var(--dl-radius-md)', background: 'rgba(242,194,107,0.1)', border: '1px solid rgba(242,194,107,0.4)', color: 'var(--dl-warning)' }}>
+                            <AlertCircle className="w-5 h-5 shrink-0" />
                             <span>
                               Warning: {selectedItem.excluded_no_loan_number_count} customer(s) in this scope are excluded because their loan number is missing.
                             </span>
@@ -1559,10 +1576,11 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                     {errorMessage && (
                       <div
                         role="alert"
-                        className="p-3 bg-red-950/90 border border-red-500/60 rounded-xl text-red-200 text-xs sm:text-sm flex items-start justify-between gap-2"
+                        className="p-3 flex items-start justify-between gap-2"
+                        style={{ fontSize: 'var(--dl-fs-xs)', borderRadius: 'var(--dl-radius-md)', background: 'var(--dl-danger-soft)', border: '1px solid rgba(243,145,145,0.5)', color: 'var(--dl-danger)' }}
                       >
                         <div className="flex items-start gap-2">
-                          <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                          <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" />
                           <span>{errorMessage}</span>
                         </div>
                         <button
@@ -1580,16 +1598,17 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                       onClick={handleStartSelectedDraw}
                       disabled={startingBatch || statusRefreshing || !selectedItem || Boolean(allocationError)}
                       title={allocationError || (statusRefreshing ? 'Refreshing the list…' : undefined)}
-                      className="w-full py-3.5 px-6 rounded-2xl font-black text-slate-950 bg-gradient-to-r from-amber-400 via-amber-300 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-base shadow-xl shadow-amber-500/25 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer flex items-center justify-center gap-2"
+                      className="dl-btn-gold w-full py-4 px-6 cursor-pointer flex items-center justify-center gap-3"
+                      style={{ fontSize: 'var(--dl-fs-md)' }}
                     >
                       {startingBatch ? (
                         <>
-                          <RotateCw className="w-5 h-5 animate-spin text-slate-950" />
+                          <RotateCw className="w-6 h-6 animate-spin" />
                           <span>LOADING LOCATION DRAW...</span>
                         </>
                       ) : (
                         <>
-                          <Play className="w-5 h-5 fill-slate-950 text-slate-950" />
+                          <Play className="w-6 h-6" style={{ fill: 'currentColor' }} />
                           <span>
                             START DRAW FOR {getNameForLevelItem(selectedItem, activeLevel).toUpperCase()}
                           </span>
