@@ -885,15 +885,14 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
   // --- RENDER 1: SIMPLE ACCESS SCREEN ONLY (START123) ---
   if (!operator) {
     return (
-      <div className="w-screen h-screen overflow-hidden bg-gradient-to-br from-[#060d1a] via-[#0c1829] to-[#040810] text-white flex items-center justify-center p-4">
-        <div className="w-full max-w-md bg-gradient-to-b from-[#132238] to-[#0d1726] border border-[#f59e0b]/40 rounded-3xl p-8 shadow-2xl shadow-black/80 relative overflow-hidden">
-          <div className="absolute top-0 left-0 right-0 h-1.5 bg-gradient-to-r from-[#f59e0b] via-[#fbbf24] to-[#f59e0b]" />
-
-          <div className="text-center mb-6">
-            <div className="inline-flex p-3 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-400 mb-3">
-              <Trophy className="w-8 h-8 text-[#fbbf24]" />
+      <div className="dl-stage dl-stage-bg w-screen h-screen overflow-hidden text-white flex items-center justify-center p-4" data-level="ASM">
+        <div className="dl-modal dl-enter w-full max-w-lg p-8 sm:p-10">
+          <div className="text-center mb-8">
+            <div className="dl-medallion w-20 h-20 mx-auto mb-5">
+              <Trophy className="w-10 h-10" />
             </div>
-            <h1 className="text-2xl font-black tracking-wide text-transparent bg-clip-text bg-gradient-to-r from-amber-200 via-amber-400 to-amber-100">
+            <span className="dl-eyebrow block mb-2">Lucky Draw &middot; Operator Access</span>
+            <h1 className="dl-display dl-gold-text" style={{ fontSize: 'var(--dl-fs-lg)', letterSpacing: '0.04em' }}>
               DHANLAKSHMI MAHAEVENTS
             </h1>
           </div>
@@ -905,14 +904,18 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                 value={keyInput}
                 onChange={(e) => setKeyInput(e.target.value)}
                 placeholder="Enter draw key"
-                className="w-full bg-[#0a121e] border border-amber-500/30 focus:border-amber-400 rounded-xl px-4 py-3 text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-amber-500/30 text-center tracking-widest font-mono text-lg transition-all"
+                className="dl-select text-center tracking-[0.3em] placeholder:tracking-normal placeholder:text-[var(--dl-text-lo)]"
+                style={{ fontFamily: 'var(--dl-font-mono)', fontSize: 'var(--dl-fs-md)', cursor: 'text', padding: '16px' }}
                 autoFocus
               />
             </div>
 
             {authError && (
-              <div className="p-3 bg-red-950/60 border border-red-500/40 rounded-xl text-red-300 text-xs flex items-center gap-2">
-                <AlertCircle className="w-4 h-4 shrink-0 text-red-400" />
+              <div
+                className="dl-alert items-center"
+                style={{ color: 'var(--dl-danger)', background: 'var(--dl-danger-soft)', border: '1px solid rgba(243,145,145,0.4)' }}
+              >
+                <AlertCircle className="w-4 h-4 shrink-0" />
                 <span>{authError}</span>
               </div>
             )}
@@ -920,11 +923,12 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
             <button
               type="submit"
               disabled={authLoading}
-              className="w-full py-3.5 px-6 rounded-xl font-black text-slate-950 bg-gradient-to-r from-amber-400 via-amber-300 to-amber-500 hover:from-amber-300 hover:to-amber-400 transition-all shadow-lg shadow-amber-500/20 disabled:opacity-50 cursor-pointer flex items-center justify-center gap-2"
+              className="dl-btn-gold w-full py-4 px-6 cursor-pointer flex items-center justify-center gap-2"
+              style={{ fontSize: 'var(--dl-fs-sm)' }}
             >
               {authLoading ? (
                 <>
-                  <RotateCw className="w-4 h-4 animate-spin text-slate-950" />
+                  <RotateCw className="w-4 h-4 animate-spin" />
                   <span>VERIFYING...</span>
                 </>
               ) : (
