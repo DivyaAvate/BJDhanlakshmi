@@ -126,6 +126,7 @@ function runSuite(file, runner) {
     cwd: ROOT,
     env: {
       ...process.env,
+      PORT: String(PORT),
       NOTIFICATIONS_DISABLED: 'true',
       WINNER_NOTIFICATIONS_ENABLED: 'false',
       LOAN_NUMBER_PATTERN: process.env.LOAN_NUMBER_PATTERN || TEST_LOAN_PATTERN,

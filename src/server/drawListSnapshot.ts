@@ -39,7 +39,12 @@ import {
   assembleDrawScopes,
   buildScopeCondition,
   DrawLevel,
+  evalBsmBaseEligibility,
+  evalUpperBaseEligibility,
   EXCLUDED_WINNER_LOANS_SQL,
+  getActiveZsms,
+  getZsmDrawRules,
+  isDiamond1Zsm,
   mapUnmappedRetailerRows,
 } from './luckyDrawService';
 
@@ -81,11 +86,36 @@ interface Snapshot {
   loadMs: number;
 }
 
-let cache: Snapshot | null = null;
+export interface ScopeGateEligibility {
+  scope_id: number;
+  base_eligible: boolean;
+  alloc_missing_if_pending: boolean;
+}
+
+export interface CampaignLevelGateData {
+  zsm_id: number;
+  zsm_name: string;
+  scopes: ScopeGateEligibility[];
+}
+
+interface GateCacheEntry {
+  byLevel: Record<'BSM' | 'ASM' | 'RSM', CampaignLevelGateData[]>;
+  dbName: string;
+  fingerprint: string;
+  generation: number;
+  loanPattern: string;
+  loadedAt: number;
+}
+
+const GATE_LEVELS: ('BSM' | 'ASM' | 'RSM')[] = ['BSM', 'ASM', 'RSM'];
+
+const snapshotsByDb = new Map<string, Snapshot>();
 let generation = 0;
-let inflight: { generation: number; promise: Promise<Snapshot> } | null = null;
+const inflightByDb = new Map<string, { generation: number; promise: Promise<Snapshot> }>();
 /** Campaign-wide conflict map: valid for one snapshot + one retailer -> location/BSM mapping. */
 let conflictCache: { snap: Snapshot; retailerKey: string; conflictLoans: Uint8Array } | null = null;
+const gateCacheByDb = new Map<string, GateCacheEntry>();
+const gateInflightByDb = new Map<string, { generation: number; promise: Promise<GateCacheEntry> }>();
 let lastUsedAt = 0;
 let keepWarmTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -95,20 +125,23 @@ export function invalidateDrawListSnapshot(): void {
 }
 
 /**
- * Loads the snapshot in the background now, and keeps it warm while the draw screen is in use
- * (see the header). Call once at server start-up. Never throws.
+ * Loads the snapshot (and gate eligibility) in the background now, and keeps it warm while the draw
+ * screen is in use (see the header). Call once at server start-up. Never throws.
  */
 export function startDrawListSnapshotKeepWarm(pool: Pool): void {
   if (keepWarmTimer) return;
   const refresh = (reason: string) =>
     readFingerprint(pool)
-      .then((fp) => startLoad(pool, fp))
+      .then(({ dbName, fp }) => startLoad(pool, dbName, fp))
+      .then(() => getCampaignGateEligibility(pool, GATE_LEVELS))
       .catch((err) => console.error(`[DrawListSnapshot] ${reason} load failed:`, err?.message || err));
   refresh('initial');
   keepWarmTimer = setInterval(() => {
-    if (Date.now() - lastUsedAt > KEEP_WARM_MS || inflight) return;
-    const stale = !cache || cache.generation !== generation || Date.now() - cache.loadedAt > REFRESH_AFTER_MS;
-    if (stale) refresh('keep-warm');
+    if (Date.now() - lastUsedAt > KEEP_WARM_MS || inflightByDb.size > 0) return;
+    const anyFresh = Array.from(snapshotsByDb.values()).some(
+      (c) => c.generation === generation && Date.now() - c.loadedAt <= REFRESH_AFTER_MS
+    );
+    if (!anyFresh) refresh('keep-warm');
   }, KEEP_WARM_TICK_MS);
   keepWarmTimer.unref?.();
 }
@@ -122,16 +155,50 @@ const nullIfBlank = (v: unknown): string | null => {
   return t === '' ? null : t;
 };
 
-async function readFingerprint(pool: Pool): Promise<string> {
+async function readFingerprint(pool: Pool): Promise<{ dbName: string; fp: string }> {
   const [rows]: any = await pool.query(
-    `SELECT (SELECT COUNT(*) FROM customer_coupons) AS cc_n,
+    `SELECT DATABASE() AS db_name,
+            (SELECT COUNT(*) FROM customer_coupons) AS cc_n,
             (SELECT MAX(id) FROM customer_coupons) AS cc_max,
             (SELECT COUNT(*) FROM customers) AS c_n,
             (SELECT MAX(id) FROM customers) AS c_max,
             (SELECT COUNT(*) FROM coupons) AS cou_n`
   );
   const r = rows?.[0] || {};
-  return [r.cc_n, r.cc_max, r.c_n, r.c_max, r.cou_n].map((v) => String(v ?? '')).join(':');
+  const dbName = String(r.db_name || '');
+  const fp = [dbName, r.cc_n, r.cc_max, r.c_n, r.c_max, r.cou_n].map((v) => String(v ?? '')).join(':');
+  return { dbName, fp };
+}
+
+async function readGateFingerprint(pool: Pool): Promise<{ dbName: string; snapFp: string; gateFp: string }> {
+  const [rows]: any = await pool.query(
+    `SELECT DATABASE() AS db_name,
+            (SELECT COUNT(*) FROM customer_coupons) AS cc_n,
+            (SELECT MAX(id) FROM customer_coupons) AS cc_max,
+            (SELECT COUNT(*) FROM customers) AS c_n,
+            (SELECT MAX(id) FROM customers) AS c_max,
+            (SELECT COUNT(*) FROM coupons) AS cou_n,
+            (SELECT COUNT(*) FROM winners) AS w_n,
+            (SELECT COALESCE(MAX(id), 0) FROM winners) AS w_max,
+            (SELECT COUNT(*) FROM zsm_prize_inventory) AS inv_n,
+            (SELECT COALESCE(SUM(allocated_quantity), 0) FROM zsm_prize_inventory) AS inv_sum,
+            (SELECT COUNT(*) FROM zsm_draw_rules) AS rule_n,
+            (SELECT COALESCE(MAX(updated_at), '') FROM zsm_draw_rules) AS rule_u,
+            (SELECT COUNT(*) FROM locations) AS loc_n,
+            (SELECT COALESCE(MAX(updated_at), '') FROM locations) AS loc_u,
+            (SELECT COUNT(*) FROM hierarchy_users) AS hu_n,
+            (SELECT COUNT(*) FROM hierarchy_users WHERE status = 'Active') AS hu_act,
+            (SELECT COUNT(*) FROM retailers) AS ret_n,
+            (SELECT COUNT(*) FROM bsm_locations) AS bl_n`
+  );
+  const r = rows?.[0] || {};
+  const dbName = String(r.db_name || '');
+  const snapFp = [dbName, r.cc_n, r.cc_max, r.c_n, r.c_max, r.cou_n].map((v) => String(v ?? '')).join(':');
+  const gateFp = [
+    snapFp, r.w_n, r.w_max, r.inv_n, r.inv_sum, r.rule_n, r.rule_u,
+    r.loc_n, r.loc_u, r.hu_n, r.hu_act, r.ret_n, r.bl_n
+  ].map((v) => String(v ?? '')).join(':');
+  return { dbName, snapFp, gateFp };
 }
 
 function interner() {
@@ -247,38 +314,45 @@ async function loadSnapshot(pool: Pool, fingerprint: string, gen: number): Promi
   return s;
 }
 
-function startLoad(pool: Pool, fingerprint: string): Promise<Snapshot> {
+function startLoad(pool: Pool, dbName: string, fingerprint: string): Promise<Snapshot> {
   const gen = generation;
-  if (inflight && inflight.generation === gen) return inflight.promise;
+  const existing = inflightByDb.get(dbName);
+  if (existing && existing.generation === gen) return existing.promise;
   const promise = loadSnapshot(pool, fingerprint, gen)
     .then((snap) => {
-      if (!cache || snap.loadedAt >= cache.loadedAt) cache = snap;
+      const prev = snapshotsByDb.get(dbName);
+      if (!prev || snap.loadedAt >= prev.loadedAt) snapshotsByDb.set(dbName, snap);
       return snap;
     })
     .finally(() => {
-      if (inflight?.promise === promise) inflight = null;
+      const cur = inflightByDb.get(dbName);
+      if (cur?.promise === promise) inflightByDb.delete(dbName);
     });
-  inflight = { generation: gen, promise };
+  inflightByDb.set(dbName, { generation: gen, promise });
   return promise;
 }
 
-async function getSnapshot(pool: Pool): Promise<{ snap: Snapshot; source: 'cache' | 'loaded' }> {
+async function getSnapshot(
+  pool: Pool,
+  precomputed?: { dbName: string; fp: string }
+): Promise<{ snap: Snapshot; source: 'cache' | 'loaded' }> {
   lastUsedAt = Date.now();
-  const fingerprint = await readFingerprint(pool);
+  const { dbName, fp: fingerprint } = precomputed ?? (await readFingerprint(pool));
   const now = Date.now();
+  const cached = snapshotsByDb.get(dbName);
   if (
-    cache &&
-    cache.generation === generation &&
-    cache.fingerprint === fingerprint &&
-    cache.loanPattern === getLoanNumberRegex().source &&
-    now - cache.loadedAt < MAX_AGE_MS
+    cached &&
+    cached.generation === generation &&
+    cached.fingerprint === fingerprint &&
+    cached.loanPattern === getLoanNumberRegex().source &&
+    now - cached.loadedAt < MAX_AGE_MS
   ) {
-    if (now - cache.loadedAt > REFRESH_AFTER_MS) {
-      startLoad(pool, fingerprint).catch((err) => console.error('[DrawListSnapshot] background refresh failed:', err));
+    if (now - cached.loadedAt > REFRESH_AFTER_MS) {
+      startLoad(pool, dbName, fingerprint).catch((err) => console.error('[DrawListSnapshot] background refresh failed:', err));
     }
-    return { snap: cache, source: 'cache' };
+    return { snap: cached, source: 'cache' };
   }
-  return { snap: await startLoad(pool, fingerprint), source: 'loaded' };
+  return { snap: await startLoad(pool, dbName, fingerprint), source: 'loaded' };
 }
 
 /** Request-scoped memo for repeated identical reads (isDiamond1Zsm / rules per location). */
@@ -426,13 +500,52 @@ export async function loadWorkflowScopesFromSnapshot(rawPool: Pool, zsmId: numbe
   timings.conflicts_ms = Date.now() - t1;
 
   // --- Previous-winner rule (notPreviousWinnerSql), evaluated once per row and cached for this request ---
+  const isPreviousWinner = buildPrevWinnerPredicate(snap, winnerCustomers, winnerCoupons, excludedLoans);
+
+  // --- Per scope counts. DISTINCT via "last stamped by scope #k" arrays (no per-scope Sets). ---
+  const t2 = Date.now();
+  const aggByLevel = computeScopeAggregatesForLevels(
+    snap,
+    levels.length,
+    membership.map((m: any) => m[0] || []),
+    isPreviousWinner,
+    conflictLoans
+  );
+  timings.counts_ms = Date.now() - t2;
+
+  const ta = Date.now();
+  const perLevel = await Promise.all(
+    levels.map((lvl, li) => assembleDrawScopes(pool, lvl, zsmId, aggByLevel[li].countsByScope, aggByLevel[li].builtByScope))
+  );
+  timings.assemble_ms = Date.now() - ta;
+
+  // --- Unmapped retailers: attach assigned-coupon counts from the snapshot ---
+  const unmappedWithCounts = (unmappedRows || [])
+    .map((r: any) => {
+      const count = snap.assignedCouponsByRetailer.get(Number(r.retailer_id)) || 0;
+      return { ...r, assigned_coupons_count: count, total_retailer_coupons: count };
+    })
+    .filter((r: any) => r.assigned_coupons_count > 0)
+    .sort((a: any, b: any) => b.assigned_coupons_count - a.assigned_coupons_count || Number(a.retailer_id) - Number(b.retailer_id));
+  const unmapped = mapUnmappedRetailerRows(unmappedWithCounts, zsmId);
+  timings.total_ms = Date.now() - t0;
+
+  return { BSM: perLevel[0], ASM: perLevel[1], RSM: perLevel[2], ZSM: perLevel[3], unmapped, timings };
+}
+
+function buildPrevWinnerPredicate(
+  snap: Snapshot,
+  winnerCustomers: any[],
+  winnerCoupons: any[],
+  excludedLoans: any[]
+): (i: number) => boolean {
   const winnerCustomerSet = new Set<number>((winnerCustomers || []).map((r: any) => Number(r.customer_id)));
   const winnerCouponSet = new Set<string>((winnerCoupons || []).map((r: any) => ciKey(String(r.coupon_id))));
   const excludedLoanSet = new Set<string>(
     (excludedLoans || []).map((r: any) => ciKey(String(Object.values(r)[0] ?? ''))).filter((k: string) => k !== '')
   );
   const prevFlag = new Int8Array(snap.n).fill(-1);
-  const isPreviousWinner = (i: number): boolean => {
+  return (i: number): boolean => {
     let f = prevFlag[i];
     if (f === -1) {
       const cid = snap.customerRaw[i];
@@ -447,9 +560,15 @@ export async function loadWorkflowScopesFromSnapshot(rawPool: Pool, zsmId: numbe
     }
     return f === 1;
   };
+}
 
-  // --- Per scope counts. DISTINCT via "last stamped by scope #k" arrays (no per-scope Sets). ---
-  const t2 = Date.now();
+function computeScopeAggregatesForLevels(
+  snap: Snapshot,
+  levelCount: number,
+  membershipRowsByLevel: any[][],
+  isPreviousWinner: (i: number) => boolean,
+  conflictLoans: Uint8Array
+): { countsByScope: Map<number, any>; builtByScope: Map<number, PoolSummary> }[] {
   const couponStamp = new Int32Array(snap.counts.coupons);
   const customerStamp = new Int32Array(snap.counts.customers);
   const missingCustomerStamp = new Int32Array(snap.counts.customers);
@@ -457,11 +576,10 @@ export async function loadWorkflowScopesFromSnapshot(rawPool: Pool, zsmId: numbe
   const loanStamp = new Int32Array(snap.loanKeys.length);
   let stamp = 0;
 
-  const perLevel: any[][] = [];
-  let assembleMs = 0;
-  for (let li = 0; li < levels.length; li++) {
+  const out: { countsByScope: Map<number, any>; builtByScope: Map<number, PoolSummary> }[] = [];
+  for (let li = 0; li < levelCount; li++) {
     const retailersOfScope = new Map<number, Set<number>>();
-    for (const r of membership[li][0] || []) {
+    for (const r of membershipRowsByLevel[li] || []) {
       const sid = Number(r.scope_id || 0);
       if (!sid) continue;
       let set = retailersOfScope.get(sid);
@@ -495,7 +613,6 @@ export async function loadWorkflowScopesFromSnapshot(rawPool: Pool, zsmId: numbe
             if (le >= 0 && prevLoanStamp[le] !== stamp) { prevLoanStamp[le] = stamp; prevLoans++; }
             continue;
           }
-          // Pool row (buildLoanEntries input)
           poolRows++;
           const l = snap.loan[i];
           if (l < 0) {
@@ -530,23 +647,189 @@ export async function loadWorkflowScopesFromSnapshot(rawPool: Pool, zsmId: numbe
         });
       }
     }
-    const ta = Date.now();
-    perLevel.push(await assembleDrawScopes(pool, levels[li], zsmId, countsByScope, builtByScope));
-    assembleMs += Date.now() - ta;
+    out.push({ countsByScope, builtByScope });
   }
-  timings.counts_ms = Date.now() - t2 - assembleMs;
-  timings.assemble_ms = assembleMs;
+  return out;
+}
 
-  // --- Unmapped retailers: attach assigned-coupon counts from the snapshot ---
-  const unmappedWithCounts = (unmappedRows || [])
-    .map((r: any) => {
-      const count = snap.assignedCouponsByRetailer.get(Number(r.retailer_id)) || 0;
-      return { ...r, assigned_coupons_count: count, total_retailer_coupons: count };
+async function loadCampaignGateEligibility(
+  rawPool: Pool,
+  dbName: string,
+  snapFp: string,
+  gateFp: string,
+  gen: number
+): Promise<GateCacheEntry> {
+  const pool = memoPool(rawPool);
+  const [
+    { snap },
+    zsms,
+    [retailerRows],
+    [winnerCustomers],
+    [winnerCoupons],
+    [excludedLoans],
+    [invRows],
+    [locRows],
+    [upperUsers],
+  ]: any = await Promise.all([
+    getSnapshot(rawPool, { dbName, fp: snapFp }),
+    getActiveZsms(rawPool),
+    rawPool.query('SELECT id, location_id, bsm_id FROM retailers ORDER BY id'),
+    rawPool.query('SELECT DISTINCT customer_id FROM winners WHERE customer_id IS NOT NULL'),
+    rawPool.query('SELECT DISTINCT coupon_id FROM winners WHERE coupon_id IS NOT NULL'),
+    rawPool.query(`SELECT * FROM (${EXCLUDED_WINNER_LOANS_SQL}) AS ex_set`),
+    rawPool.query('SELECT zsm_id, prize_id, allocated_quantity FROM zsm_prize_inventory'),
+    rawPool.query('SELECT id AS location_id, zsm_id FROM locations ORDER BY display_order ASC, location_name ASC'),
+    rawPool.query(
+      `SELECT hu.id AS scope_id, zsm.id AS zsm_id, hu.role
+         FROM hierarchy_users hu
+         JOIN hierarchy_users zsm ON zsm.role = 'ZSM' AND hu.path LIKE CONCAT(zsm.path, '%')
+        WHERE hu.role IN ('ASM', 'RSM') AND hu.status = 'Active'
+        ORDER BY hu.name ASC`
+    ),
+  ]);
+
+  const retailerById = new Map<number, { location_id: any; bsm_id: any }>();
+  for (const r of retailerRows || []) retailerById.set(Number(r.id), { location_id: r.location_id, bsm_id: r.bsm_id });
+  const retailerKey = (retailerRows || []).map((r: any) => `${r.id}:${r.location_id}:${r.bsm_id}`).join(',');
+  const conflictLoans = conflictLoansFor(snap, retailerById, retailerKey);
+  const isPreviousWinner = buildPrevWinnerPredicate(snap, winnerCustomers, winnerCoupons, excludedLoans);
+
+  const allocByZsm = new Map<number, Map<number, number>>();
+  for (const r of invRows || []) {
+    const zid = Number(r.zsm_id);
+    let m = allocByZsm.get(zid);
+    if (!m) allocByZsm.set(zid, (m = new Map()));
+    m.set(Number(r.prize_id), Number(r.allocated_quantity || 0));
+  }
+  const locsByZsm = new Map<number, number[]>();
+  for (const l of locRows || []) {
+    const zid = Number(l.zsm_id);
+    let arr = locsByZsm.get(zid);
+    if (!arr) locsByZsm.set(zid, (arr = []));
+    arr.push(Number(l.location_id));
+  }
+  const upperByZsmRole = new Map<string, number[]>();
+  for (const u of upperUsers || []) {
+    const key = `${Number(u.zsm_id)}:${String(u.role)}`;
+    let arr = upperByZsmRole.get(key);
+    if (!arr) upperByZsmRole.set(key, (arr = []));
+    arr.push(Number(u.scope_id));
+  }
+
+  const perZsm = await Promise.all(
+    zsms.map(async (z: any) => {
+      const zsmId = Number(z.id);
+      const zsmName = String(z.name || z.full_name || `ZSM ${zsmId}`);
+      const [isDiamond1, bsmRules, asmRules, rsmRules, ...mem]: any = await Promise.all([
+        isDiamond1Zsm(pool, zsmId),
+        getZsmDrawRules(pool, zsmId, 'BSM'),
+        getZsmDrawRules(pool, zsmId, 'ASM'),
+        getZsmDrawRules(pool, zsmId, 'RSM'),
+        ...GATE_LEVELS.map((lvl) => {
+          const cond = buildScopeCondition(lvl, null, zsmId);
+          return rawPool.query(
+            `SELECT DISTINCT r.id AS retailer_id, ${cond.scopeGroupExpr} AS scope_id
+               FROM retailers r
+               ${cond.joinSql}
+              WHERE ${cond.whereSql}`,
+            cond.params
+          );
+        }),
+      ]);
+
+      const agg = computeScopeAggregatesForLevels(
+        snap,
+        GATE_LEVELS.length,
+        mem.map((m: any) => m[0] || []),
+        isPreviousWinner,
+        conflictLoans
+      );
+      const allocatedByPrize = allocByZsm.get(zsmId) || new Map<number, number>();
+
+      const bsmScopes: ScopeGateEligibility[] = (locsByZsm.get(zsmId) || []).map((locId) => {
+        const issued = Number(agg[0].countsByScope.get(locId)?.issued_coupons || 0);
+        const eligibleCustomers = agg[0].builtByScope.get(locId)?.eligible_entries || 0;
+        return {
+          scope_id: locId,
+          ...evalBsmBaseEligibility(issued, eligibleCustomers, bsmRules, isDiamond1, allocatedByPrize),
+        };
+      });
+      const mapUpper = (lvl: 'ASM' | 'RSM', li: number, rule: any): ScopeGateEligibility[] =>
+        (upperByZsmRole.get(`${zsmId}:${lvl}`) || []).map((sid) => ({
+          scope_id: sid,
+          ...evalUpperBaseEligibility(lvl, agg[li].builtByScope.get(sid)?.eligible_entries || 0, rule, allocatedByPrize),
+        }));
+
+      return {
+        zsmId,
+        zsmName,
+        BSM: bsmScopes,
+        ASM: mapUpper('ASM', 1, asmRules[0] || null),
+        RSM: mapUpper('RSM', 2, rsmRules[0] || null),
+      };
     })
-    .filter((r: any) => r.assigned_coupons_count > 0)
-    .sort((a: any, b: any) => b.assigned_coupons_count - a.assigned_coupons_count || Number(a.retailer_id) - Number(b.retailer_id));
-  const unmapped = mapUnmappedRetailerRows(unmappedWithCounts, zsmId);
-  timings.total_ms = Date.now() - t0;
+  );
 
-  return { BSM: perLevel[0], ASM: perLevel[1], RSM: perLevel[2], ZSM: perLevel[3], unmapped, timings };
+  return {
+    byLevel: {
+      BSM: perZsm.map((z) => ({ zsm_id: z.zsmId, zsm_name: z.zsmName, scopes: z.BSM })),
+      ASM: perZsm.map((z) => ({ zsm_id: z.zsmId, zsm_name: z.zsmName, scopes: z.ASM })),
+      RSM: perZsm.map((z) => ({ zsm_id: z.zsmId, zsm_name: z.zsmName, scopes: z.RSM })),
+    },
+    dbName,
+    fingerprint: gateFp,
+    generation: gen,
+    loanPattern: getLoanNumberRegex().source,
+    loadedAt: Date.now(),
+  };
+}
+
+/**
+ * Returns campaign-wide base scope eligibility (without draw_batches status) across all active ZSMs
+ * for assertLevelUnlocked(). Cached in memory and keyed to the DB fingerprint + generation.
+ */
+export async function getCampaignGateEligibility(
+  rawPool: Pool,
+  levels: DrawLevel[]
+): Promise<Partial<Record<DrawLevel, CampaignLevelGateData[]>>> {
+  lastUsedAt = Date.now();
+  const { dbName, snapFp, gateFp } = await readGateFingerprint(rawPool);
+  const now = Date.now();
+  const pattern = getLoanNumberRegex().source;
+  const cached = gateCacheByDb.get(dbName);
+  let entry: GateCacheEntry;
+  if (
+    cached &&
+    cached.generation === generation &&
+    cached.fingerprint === gateFp &&
+    cached.loanPattern === pattern &&
+    now - cached.loadedAt < MAX_AGE_MS
+  ) {
+    entry = cached;
+  } else {
+    const gen = generation;
+    const inflight = gateInflightByDb.get(dbName);
+    if (inflight && inflight.generation === gen) {
+      entry = await inflight.promise;
+    } else {
+      const promise = loadCampaignGateEligibility(rawPool, dbName, snapFp, gateFp, gen)
+        .then((res) => {
+          const prev = gateCacheByDb.get(dbName);
+          if (!prev || res.loadedAt >= prev.loadedAt) gateCacheByDb.set(dbName, res);
+          return res;
+        })
+        .finally(() => {
+          const cur = gateInflightByDb.get(dbName);
+          if (cur?.promise === promise) gateInflightByDb.delete(dbName);
+        });
+      gateInflightByDb.set(dbName, { generation: gen, promise });
+      entry = await promise;
+    }
+  }
+
+  const out: Partial<Record<DrawLevel, CampaignLevelGateData[]>> = {};
+  for (const lvl of levels) {
+    if (lvl === 'BSM' || lvl === 'ASM' || lvl === 'RSM') out[lvl] = entry.byLevel[lvl];
+  }
+  return out;
 }

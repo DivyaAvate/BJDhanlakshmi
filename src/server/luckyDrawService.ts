@@ -39,6 +39,7 @@ import {
 } from './drawPool';
 import { maskMobile } from '../utils/maskMobile';
 import { maskWheelSegments } from '../utils/maskLoanNumber';
+import { getCampaignGateEligibility } from './drawListSnapshot';
 
 export {
   verifyTestEnvironmentSafety,
@@ -831,6 +832,72 @@ export async function getZsmDrawRules(
   });
 }
 
+/** Pure BSM rule matcher (exact match to resolveApplicableRule for tierLevel='BSM'). */
+export function resolveBsmRuleSync(
+  rules: ZsmRule[],
+  couponCount: number,
+  isDiamond1: boolean
+): { isEligible: boolean; lockReason: string | null; rule: ZsmRule | null } {
+  if (rules.length === 0) {
+    return {
+      isEligible: false,
+      lockReason: 'No draw rules configured for this ZSM',
+      rule: null
+    };
+  }
+
+  // Initial eligibility threshold for BSM draw is based on the first configured rule (e.g. 250 coupons for both ZSM1 and ZSM2)
+  const minRequired = rules[0]?.min_coupons || 250;
+  if (couponCount < minRequired) {
+    const lockMsg = minRequired > 250
+      ? `Draw locked — ${minRequired.toLocaleString('en-IN')} issued coupons required for this ZSM`
+      : 'Draw locked — 250 issued coupons required';
+    return {
+      isEligible: false,
+      lockReason: lockMsg,
+      rule: null
+    };
+  }
+
+  // Find highest matching threshold where couponCount >= min_coupons
+  let matchedRule: ZsmRule | null = null;
+  for (const rule of rules) {
+    if (couponCount >= rule.min_coupons) {
+      if (rule.max_coupons === null || couponCount <= rule.max_coupons) {
+        matchedRule = rule;
+        break;
+      } else {
+        // Keep best match if falls in open upper tier
+        matchedRule = rule;
+      }
+    }
+  }
+
+  if (!matchedRule || !matchedRule.total_gifts || matchedRule.total_gifts <= 0) {
+    return {
+      isEligible: false,
+      lockReason: minRequired > 250
+        ? `Draw locked — ${minRequired.toLocaleString('en-IN')} issued coupons required for this ZSM`
+        : 'Draw locked — 250 issued coupons required',
+      rule: null
+    };
+  }
+
+  // Enforce Diamond1 (ZSM 2) rule: Maximum 141 gifts at the 2,000-coupon threshold
+  // Issuing 2,000, 2,500, 4,000 or more coupons must NEVER exceed 141 gifts.
+  if (isDiamond1) {
+    matchedRule = {
+      ...matchedRule,
+      total_gifts: Math.min(matchedRule.total_gifts, 141),
+      gift_breakdown: Array.isArray(matchedRule.gift_breakdown)
+        ? capGiftBreakdown(matchedRule.gift_breakdown, 141)
+        : matchedRule.gift_breakdown
+    };
+  }
+
+  return { isEligible: true, lockReason: null, rule: matchedRule };
+}
+
 /**
  * Resolves the applicable rule for a location/scope based on actual issued coupons.
  */
@@ -844,76 +911,7 @@ export async function resolveApplicableRule(
   if (tierLevel === 'BSM') {
     const isDiamond1 = await isDiamond1Zsm(pool, zsmId);
     const rules = preloadedRules || await getZsmDrawRules(pool, zsmId, 'BSM');
-    if (rules.length === 0) {
-      return {
-        isEligible: false,
-        lockReason: 'No draw rules configured for this ZSM',
-        rule: null
-      };
-    }
-
-    // Initial eligibility threshold for BSM draw is based on the first configured rule (e.g. 250 coupons for both ZSM1 and ZSM2)
-    const minRequired = rules[0]?.min_coupons || 250;
-    if (couponCount < minRequired) {
-      const lockMsg = minRequired > 250
-        ? `Draw locked — ${minRequired.toLocaleString('en-IN')} issued coupons required for this ZSM`
-        : 'Draw locked — 250 issued coupons required';
-      return {
-        isEligible: false,
-        lockReason: lockMsg,
-        rule: null
-      };
-    }
-
-    // Find highest matching threshold where couponCount >= min_coupons
-    let matchedRule: ZsmRule | null = null;
-    for (const rule of rules) {
-      if (couponCount >= rule.min_coupons) {
-        if (rule.max_coupons === null || couponCount <= rule.max_coupons) {
-          matchedRule = rule;
-          break;
-        } else {
-          // Keep best match if falls in open upper tier
-          matchedRule = rule;
-        }
-      }
-    }
-
-    if (!matchedRule || !matchedRule.total_gifts || matchedRule.total_gifts <= 0) {
-      return {
-        isEligible: false,
-        lockReason: minRequired > 250
-          ? `Draw locked — ${minRequired.toLocaleString('en-IN')} issued coupons required for this ZSM`
-          : 'Draw locked — 250 issued coupons required',
-        rule: null
-      };
-    }
-
-    // Enforce Diamond1 (ZSM 2) rule: Maximum 141 gifts at the 2,000-coupon threshold
-    // Issuing 2,000, 2,500, 4,000 or more coupons must NEVER exceed 141 gifts.
-    if (isDiamond1) {
-      matchedRule = {
-        ...matchedRule,
-        total_gifts: Math.min(matchedRule.total_gifts, 141)
-      };
-      if (Array.isArray(matchedRule.gift_breakdown)) {
-        let sum = 0;
-        const capped = [];
-        for (const g of matchedRule.gift_breakdown) {
-          const qty = Number(g.quantity || 0);
-          if (sum + qty <= 141) {
-            capped.push(g);
-            sum += qty;
-          } else if (sum < 141) {
-            capped.push({ ...g, quantity: 141 - sum });
-            sum = 141;
-          }
-        }
-        matchedRule.gift_breakdown = capped;
-      }
-    }
-
-    return { isEligible: true, lockReason: null, rule: matchedRule };
+    return resolveBsmRuleSync(rules, couponCount, isDiamond1);
   }
 
   // ASM, RSM, ZSM levels
@@ -1352,7 +1350,7 @@ export function mapUnmappedRetailerRows(
 /**
  * Lists all draw scopes for a given draw level and ZSM.
  */
-const isBatchFullyCompleted = (b: any): boolean =>
+export const isBatchFullyCompleted = (b: any): boolean =>
   Boolean(
     b &&
       String(b.status || '').toUpperCase() === 'COMPLETED' &&
@@ -1382,7 +1380,7 @@ export function capGiftBreakdown(breakdown: GiftItem[], cap: number): GiftItem[]
  * zsm_prize_inventory row with allocated_quantity > 0 for the scope's ZSM. Such a scope stays pending
  * (it blocks the next level) and is reported as "allocation missing".
  */
-function allocationCheck(
+export function allocationCheck(
   needsDraw: boolean,
   breakdown: GiftItem[],
   allocatedByPrize: Map<number, number>
@@ -1392,6 +1390,46 @@ function allocationCheck(
     .filter((g) => Number(g.quantity || 0) > 0 && !(Number(allocatedByPrize.get(Number(g.prize_id)) || 0) > 0))
     .map((g) => String(g.name || `Prize #${g.prize_id}`));
   return { missing: missingPrizes.length > 0, missingPrizes };
+}
+
+export const UPPER_LEVEL_FALLBACKS: Record<Exclude<DrawLevel, 'BSM'>, { condition: string; gifts: number }> = {
+  ASM: { condition: 'ASM Gold Draw (Honda Activa)', gifts: 1 },
+  RSM: { condition: 'RSM Platinum Draw (Alto Car)', gifts: 1 },
+  ZSM: { condition: 'ZSM Diamond Draw (117 Prizes)', gifts: 117 },
+};
+
+/** Base BSM eligibility + allocation status (independent of draw_batches). Shared by assembleDrawScopes and gate cache. */
+export function evalBsmBaseEligibility(
+  issued: number,
+  eligibleCustomers: number,
+  bsmRules: ZsmRule[],
+  isDiamond1: boolean,
+  allocatedByPrize: Map<number, number>
+): { base_eligible: boolean; alloc_missing_if_pending: boolean } {
+  const minRequired = bsmRules[0]?.min_coupons || 250;
+  const ruleCheck = resolveBsmRuleSync(bsmRules, issued, isDiamond1);
+  const totalGifts = isDiamond1 ? Math.min(ruleCheck.rule?.total_gifts || 0, 141) : (ruleCheck.rule?.total_gifts || 0);
+  const breakdown = isDiamond1 ? capGiftBreakdown(ruleCheck.rule?.gift_breakdown || [], 141) : (ruleCheck.rule?.gift_breakdown || []);
+  const base_eligible =
+    ruleCheck.isEligible &&
+    issued >= minRequired &&
+    eligibleCustomers > 0 &&
+    !(totalGifts > 0 && eligibleCustomers < totalGifts);
+  const alloc_missing_if_pending = allocationCheck(true, breakdown, allocatedByPrize).missing;
+  return { base_eligible, alloc_missing_if_pending };
+}
+
+/** Base ASM/RSM/ZSM eligibility + allocation status (independent of draw_batches). */
+export function evalUpperBaseEligibility(
+  drawLevel: Exclude<DrawLevel, 'BSM'>,
+  eligible: number,
+  levelRule: ZsmRule | null,
+  allocatedByPrize: Map<number, number>
+): { base_eligible: boolean; alloc_missing_if_pending: boolean } {
+  const requiredGifts = Number(levelRule?.total_gifts || UPPER_LEVEL_FALLBACKS[drawLevel].gifts);
+  const base_eligible = Boolean(levelRule) && eligible > 0 && eligible >= requiredGifts;
+  const alloc_missing_if_pending = allocationCheck(true, levelRule?.gift_breakdown || [], allocatedByPrize).missing;
+  return { base_eligible, alloc_missing_if_pending };
 }
 
 /** A scope that must still be drawn: eligible (or a batch is open) and not fully completed. */
@@ -1422,6 +1460,21 @@ export interface CampaignLevelProgress {
   label: string;
 }
 
+function buildCampaignLevelProgress(level: DrawLevel, by_zsm: ZsmLevelProgress[]): CampaignLevelProgress {
+  const sum = (k: keyof ZsmLevelProgress) => by_zsm.reduce((a, z) => a + Number(z[k] || 0), 0);
+  const total = sum('total');
+  const completed = sum('completed');
+  return {
+    level,
+    total,
+    completed,
+    pending: sum('pending'),
+    allocation_missing: sum('allocation_missing'),
+    by_zsm,
+    label: `${level}: ${completed}/${total} completed (${by_zsm.map((z) => `${z.zsm_id}: ${z.completed}/${z.total}`).join(', ')})`,
+  };
+}
+
 /** Campaign-wide progress of one level from the per-ZSM scope lists. */
 export function summarizeCampaignLevel(
   level: DrawLevel,
@@ -1439,18 +1492,7 @@ export function summarizeCampaignLevel(
       allocation_missing: pendingScopes.filter((s: any) => s.allocation_missing).length,
     };
   });
-  const sum = (k: keyof ZsmLevelProgress) => by_zsm.reduce((a, z) => a + Number(z[k] || 0), 0);
-  const total = sum('total');
-  const completed = sum('completed');
-  return {
-    level,
-    total,
-    completed,
-    pending: sum('pending'),
-    allocation_missing: sum('allocation_missing'),
-    by_zsm,
-    label: `${level}: ${completed}/${total} completed (${by_zsm.map((z) => `${z.zsm_id}: ${z.completed}/${z.total}`).join(', ')})`,
-  };
+  return buildCampaignLevelProgress(level, by_zsm);
 }
 
 const LEVEL_ORDER: DrawLevel[] = ['BSM', 'ASM', 'RSM', 'ZSM'];
@@ -1543,21 +1585,75 @@ export async function loadCampaignScopes(
  * Enforces the campaign-wide level order BSM -> ASM -> RSM -> ZSM across ALL active ZSMs:
  * a level unlocks only when every eligible scope of every previous level in every active ZSM is
  * fully completed. `_zsmId` (the ZSM being drawn) does not narrow the check.
+ *
+ * Uses cached scope eligibility from drawListSnapshot and ALWAYS reads draw_batches fresh
+ * (one small query) so a just-completed or just-reverted batch is never missed.
  */
 export async function assertLevelUnlocked(
   pool: Pool,
   drawLevel: DrawLevel,
   _zsmId?: number,
-  preloadedConflicts?: Map<string, GlobalLoanMapping>,
+  _preloadedConflicts?: Map<string, GlobalLoanMapping>,
   /** Tests only (fixture campaigns): restrict to these ZSM ids. Draw paths never pass it. */
   testOnlyZsmIds?: number[]
 ): Promise<void> {
   const targetIdx = LEVEL_ORDER.indexOf(drawLevel);
   if (targetIdx <= 0) return;
   const priorLevels = LEVEL_ORDER.slice(0, targetIdx);
-  const scopes = await loadCampaignScopes(pool, priorLevels, preloadedConflicts, testOnlyZsmIds);
+
+  const [gateByLevel, [batchRows]]: any = await Promise.all([
+    getCampaignGateEligibility(pool, priorLevels),
+    pool.query(
+      `SELECT zsm_id, draw_level, scope_id, status, total_winners_count, revealed_winners_count
+         FROM draw_batches
+        WHERE draw_level IN (?) AND status IN ('IN_PROGRESS', 'COMPLETED')
+        ORDER BY created_at DESC`,
+      [priorLevels]
+    ),
+  ]);
+
+  // Index latest IN_PROGRESS and COMPLETED batch per (zsm_id, draw_level, scope_id), mirroring assembleDrawScopes
+  const activeBatchMap = new Map<string, any>();
+  const completedBatchMap = new Map<string, any>();
+  for (const b of batchRows || []) {
+    if (!b.scope_id || !b.zsm_id) continue;
+    const key = `${Number(b.zsm_id)}:${String(b.draw_level)}:${Number(b.scope_id)}`;
+    if (b.status === 'IN_PROGRESS' && !activeBatchMap.has(key)) {
+      activeBatchMap.set(key, b);
+    } else if (b.status === 'COMPLETED' && !completedBatchMap.has(key)) {
+      completedBatchMap.set(key, b);
+    }
+  }
+
   const progress: Partial<Record<DrawLevel, CampaignLevelProgress>> = {};
-  for (const lvl of priorLevels) progress[lvl] = summarizeCampaignLevel(lvl, scopes[lvl] || []);
+  for (const lvl of priorLevels) {
+    const zsms = gateByLevel[lvl] || [];
+    const filtered = testOnlyZsmIds ? zsms.filter((z: any) => testOnlyZsmIds.includes(Number(z.zsm_id))) : zsms;
+    const by_zsm: ZsmLevelProgress[] = filtered.map((z: any) => {
+      let total = 0;
+      let completed = 0;
+      let pending = 0;
+      let allocation_missing = 0;
+      for (const s of z.scopes) {
+        const key = `${Number(z.zsm_id)}:${lvl}:${Number(s.scope_id)}`;
+        const activeBatch = activeBatchMap.get(key) || null;
+        const completedBatch = !activeBatch ? (completedBatchMap.get(key) || null) : null;
+        const isCompleted = isBatchFullyCompleted(completedBatch);
+        const isPending = !isCompleted && (Boolean(s.base_eligible) || Boolean(activeBatch));
+        if (!isCompleted && !isPending) continue;
+        total++;
+        if (isCompleted) {
+          completed++;
+        } else {
+          pending++;
+          if (s.alloc_missing_if_pending) allocation_missing++;
+        }
+      }
+      return { zsm_id: Number(z.zsm_id), zsm_name: z.zsm_name, total, completed, pending, allocation_missing };
+    });
+    progress[lvl] = buildCampaignLevelProgress(lvl, by_zsm);
+  }
+
   const reason = campaignLevelLockReason(drawLevel, progress);
   if (reason) throw new Error(`Progression Blocked: ${reason}`);
 }
