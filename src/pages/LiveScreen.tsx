@@ -22,6 +22,7 @@ import {
 import Confetti from '../components/draw/Confetti';
 import SpinWheel, { WheelSegment } from '../components/draw/SpinWheel';
 import { getSpinDurationMs } from '../utils/spinDuration';
+import { estimateClockOffsetMs, computeSpinTiming } from '../utils/spinSync';
 import GoldenAmbientParticles from '../components/draw/GoldenAmbientParticles';
 import '../styles/draw-tokens.css';
 import { maskMobile } from '../utils/maskMobile';
@@ -141,11 +142,22 @@ export default function LiveScreen() {
   const winAudioRef = useRef<HTMLAudioElement | null>(null);
   // Draw level of the current batch: drives the per-level spin duration (same constant as the operator screen)
   const [drawLevel, setDrawLevel] = useState<string>('');
+  // Clock synchronization & mid-spin catch-up
+  const clockOffsetRef = useRef<number>(0);
+  const [spinStartedAtLocalMs, setSpinStartedAtLocalMs] = useState<number | null>(null);
+  const lastSpinKeyRef = useRef<string>('');
   // Batches whose winner-reveal cheer already played (socket replays / re-renders must not replay it)
   const cheeredBatchIdsRef = useRef<Set<string>>(new Set());
   const currentBatchIdRef = useRef<string>('');
   const isSpinningRef = useRef<boolean>(false);
   const cursorTimerRef = useRef<any>(null);
+
+  const updateClockOffset = useCallback((serverTimeMs?: number | null, rttMs = 0) => {
+    const offset = estimateClockOffsetMs(serverTimeMs, Date.now(), rttMs);
+    if (offset !== null) {
+      clockOffsetRef.current = offset;
+    }
+  }, []);
 
   useEffect(() => {
     isSpinningRef.current = isSpinning;
@@ -282,7 +294,21 @@ export default function LiveScreen() {
     setAudioBlocked(false);
     setIsMuted(false);
     if (winAudioRef.current) {
-      winAudioRef.current.play().then(() => winAudioRef.current?.pause()).catch(() => {});
+      winAudioRef.current.play().then(() => {
+        winAudioRef.current?.pause();
+        if (winAudioRef.current) winAudioRef.current.currentTime = 0;
+      }).catch(() => {});
+    }
+    if (tickAudioRef.current) {
+      if (isSpinningRef.current) {
+        tickAudioRef.current.loop = true;
+        tickAudioRef.current.play().catch(() => {});
+      } else {
+        tickAudioRef.current.play().then(() => {
+          tickAudioRef.current?.pause();
+          if (tickAudioRef.current) tickAudioRef.current.currentTime = 0;
+        }).catch(() => {});
+      }
     }
   };
 
@@ -324,6 +350,7 @@ export default function LiveScreen() {
   const applyLiveBroadcastState = useCallback((state: any) => {
     if (!state) return;
 
+    if (state.serverTime) updateClockOffset(state.serverTime);
     if (state.batchId) setBatchId(state.batchId);
     if (state.drawLevel) setDrawLevel(String(state.drawLevel));
     if (state.scopeName) setScopeName(state.scopeName);
@@ -356,14 +383,38 @@ export default function LiveScreen() {
     }
 
     if (state.isBatchCompleted) {
+      setSpinStartedAtLocalMs(null);
       setIsBatchCompleted(true);
       setIsSpinning(false);
       setShowConfetti(true);
+      stopAudio(tickAudioRef.current);
+      playWinnerCheer(state.batchId);
     } else if (state.isSpinning) {
-      setIsSpinning(true);
+      const timing = computeSpinTiming({
+        spinStartedAt: state.spinStartedAt,
+        spinDurationMs: state.spinDurationMs,
+        drawLevel: state.drawLevel,
+        clockOffsetMs: clockOffsetRef.current,
+      });
+      const spinKey = `${state.batchId || ''}:${timing.spinStartedAt ?? ''}`;
+      if (lastSpinKeyRef.current !== spinKey) {
+        lastSpinKeyRef.current = spinKey;
+        if (state.batchId) lastProcessedDrawIdRef.current = state.batchId;
+        setSpinStartedAtLocalMs(timing.spinStartedAtLocalMs);
+        setIsSpinning(true);
+        setIsBatchCompleted(false);
+        if (!timing.hasLanded) {
+          playAudio(tickAudioRef.current, true);
+        }
+      }
+    } else {
+      lastSpinKeyRef.current = '';
+      setSpinStartedAtLocalMs(null);
+      setIsSpinning(false);
       setIsBatchCompleted(false);
+      stopAudio(tickAudioRef.current);
     }
-  }, []);
+  }, [playAudio, playWinnerCheer, stopAudio, updateClockOffset]);
 
   // Check active admin session on mount
   useEffect(() => {
@@ -459,7 +510,8 @@ export default function LiveScreen() {
       }
     });
 
-    // Fetch initial live state with Authorization Bearer
+    // Fetch initial live state with Authorization Bearer and calibrate server clock offset via RTT
+    const fetchStartedAt = Date.now();
     fetch('/api/draw/live-state', {
       headers: { Authorization: `Bearer ${adminToken}` }
     })
@@ -471,6 +523,10 @@ export default function LiveScreen() {
         return res.json();
       })
       .then((data) => {
+        const rtt = Math.max(0, Date.now() - fetchStartedAt);
+        if (data?.serverTime) {
+          updateClockOffset(data.serverTime, rtt);
+        }
         if (data?.success && data.liveState) {
           applyLiveBroadcastState(data.liveState);
         }
@@ -480,6 +536,10 @@ export default function LiveScreen() {
       });
 
     s.emit('REQUEST_LIVE_STATE');
+
+    s.on('SERVER_TIME', (data) => {
+      updateClockOffset(data?.serverTime);
+    });
 
     s.on('SYNC_LIVE_STATE', (data) => {
       applyLiveBroadcastState(data);
@@ -500,6 +560,8 @@ export default function LiveScreen() {
     });
 
     s.on('CLEAR_LIVE_SCREEN', () => {
+      lastSpinKeyRef.current = '';
+      setSpinStartedAtLocalMs(null);
       setCurrentWinners([]);
       setCurrentPrize(null);
       setWheelData(null);
@@ -519,6 +581,8 @@ export default function LiveScreen() {
 
     s.on('BATCH_DRAW_REVERTED', (data) => {
       console.log('[LiveScreen] Batch draw reverted:', data);
+      lastSpinKeyRef.current = '';
+      setSpinStartedAtLocalMs(null);
       setCurrentWinners([]);
       setCurrentPrize(null);
       setWheelData(null);
@@ -537,6 +601,10 @@ export default function LiveScreen() {
     });
 
     s.on('BATCH_DRAW_STARTED', (data) => {
+      updateClockOffset(data?.serverTime);
+      lastSpinKeyRef.current = '';
+      setSpinStartedAtLocalMs(null);
+      stopAudio(tickAudioRef.current);
       setCountdown(null);
       setShowConfetti(false);
       setShowWinnerOverlay(false);
@@ -572,9 +640,18 @@ export default function LiveScreen() {
 
     s.on('BATCH_SPIN_TRIGGERED', (data) => {
       if (data) {
-        if (data.batchId && data.batchId === lastProcessedDrawIdRef.current && isSpinningRef.current) {
+        updateClockOffset(data.serverTime);
+        const timing = computeSpinTiming({
+          spinStartedAt: data.spinStartedAt,
+          spinDurationMs: data.spinDurationMs,
+          drawLevel: data.drawLevel,
+          clockOffsetMs: clockOffsetRef.current,
+        });
+        const spinKey = `${data.batchId || ''}:${timing.spinStartedAt ?? ''}`;
+        if (data.batchId && spinKey === lastSpinKeyRef.current && (isSpinningRef.current || timing.hasLanded)) {
           return;
         }
+        lastSpinKeyRef.current = spinKey;
         if (data.batchId) {
           lastProcessedDrawIdRef.current = data.batchId;
           setBatchId(data.batchId);
@@ -607,13 +684,16 @@ export default function LiveScreen() {
             drawId: data.batchId,
           });
         }
+        setSpinStartedAtLocalMs(timing.spinStartedAtLocalMs);
+        setCurrentWinners([]);
+        setShowConfetti(false);
+        setShowWinnerOverlay(false);
+        setIsBatchCompleted(false);
+        setIsSpinning(true);
+        if (!timing.hasLanded) {
+          playAudio(tickAudioRef.current, true);
+        }
       }
-      setCurrentWinners([]);
-      setShowConfetti(false);
-      setShowWinnerOverlay(false);
-      setIsBatchCompleted(false);
-      setIsSpinning(true);
-      playAudio(tickAudioRef.current, true);
     });
 
     s.on('BATCH_WINNER_REVEALED', (data) => {
@@ -657,6 +737,7 @@ export default function LiveScreen() {
 
     s.on('BATCH_DRAW_COMPLETED', (data) => {
       setIsSpinning(false); // Stationary until BATCH_SPIN_TRIGGERED
+      setSpinStartedAtLocalMs(null);
       if (data.winners && Array.isArray(data.winners) && data.winners.length > 0) {
         setCurrentWinners(data.winners);
         setRevealedCount(data.winners.length);
@@ -735,6 +816,7 @@ export default function LiveScreen() {
     playAudio,
     playWinnerCheer,
     stopAudio,
+    updateClockOffset,
   ]);
 
   const displaySegments = useMemo(() => {
@@ -872,7 +954,7 @@ export default function LiveScreen() {
       }}
     >
       {/* Hidden Audio Elements */}
-      <audio ref={tickAudioRef} src="/tick.mp3" preload="auto" loop />
+      <audio ref={tickAudioRef} src="/assets/tick-tack.mp3" preload="auto" loop />
       <audio ref={winAudioRef} src="/cheer.mp3" preload="auto" />
 
       {/* Confetti Explosion Layer */}
@@ -903,11 +985,12 @@ export default function LiveScreen() {
       {/* Audio Permission Toast (if browser autoplay blocked) */}
       {audioBlocked && (
         <button
+          type="button"
           onClick={handleEnableAudio}
           className="fixed bottom-16 left-6 z-50 px-4 py-2 rounded-full bg-gradient-to-r from-[#D4AF37] to-[#F5D77F] text-[#1a0205] font-black text-xs shadow-2xl flex items-center gap-2 animate-bounce cursor-pointer border-2 border-white"
         >
           <Volume2 className="w-4 h-4 text-[#1a0205]" />
-          <span>TAP TO ENABLE EVENT AUDIO</span>
+          <span>Tap to enable sound</span>
         </button>
       )}
 
@@ -1052,6 +1135,7 @@ export default function LiveScreen() {
               prizeName={currentPrize?.name || 'Mahindra Thar 4×4'}
               size={wheelSize}
               spinDurationMs={getSpinDurationMs(drawLevel)}
+              spinStartedAtLocalMs={spinStartedAtLocalMs}
               showSpinButton={false}
               showSlotMachine={true}
               winningLoanNumber={winningLoanNumber}

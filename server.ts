@@ -29,6 +29,7 @@ import {
 } from "./src/server/customerValidationService";
 import { generateBulkCoupons } from "./src/server/bulkCouponService";
 import { levelLabel } from "./src/utils/levelLabels";
+import { getSpinDurationMs } from "./src/utils/spinDuration";
 import {
   formatISTDate,
   formatISTDateTime,
@@ -743,7 +744,7 @@ async function startServer() {
           );
         }
         const role = (decoded?.role || '').toLowerCase();
-        if (role !== 'admin') {
+        if (role !== 'admin' && role !== 'draw_operator') {
           return next(new Error('Forbidden: Admin access required'));
         }
         (socket as any).user = decoded;
@@ -755,12 +756,21 @@ async function startServer() {
   });
 
   io.on("connection", (socket) => {
+    socket.emit("SERVER_TIME", { serverTime: Date.now() });
     if (activeLiveBroadcastState) {
-      socket.emit("SYNC_LIVE_STATE", maskPhonesDeep(activeLiveBroadcastState));
+      socket.emit("SYNC_LIVE_STATE", {
+        ...maskPhonesDeep(activeLiveBroadcastState),
+        serverTime: Date.now()
+      });
     }
     socket.on("REQUEST_LIVE_STATE", () => {
       if (activeLiveBroadcastState) {
-        socket.emit("SYNC_LIVE_STATE", maskPhonesDeep(activeLiveBroadcastState));
+        socket.emit("SYNC_LIVE_STATE", {
+          ...maskPhonesDeep(activeLiveBroadcastState),
+          serverTime: Date.now()
+        });
+      } else {
+        socket.emit("SERVER_TIME", { serverTime: Date.now() });
       }
     });
   });
@@ -1406,11 +1416,13 @@ async function startServer() {
     });
   });
 
-  // Get Current Live Draw State for live-screen refresh / reconnect (phones masked)
-  app.get("/api/draw/live-state", authenticateToken, (_req, res) => {
+  // Get Current Live Draw State for live-screen & operator draw sync on refresh / reconnect (phones masked)
+  app.get("/api/draw/live-state", authenticateDrawWorkflowToken, (_req, res) => {
+    const serverTime = Date.now();
     res.json({
       success: true,
-      liveState: activeLiveBroadcastState ? maskPhonesDeep(activeLiveBroadcastState) : null
+      serverTime,
+      liveState: activeLiveBroadcastState ? { ...maskPhonesDeep(activeLiveBroadcastState), serverTime } : null
     });
   });
 
@@ -2032,12 +2044,19 @@ async function startServer() {
 
       // Emit socket event for live screen synchronization (phones masked)
       if (result.current_winner) {
+        const now = Date.now();
+        const resolvedScopeName = (result as any).scope_name || req.body.scopeName || '';
+        const resolvedBsmName = req.body.bsmName || null;
+        const resolvedPrizeName = result.current_winner?.prize_name || '';
+        const spinDurationMs = getSpinDurationMs(drawLevel);
         activeLiveBroadcastState = maskPhonesDeep({
           type: 'BATCH_STARTED',
           batchId: result.batch_id,
           drawLevel,
           scopeId,
-          scopeName: (result as any).scope_name || '',
+          scopeName: resolvedScopeName,
+          bsmName: resolvedBsmName,
+          prizeName: resolvedPrizeName,
           totalWinnersCount: result.total_winners_count,
           revealedCount: result.revealed_winners_count || 0,
           remainingCount: Math.max(0, result.total_winners_count - (result.revealed_winners_count || 0)),
@@ -2048,19 +2067,27 @@ async function startServer() {
           winningIndex: result.winning_index,
           isSpinning: false,
           isBatchCompleted: false,
-          updatedAt: Date.now()
+          spinStartedAt: null,
+          spinDurationMs,
+          updatedAt: now
         });
         io.emit('BATCH_DRAW_STARTED', maskPhonesDeep({
           batchId: result.batch_id,
           drawLevel,
           scopeId,
+          scopeName: resolvedScopeName,
+          bsmName: resolvedBsmName,
+          prizeName: resolvedPrizeName,
           totalWinnersCount: result.total_winners_count,
           revealedCount: result.revealed_winners_count || 0,
           remainingCount: Math.max(0, result.total_winners_count - (result.revealed_winners_count || 0)),
           currentWinner: result.current_winner,
           revealedWinners: result.revealed_winners || [],
           wheelSegments: result.wheel_segments,
-          winningIndex: result.winning_index
+          winningIndex: result.winning_index,
+          spinStartedAt: null,
+          spinDurationMs,
+          serverTime: now
         }));
       }
 
@@ -2213,16 +2240,21 @@ async function startServer() {
         console.error("POST /api/draw/batch/spin draw_level lookup failed:", err?.message || err);
       }
     }
+    const spinStartedAt = Date.now();
+    const spinDurationMs = getSpinDurationMs(drawLevel);
+    const serverTime = spinStartedAt;
     if (activeLiveBroadcastState) {
       activeLiveBroadcastState.isSpinning = true;
       if (drawLevel) activeLiveBroadcastState.drawLevel = drawLevel;
       activeLiveBroadcastState.isBatchCompleted = false;
+      activeLiveBroadcastState.spinStartedAt = spinStartedAt;
+      activeLiveBroadcastState.spinDurationMs = spinDurationMs;
       if (wheelSegments) activeLiveBroadcastState.wheelSegments = maskPhonesDeep(wheelSegments);
       if (typeof winningIndex === 'number') activeLiveBroadcastState.winningIndex = winningIndex;
       if (maskedFeatured) activeLiveBroadcastState.featuredWinner = maskedFeatured;
       if (scopeName) activeLiveBroadcastState.scopeName = scopeName;
       if (totalWinnersCount) activeLiveBroadcastState.totalWinnersCount = totalWinnersCount;
-      activeLiveBroadcastState.updatedAt = Date.now();
+      activeLiveBroadcastState.updatedAt = spinStartedAt;
     } else {
       activeLiveBroadcastState = maskPhonesDeep({
         type: 'BATCH_SPIN',
@@ -2239,7 +2271,9 @@ async function startServer() {
         remainingCount: totalWinnersCount,
         isSpinning: true,
         isBatchCompleted: false,
-        updatedAt: Date.now()
+        spinStartedAt,
+        spinDurationMs,
+        updatedAt: spinStartedAt
       });
     }
     io.emit('BATCH_SPIN_TRIGGERED', maskPhonesDeep({
@@ -2250,9 +2284,18 @@ async function startServer() {
       totalWinnersCount,
       wheelSegments,
       winningIndex,
-      featuredWinner: maskedFeatured
+      featuredWinner: maskedFeatured,
+      spinStartedAt,
+      spinDurationMs,
+      serverTime
     }));
-    res.json({ success: true, message: "Batch spin synchronized to live broadcast screen." });
+    res.json({
+      success: true,
+      spinStartedAt,
+      spinDurationMs,
+      serverTime,
+      message: "Batch spin synchronized to live broadcast screen."
+    });
   });
 
   // 5b-2. Synchronize Batch Completion / Winner Reveal to Live Stage
@@ -2285,25 +2328,50 @@ async function startServer() {
     }
     const resolvedWinners = maskPhonesDeep(winners || (featuredWinner ? [featuredWinner] : []));
     const maskedFeatured = featuredWinner ? maskPhonesDeep(featuredWinner) : (resolvedWinners[0] || null);
+    const now = Date.now();
+    const resolvedDrawLevel = activeLiveBroadcastState?.drawLevel || req.body.drawLevel || null;
     if (activeLiveBroadcastState) {
       activeLiveBroadcastState.isSpinning = false;
       activeLiveBroadcastState.isBatchCompleted = true;
+      activeLiveBroadcastState.spinStartedAt = null;
       if (winners) activeLiveBroadcastState.revealedWinners = resolvedWinners;
       if (maskedFeatured) activeLiveBroadcastState.featuredWinner = maskedFeatured;
-      activeLiveBroadcastState.updatedAt = Date.now();
+      activeLiveBroadcastState.updatedAt = now;
+    } else {
+      activeLiveBroadcastState = maskPhonesDeep({
+        type: 'BATCH_COMPLETED',
+        batchId,
+        drawLevel: resolvedDrawLevel,
+        scopeName,
+        scopeId,
+        totalWinnersCount: totalWinnersCount || resolvedWinners.length,
+        revealedCount: totalWinnersCount || resolvedWinners.length,
+        remainingCount: 0,
+        revealedWinners: resolvedWinners,
+        featuredWinner: maskedFeatured,
+        wheelSegments,
+        winningIndex,
+        isSpinning: false,
+        isBatchCompleted: true,
+        spinStartedAt: null,
+        updatedAt: now
+      });
     }
     io.emit('BATCH_DRAW_COMPLETED', maskPhonesDeep({
       batchId,
+      drawLevel: resolvedDrawLevel,
       scopeName,
       scopeId,
       totalWinnersCount: totalWinnersCount || resolvedWinners.length,
       winners: resolvedWinners,
       featuredWinner: maskedFeatured,
       wheelSegments,
-      winningIndex
+      winningIndex,
+      serverTime: now
     }));
     io.emit('BATCH_WINNER_REVEALED', maskPhonesDeep({
       batchId,
+      drawLevel: resolvedDrawLevel,
       scopeName,
       scopeId,
       revealedCount: totalWinnersCount || resolvedWinners.length,
@@ -2313,7 +2381,8 @@ async function startServer() {
       revealedWinners: resolvedWinners,
       wheelSegments,
       winningIndex,
-      isCompleted: true
+      isCompleted: true,
+      serverTime: now
     }));
     res.json({ success: true, message: "Batch completion synchronized to live broadcast screen." });
   });
@@ -2467,6 +2536,7 @@ async function startServer() {
       const result = await revertDrawBatch(pool, batchId, adminUserId, adminIp, reason);
 
       // Synchronize Live Screen and broadcast draw reverted
+      activeLiveBroadcastState = null;
       io.emit('BATCH_DRAW_REVERTED', {
         batchId: result.batch_id,
         drawLevel: result.draw_level,
@@ -2620,6 +2690,7 @@ async function startServer() {
           scopeName: b.scope_name
         });
       }
+      activeLiveBroadcastState = null;
       io.emit('CLEAR_LIVE_SCREEN');
 
       res.json(result);

@@ -2827,6 +2827,7 @@ export async function createDrawBatch(
   success: boolean;
   recovered: boolean;
   batch_id: string;
+  scope_name?: string | null;
   candidates_hash?: string | null;
   winners_hash?: string | null;
   algorithm_version?: string | null;
@@ -2914,6 +2915,7 @@ export async function createDrawBatch(
           success: true,
           recovered: true,
           batch_id: existing.batch_id,
+          scope_name: existing.scope_name,
           total_winners_count: existing.total_winners_count,
           revealed_winners_count: existing.revealed_winners_count,
           current_reveal_index: existing.revealed_winners_count,
@@ -2970,6 +2972,7 @@ export async function createDrawBatch(
         success: true,
         recovered: false,
         batch_id: batchId,
+        scope_name: preview.scope_name,
         candidates_hash: proof.candidates_hash,
         winners_hash: proof.winners_hash,
         algorithm_version: proof.algorithm_version,

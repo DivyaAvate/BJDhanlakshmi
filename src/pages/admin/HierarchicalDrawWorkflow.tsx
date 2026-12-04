@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { io, Socket } from 'socket.io-client';
 import {
   Trophy,
   CheckCircle2,
@@ -22,6 +23,7 @@ import {
 } from 'lucide-react';
 import SpinWheel, { WheelSegment } from '../../components/draw/SpinWheel';
 import { getSpinDurationMs } from '../../utils/spinDuration';
+import { estimateClockOffsetMs, computeSpinTiming } from '../../utils/spinSync';
 import '../../styles/draw-tokens.css';
 import Confetti from '../../components/draw/Confetti';
 import { levelLabel, levelPluralLabel } from '../../utils/levelLabels';
@@ -297,8 +299,54 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
   const drawExecutionLockRef = useRef<boolean>(false);
   const startBatchLockRef = useRef<boolean>(false);
 
+  // Multi-device live synchronization (controller vs follower + server-time spin catch-up)
+  const socketRef = useRef<Socket | null>(null);
+  const clockOffsetRef = useRef<number>(0);
+  const controllerBatchIdRef = useRef<string | null>(
+    typeof window !== 'undefined' ? sessionStorage.getItem('draw_controller_batch_id') : null
+  );
+  const [controllerBatchId, setControllerBatchId] = useState<string | null>(() =>
+    typeof window !== 'undefined' ? sessionStorage.getItem('draw_controller_batch_id') : null
+  );
+  const [activeRemoteDraw, setActiveRemoteDraw] = useState<{
+    batchId: string;
+    drawLevel: DrawLevel;
+    scopeId: number;
+    scopeName: string;
+    bsmName?: string | null;
+    isSpinning: boolean;
+    isBatchCompleted: boolean;
+  } | null>(null);
+  const [spinStartedAtLocalMs, setSpinStartedAtLocalMs] = useState<number | null>(null);
+  const lastSpinKeyRef = useRef<string>('');
+  const pendingRemoteCompletedRef = useRef<any | null>(null);
+  const stageRef = useRef<PresentationStage>('SELECTING_LOCATION');
+  const isSpinningRef = useRef<boolean>(false);
+  stageRef.current = stage;
+  isSpinningRef.current = isSpinning;
+
+  const setControllerOwner = useCallback((batchId: string | null) => {
+    controllerBatchIdRef.current = batchId;
+    setControllerBatchId(batchId);
+    if (typeof window !== 'undefined') {
+      if (batchId) {
+        sessionStorage.setItem('draw_controller_batch_id', batchId);
+      } else {
+        sessionStorage.removeItem('draw_controller_batch_id');
+      }
+    }
+  }, []);
+
+  const updateClockOffset = useCallback((serverTimeMs?: number | null, rttMs = 0) => {
+    const offset = estimateClockOffsetMs(serverTimeMs, Date.now(), rttMs);
+    if (offset !== null) {
+      clockOffsetRef.current = offset;
+    }
+  }, []);
+
   // Audio & Fullscreen
   const [isMuted, setIsMuted] = useState<boolean>(false);
+  const [audioBlocked, setAudioBlocked] = useState<boolean>(false);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const tickAudioRef = useRef<HTMLAudioElement | null>(null);
   const winAudioRef = useRef<HTMLAudioElement | null>(null);
@@ -347,7 +395,7 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
     return () => window.removeEventListener('resize', updateSize);
   }, [isTharPrize]);
 
-  // Preload the winner-reveal cheer so it starts exactly when the winners grid appears
+  // Preload BOTH spinning tick-tack sound and winner-reveal cheer on mount
   useEffect(() => {
     if (typeof Audio === 'undefined') return;
     if (!winAudioRef.current) {
@@ -356,15 +404,42 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
       audio.load();
       winAudioRef.current = audio;
     }
+    if (!tickAudioRef.current) {
+      const tick = new Audio('/assets/tick-tack.mp3');
+      tick.preload = 'auto';
+      tick.loop = true;
+      tick.load();
+      tickAudioRef.current = tick;
+    }
+    return () => {
+      if (tickAudioRef.current) {
+        tickAudioRef.current.pause();
+        tickAudioRef.current.currentTime = 0;
+      }
+      if (winAudioRef.current) {
+        winAudioRef.current.pause();
+        winAudioRef.current.currentTime = 0;
+      }
+    };
   }, []);
 
-  // Muting also silences a cheer that is already playing
-  useEffect(() => {
-    if (isMuted && winAudioRef.current) {
-      winAudioRef.current.pause();
-      winAudioRef.current.currentTime = 0;
+  const stopTickAudio = useCallback(() => {
+    if (tickAudioRef.current) {
+      tickAudioRef.current.pause();
+      tickAudioRef.current.currentTime = 0;
     }
-  }, [isMuted]);
+  }, []);
+
+  // Muting silences both spinning sound and winner cheer immediately
+  useEffect(() => {
+    if (isMuted) {
+      if (winAudioRef.current) {
+        winAudioRef.current.pause();
+        winAudioRef.current.currentTime = 0;
+      }
+      stopTickAudio();
+    }
+  }, [isMuted, stopTickAudio]);
 
   const playSound = useCallback(
     (type: 'tick' | 'win') => {
@@ -372,12 +447,18 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
       try {
         if (type === 'win') {
           if (!winAudioRef.current) winAudioRef.current = new Audio('/cheer.mp3');
+          winAudioRef.current.loop = false;
           winAudioRef.current.currentTime = 0;
-          winAudioRef.current.play().catch(() => { });
+          winAudioRef.current.play().catch(() => {
+            setAudioBlocked(true);
+          });
         } else if (type === 'tick') {
-          if (!tickAudioRef.current) tickAudioRef.current = new Audio('/sounds/tick.mp3');
+          if (!tickAudioRef.current) tickAudioRef.current = new Audio('/assets/tick-tack.mp3');
+          tickAudioRef.current.loop = true;
           tickAudioRef.current.currentTime = 0;
-          tickAudioRef.current.play().catch(() => { });
+          tickAudioRef.current.play().catch(() => {
+            setAudioBlocked(true);
+          });
         }
       } catch {
         // Ignore audio autoplay fallback
@@ -385,6 +466,28 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
     },
     [isMuted]
   );
+
+  const handleEnableAudio = () => {
+    setAudioBlocked(false);
+    setIsMuted(false);
+    if (winAudioRef.current) {
+      winAudioRef.current.play().then(() => {
+        winAudioRef.current?.pause();
+        if (winAudioRef.current) winAudioRef.current.currentTime = 0;
+      }).catch(() => {});
+    }
+    if (tickAudioRef.current) {
+      if (isSpinningRef.current) {
+        tickAudioRef.current.loop = true;
+        tickAudioRef.current.play().catch(() => {});
+      } else {
+        tickAudioRef.current.play().then(() => {
+          tickAudioRef.current?.pause();
+          if (tickAudioRef.current) tickAudioRef.current.currentTime = 0;
+        }).catch(() => {});
+      }
+    }
+  };
 
   /** Winner-reveal cheer: once per batch, respecting the mute button. */
   const playWinnerCheer = useCallback(
@@ -576,6 +679,16 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
     sessionStorage.removeItem('draw_access_verified');
     sessionStorage.removeItem('workflow_operator');
     sessionStorage.removeItem('draw_operator_token');
+    setControllerOwner(null);
+    setActiveRemoteDraw(null);
+    setSpinStartedAtLocalMs(null);
+    lastSpinKeyRef.current = '';
+    pendingRemoteCompletedRef.current = null;
+    stopTickAudio();
+    if (socketRef.current) {
+      socketRef.current.disconnect();
+      socketRef.current = null;
+    }
     initialFetchDoneRef.current = false;
     drawExecutionLockRef.current = false;
     setOperator(null);
@@ -591,6 +704,363 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
     statusRequestSeqRef.current++; // drop any status response still in flight
     setStatusRefreshing(false);
   };
+
+  // --- SYNC REMOTE DRAW ACROSS DEVICES VIA SOCKET.IO + SERVER TIME ---
+  const clearToLocationList = useCallback((refreshStatus = true) => {
+    stopTickAudio();
+    setControllerOwner(null);
+    setActiveRemoteDraw(null);
+    setSpinStartedAtLocalMs(null);
+    lastSpinKeyRef.current = '';
+    pendingRemoteCompletedRef.current = null;
+    drawExecutionLockRef.current = false;
+    setIsSpinning(false);
+    setIsFinalizingDraw(false);
+    setShowConfetti(false);
+    setActiveScope(null);
+    setActiveBatch(null);
+    setPrizesList([]);
+    setWheelSegments(DEFAULT_SEGMENTS);
+    setWinningIndex(0);
+    setErrorMessage('');
+    setStage('SELECTING_LOCATION');
+    setShowLocationPopup(true);
+    if (refreshStatus) {
+      void fetchStatus(true, false, true);
+    }
+  }, [fetchStatus, setControllerOwner, stopTickAudio]);
+
+  const applyRemoteCompleted = useCallback((data: any) => {
+    if (!data) return;
+    if (data.serverTime) updateClockOffset(data.serverTime);
+    stopTickAudio();
+    setIsSpinning(false);
+    setIsFinalizingDraw(false);
+    setSpinStartedAtLocalMs(null);
+    pendingRemoteCompletedRef.current = null;
+
+    const lvlRaw = String(data.drawLevel || activeScope?.drawLevel || activeLevel || 'BSM').toUpperCase();
+    const resolvedLevel: DrawLevel = (['BSM', 'ASM', 'RSM', 'ZSM'].includes(lvlRaw) ? lvlRaw : 'BSM') as DrawLevel;
+    const winners = Array.isArray(data.winners)
+      ? data.winners
+      : Array.isArray(data.revealedWinners)
+        ? data.revealedWinners
+        : [];
+    const totalCount = Number(data.totalWinnersCount || winners.length || 0);
+    const scopeName = data.scopeName || activeScope?.scopeName || 'Lucky Draw';
+    const scopeId = Number(data.scopeId || activeScope?.scopeId || 0);
+
+    setActiveRemoteDraw((prev) =>
+      data.batchId
+        ? {
+            batchId: data.batchId,
+            drawLevel: resolvedLevel,
+            scopeId,
+            scopeName,
+            bsmName: data.bsmName || prev?.bsmName || null,
+            isSpinning: false,
+            isBatchCompleted: true
+          }
+        : null
+    );
+
+    if (data.batchId && data.batchId === controllerBatchIdRef.current && stageRef.current === 'WINNERS_SCREEN') {
+      return;
+    }
+
+    if (scopeId) {
+      setActiveLevel(resolvedLevel);
+      setActiveScope({
+        drawLevel: resolvedLevel,
+        scopeId,
+        scopeName,
+        bsmName: data.bsmName || activeScope?.bsmName || null
+      });
+    }
+    if (Array.isArray(data.wheelSegments) && data.wheelSegments.length > 0) {
+      setWheelSegments(data.wheelSegments);
+      setWinningIndex(typeof data.winningIndex === 'number' ? data.winningIndex : 0);
+    }
+    setActiveBatch({
+      batchId: data.batchId || activeBatch?.batchId || '',
+      totalWinnersCount: totalCount,
+      revealedWinnersCount: totalCount,
+      currentWinner: null,
+      revealedWinners: winners,
+      isCompleted: true
+    });
+    setShowLocationPopup(false);
+    setShowConfetti(true);
+    playWinnerCheer(data.batchId);
+    setStage('WINNERS_SCREEN');
+    void fetchStatus(false, false, true);
+  }, [activeBatch?.batchId, activeLevel, activeScope, fetchStatus, playWinnerCheer, stopTickAudio, updateClockOffset]);
+
+  const applyRemoteLiveState = useCallback((state: any) => {
+    if (!state) {
+      setActiveRemoteDraw(null);
+      return;
+    }
+    if (state.serverTime) updateClockOffset(state.serverTime);
+
+    const lvlRaw = String(state.drawLevel || 'BSM').toUpperCase();
+    const resolvedLevel: DrawLevel = (['BSM', 'ASM', 'RSM', 'ZSM'].includes(lvlRaw) ? lvlRaw : 'BSM') as DrawLevel;
+    const scopeId = Number(state.scopeId || 0);
+    const scopeName = state.scopeName || 'Lucky Draw';
+    const bsmName = state.bsmName || null;
+
+    setActiveRemoteDraw(
+      state.batchId
+        ? {
+            batchId: state.batchId,
+            drawLevel: resolvedLevel,
+            scopeId,
+            scopeName,
+            bsmName,
+            isSpinning: Boolean(state.isSpinning),
+            isBatchCompleted: Boolean(state.isBatchCompleted)
+          }
+        : null
+    );
+
+    // If this exact tab initiated the batch and already holds unmasked state, avoid overwriting it
+    if (
+      state.batchId &&
+      state.batchId === controllerBatchIdRef.current &&
+      (stageRef.current !== 'SELECTING_LOCATION' || isSpinningRef.current)
+    ) {
+      return;
+    }
+
+    if (state.isBatchCompleted) {
+      applyRemoteCompleted(state);
+      return;
+    }
+
+    setActiveLevel(resolvedLevel);
+    setActiveScope({
+      drawLevel: resolvedLevel,
+      scopeId,
+      scopeName,
+      bsmName
+    });
+    if (Array.isArray(state.wheelSegments) && state.wheelSegments.length > 0) {
+      setWheelSegments(state.wheelSegments);
+      setWinningIndex(typeof state.winningIndex === 'number' ? state.winningIndex : 0);
+    }
+    const targetWinner = state.featuredWinner || state.currentWinner || null;
+    const revealed = Array.isArray(state.revealedWinners) ? state.revealedWinners : [];
+    setActiveBatch({
+      batchId: state.batchId || '',
+      totalWinnersCount: Number(state.totalWinnersCount || 0),
+      revealedWinnersCount: Number(state.revealedCount || revealed.length || 0),
+      currentWinner: targetWinner,
+      revealedWinners: revealed,
+      isCompleted: false
+    });
+    setShowLocationPopup(false);
+    setShowConfetti(false);
+
+    if (state.isSpinning) {
+      const timing = computeSpinTiming({
+        spinStartedAt: state.spinStartedAt,
+        spinDurationMs: state.spinDurationMs,
+        drawLevel: resolvedLevel,
+        clockOffsetMs: clockOffsetRef.current
+      });
+      const spinKey = `${state.batchId || ''}:${timing.spinStartedAt ?? ''}`;
+      setStage('WHEEL_READY');
+      if (lastSpinKeyRef.current !== spinKey) {
+        lastSpinKeyRef.current = spinKey;
+        setSpinStartedAtLocalMs(timing.spinStartedAtLocalMs);
+        setIsSpinning(true);
+        if (!timing.hasLanded) {
+          playSound('tick');
+        }
+      }
+    } else {
+      lastSpinKeyRef.current = '';
+      setSpinStartedAtLocalMs(null);
+      setIsSpinning(false);
+      setIsFinalizingDraw(false);
+      stopTickAudio();
+      setStage('WHEEL_READY');
+    }
+  }, [applyRemoteCompleted, playSound, stopTickAudio, updateClockOffset]);
+
+  useEffect(() => {
+    if (!operator) return;
+    const token = getAuthToken();
+    if (!token) return;
+
+    // Fetch current live broadcast snapshot and calibrate server clock offset via HTTP RTT
+    const fetchStartedAt = Date.now();
+    fetch('/api/draw/live-state', {
+      headers: { Authorization: `Bearer ${token}` }
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        const rtt = Math.max(0, Date.now() - fetchStartedAt);
+        if (data?.serverTime) {
+          updateClockOffset(data.serverTime, rtt);
+        }
+        if (data?.success && data.liveState) {
+          applyRemoteLiveState(data.liveState);
+        }
+      })
+      .catch(() => {});
+
+    const s: Socket = io(window.location.origin, {
+      auth: { token },
+      reconnection: true,
+      reconnectionAttempts: 25,
+      reconnectionDelay: 1000
+    });
+    socketRef.current = s;
+    s.emit('REQUEST_LIVE_STATE');
+
+    s.on('SERVER_TIME', (data: any) => {
+      updateClockOffset(data?.serverTime);
+    });
+
+    s.on('SYNC_LIVE_STATE', (data: any) => {
+      applyRemoteLiveState(data);
+    });
+
+    s.on('BATCH_DRAW_STARTED', (data: any) => {
+      if (!data) return;
+      if (data.serverTime) updateClockOffset(data.serverTime);
+      const lvlRaw = String(data.drawLevel || 'BSM').toUpperCase();
+      const resolvedLevel: DrawLevel = (['BSM', 'ASM', 'RSM', 'ZSM'].includes(lvlRaw) ? lvlRaw : 'BSM') as DrawLevel;
+      const scopeName = data.scopeName || 'Lucky Draw';
+      const scopeId = Number(data.scopeId || 0);
+
+      setActiveRemoteDraw({
+        batchId: data.batchId,
+        drawLevel: resolvedLevel,
+        scopeId,
+        scopeName,
+        bsmName: data.bsmName || null,
+        isSpinning: false,
+        isBatchCompleted: false
+      });
+
+      if (data.batchId && data.batchId === controllerBatchIdRef.current) {
+        return;
+      }
+
+      lastSpinKeyRef.current = '';
+      pendingRemoteCompletedRef.current = null;
+      setSpinStartedAtLocalMs(null);
+      stopTickAudio();
+      setIsSpinning(false);
+      setIsFinalizingDraw(false);
+      setShowConfetti(false);
+      setShowLocationPopup(false);
+      setActiveLevel(resolvedLevel);
+      setActiveScope({
+        drawLevel: resolvedLevel,
+        scopeId,
+        scopeName,
+        bsmName: data.bsmName || null
+      });
+      setActiveBatch({
+        batchId: data.batchId,
+        totalWinnersCount: Number(data.totalWinnersCount || 0),
+        revealedWinnersCount: Number(data.revealedCount || 0),
+        currentWinner: data.currentWinner || null,
+        revealedWinners: Array.isArray(data.revealedWinners) ? data.revealedWinners : [],
+        isCompleted: false
+      });
+      if (Array.isArray(data.wheelSegments) && data.wheelSegments.length > 0) {
+        setWheelSegments(data.wheelSegments);
+        setWinningIndex(typeof data.winningIndex === 'number' ? data.winningIndex : 0);
+      }
+      setStage('WHEEL_READY');
+    });
+
+    s.on('BATCH_SPIN_TRIGGERED', (data: any) => {
+      if (!data) return;
+      if (data.serverTime) updateClockOffset(data.serverTime);
+      const lvlRaw = String(data.drawLevel || 'BSM').toUpperCase();
+      const resolvedLevel: DrawLevel = (['BSM', 'ASM', 'RSM', 'ZSM'].includes(lvlRaw) ? lvlRaw : 'BSM') as DrawLevel;
+      const scopeName = data.scopeName || activeScope?.scopeName || 'Lucky Draw';
+      const scopeId = Number(data.scopeId || activeScope?.scopeId || 0);
+
+      setActiveRemoteDraw({
+        batchId: data.batchId,
+        drawLevel: resolvedLevel,
+        scopeId,
+        scopeName,
+        bsmName: data.bsmName || activeScope?.bsmName || null,
+        isSpinning: true,
+        isBatchCompleted: false
+      });
+
+      const timing = computeSpinTiming({
+        spinStartedAt: data.spinStartedAt,
+        spinDurationMs: data.spinDurationMs,
+        drawLevel: resolvedLevel,
+        clockOffsetMs: clockOffsetRef.current
+      });
+      const spinKey = `${data.batchId || ''}:${timing.spinStartedAt ?? ''}`;
+      if (data.batchId && spinKey === lastSpinKeyRef.current) {
+        return;
+      }
+      lastSpinKeyRef.current = spinKey;
+      pendingRemoteCompletedRef.current = null;
+
+      setActiveLevel(resolvedLevel);
+      setActiveScope((prev) => ({
+        drawLevel: resolvedLevel,
+        scopeId: scopeId || prev?.scopeId || 0,
+        scopeName: scopeName || prev?.scopeName || 'Lucky Draw',
+        bsmName: data.bsmName || prev?.bsmName || null
+      }));
+      if (Array.isArray(data.wheelSegments) && data.wheelSegments.length > 0) {
+        setWheelSegments(data.wheelSegments);
+        setWinningIndex(typeof data.winningIndex === 'number' ? data.winningIndex : 0);
+      }
+      setActiveBatch((prev) => ({
+        batchId: data.batchId || prev?.batchId || '',
+        totalWinnersCount: Number(data.totalWinnersCount || prev?.totalWinnersCount || 0),
+        revealedWinnersCount: prev?.revealedWinnersCount || 0,
+        currentWinner: data.featuredWinner || prev?.currentWinner || null,
+        revealedWinners: [],
+        isCompleted: false
+      }));
+      setShowConfetti(false);
+      setShowLocationPopup(false);
+      setStage('WHEEL_READY');
+      setSpinStartedAtLocalMs(timing.spinStartedAtLocalMs);
+      setIsSpinning(true);
+      if (!timing.hasLanded) {
+        playSound('tick');
+      }
+    });
+
+    s.on('BATCH_DRAW_COMPLETED', (data: any) => {
+      if (!data) return;
+      if (data.batchId && data.batchId === controllerBatchIdRef.current) {
+        setActiveRemoteDraw((prev) => (prev ? { ...prev, isSpinning: false, isBatchCompleted: true } : prev));
+        return;
+      }
+      applyRemoteCompleted(data);
+    });
+
+    s.on('CLEAR_LIVE_SCREEN', () => {
+      clearToLocationList(true);
+    });
+
+    s.on('BATCH_DRAW_REVERTED', () => {
+      clearToLocationList(true);
+    });
+
+    return () => {
+      s.disconnect();
+      socketRef.current = null;
+    };
+  }, [operator, applyRemoteCompleted, applyRemoteLiveState, clearToLocationList, playSound, stopTickAudio, updateClockOffset]);
 
   // --- SHARED SCOPE/LOCATION INITIALIZER FOR WHEEL-ONLY DRAW ---
   const initializeScopeDraw = async (
@@ -662,7 +1132,9 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
         body: JSON.stringify({
           drawLevel: targetLevel,
           ...(zsmId ? { zsmId } : {}),
-          scopeId: targetScopeId
+          scopeId: targetScopeId,
+          scopeName,
+          bsmName
         })
       });
       const batchData = await batchRes.json();
@@ -675,6 +1147,11 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
       const revealedCount = Number(batchData.revealed_winners_count || revealed.length || 0);
       const isDone = totalWinners > 0 && revealedCount >= totalWinners && !batchData.current_winner;
 
+      setControllerOwner(batchData.batch_id);
+      lastSpinKeyRef.current = '';
+      pendingRemoteCompletedRef.current = null;
+      setSpinStartedAtLocalMs(null);
+      stopTickAudio();
       setActiveLevel(targetLevel);
       setSelectedScopeId(targetScopeId);
       setActiveScope({
@@ -724,9 +1201,11 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
 
   // --- ONE-CLICK DRAW: SPIN WHEEL & PREPARE TO DECLARE ALL ALLOCATED GIFTS ---
   const handleClickDraw = async () => {
+    const isFollower = Boolean(activeBatch?.batchId && activeBatch.batchId !== controllerBatchIdRef.current);
     if (
       !activeBatch ||
       !activeScope ||
+      isFollower ||
       isSpinning ||
       actionLoading ||
       isFinalizingDraw ||
@@ -745,7 +1224,8 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
       const token = getAuthToken();
       const targetWinner = activeBatch.currentWinner;
 
-      await fetch('/api/draw/batch/spin', {
+      const reqStart = Date.now();
+      const spinRes = await fetch('/api/draw/batch/spin', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -762,7 +1242,23 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
           drawLevel: activeScope.drawLevel
         })
       });
+      const rtt = Math.max(0, Date.now() - reqStart);
+      const spinData = await spinRes.json().catch(() => ({}));
+      if (!spinRes.ok || !spinData?.success) {
+        throw new Error(spinData?.message || 'Failed to trigger spin wheel.');
+      }
 
+      if (spinData.serverTime) {
+        updateClockOffset(spinData.serverTime, rtt);
+      }
+      const timing = computeSpinTiming({
+        spinStartedAt: spinData.spinStartedAt,
+        spinDurationMs: spinData.spinDurationMs,
+        drawLevel: activeScope.drawLevel,
+        clockOffsetMs: clockOffsetRef.current
+      });
+      lastSpinKeyRef.current = `${activeBatch.batchId}:${timing.spinStartedAt ?? ''}`;
+      setSpinStartedAtLocalMs(timing.spinStartedAtLocalMs);
       setIsSpinning(true);
       playSound('tick');
     } catch (err: any) {
@@ -775,9 +1271,20 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
 
   // --- WHEEL STOPPED -> DECLARE ALL REMAINING GIFTS & TRANSITION TO WINNERS SCREEN ---
   const handleSpinEnd = async () => {
+    stopTickAudio();
     setIsSpinning(false);
     if (!activeBatch || !activeScope) {
       drawExecutionLockRef.current = false;
+      return;
+    }
+
+    // Follower devices wait for controller's BATCH_DRAW_COMPLETED rather than calling complete-all
+    if (activeBatch.batchId !== controllerBatchIdRef.current) {
+      if (pendingRemoteCompletedRef.current) {
+        applyRemoteCompleted(pendingRemoteCompletedRef.current);
+      } else {
+        setIsFinalizingDraw(true);
+      }
       return;
     }
 
@@ -846,6 +1353,27 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
     if (loadingNext) return;
     const drawnLevel = activeLevel;
     const drawnScopeId = activeScope?.scopeId ? Number(activeScope.scopeId) : null;
+    const wasController = Boolean(
+      activeBatch?.batchId && activeBatch.batchId === controllerBatchIdRef.current
+    );
+
+    stopTickAudio();
+    setControllerOwner(null);
+    setActiveRemoteDraw(null);
+    setSpinStartedAtLocalMs(null);
+    lastSpinKeyRef.current = '';
+    pendingRemoteCompletedRef.current = null;
+
+    if (wasController) {
+      const token = getAuthToken();
+      fetch('/api/draw/clear', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {})
+        }
+      }).catch(() => {});
+    }
 
     // 1-4. Immediately hide winners screen, unmount wheel & DRAW button, and clear stale location state
     setLoadingNext(true);
@@ -965,6 +1493,11 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
   const totalDeclared = activeBatch?.revealedWinnersCount || winnersList.length;
   const totalAllocated = activeBatch?.totalWinnersCount || winnersList.length;
 
+  const isFollowerBatch = Boolean(activeBatch?.batchId && activeBatch.batchId !== controllerBatchId);
+  const isRemoteDrawRunning = Boolean(
+    activeRemoteDraw && activeRemoteDraw.batchId !== controllerBatchId && !activeRemoteDraw.isBatchCompleted
+  );
+
   // Deterministic responsive grid modifier class (1 col mobile, 2 cols @768px+, 3 cols @1280px+)
   const winnerGridClass =
     winnersList.length <= 1
@@ -982,6 +1515,18 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
       data-level={activeScope?.drawLevel || activeLevel}
     >
       {showConfetti && <Confetti />}
+
+      {/* Non-blocking autoplay unlock button (if browser blocks sound on a following device) */}
+      {audioBlocked && (
+        <button
+          type="button"
+          onClick={handleEnableAudio}
+          className="fixed bottom-6 left-6 z-50 px-4 py-2 rounded-full bg-gradient-to-r from-[#D4AF37] to-[#F5D77F] text-[#1a0205] font-black text-xs shadow-2xl flex items-center gap-2 cursor-pointer border-2 border-white"
+        >
+          <Volume2 className="w-4 h-4 text-[#1a0205]" />
+          <span>Tap to enable sound</span>
+        </button>
+      )}
 
       {/* Minimal Uncluttered Top Bar */}
       <header className="dl-topbar h-16 shrink-0 px-5 lg:px-10 flex items-center justify-between gap-4">
@@ -1001,7 +1546,7 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
-          {!isSpinning && !isFinalizingDraw && stage === 'WHEEL_READY' && (
+          {!isSpinning && !isFinalizingDraw && stage === 'WHEEL_READY' && !isFollowerBatch && !isRemoteDrawRunning && (
             <button
               type="button"
               onClick={() => {
@@ -1197,6 +1742,21 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
           className="flex-1 min-h-0 flex flex-col items-center justify-center px-4 py-2 overflow-hidden"
         >
           <div className="flex flex-col items-center justify-center w-full max-w-4xl">
+            {isFollowerBatch && (
+              <div
+                data-testid="remote-draw-banner"
+                className="mb-3 px-4 py-1.5 rounded-full flex items-center gap-2 font-bold uppercase tracking-wider shrink-0"
+                style={{
+                  fontSize: 'var(--dl-fs-xs)',
+                  background: 'rgba(212,175,55,0.16)',
+                  border: '1px solid rgba(212,175,55,0.55)',
+                  color: 'var(--dl-gold-200)'
+                }}
+              >
+                <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse" />
+                <span>Draw in progress &mdash; {activeScope?.scopeName}</span>
+              </div>
+            )}
             {/* Scope title (same height in every phase, so the wheel never moves) */}
             <div className="text-center mb-4 shrink-0">
               <span className="dl-eyebrow" style={{ color: 'var(--dl-accent)' }}>
@@ -1214,6 +1774,7 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
               prizeName={activePrizeName}
               size={wheelSize}
               spinDurationMs={getSpinDurationMs(activeScope?.drawLevel || activeLevel)}
+              spinStartedAtLocalMs={spinStartedAtLocalMs}
               variant="broadcast"
               showSlotMachine={isTharPrize}
               winningLoanNumber={
@@ -1228,28 +1789,43 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                 While the wheel spins the button is hidden (no "drawing" label, no replacement) but keeps
                 its space, so the wheel and countdown stay centred. handleClickDraw keeps its own guards. */}
             <div className="mt-6 flex flex-col items-center justify-center shrink-0">
-              <button
-                id="wheel-draw-button"
-                type="button"
-                onClick={handleClickDraw}
-                disabled={isSpinning || actionLoading || isFinalizingDraw}
-                aria-hidden={isWheelSpinPhase}
-                tabIndex={isWheelSpinPhase ? -1 : undefined}
-                style={{ fontSize: 'var(--dl-fs-xl)', minWidth: 300 }}
-                className={`dl-btn-gold px-16 py-4 cursor-pointer flex items-center justify-center gap-3${isWheelSpinPhase ? ' invisible pointer-events-none' : ''}`}
-              >
-                {isFinalizingDraw ? (
-                  <>
-                    <RotateCw className="w-7 h-7 animate-spin" />
-                    <span>DECLARING ALL WINNERS...</span>
-                  </>
-                ) : (
-                  <>
-                    <Play className="w-7 h-7" style={{ fill: 'currentColor' }} />
-                    <span>DRAW</span>
-                  </>
-                )}
-              </button>
+              {isFollowerBatch ? (
+                <button
+                  id="wheel-draw-button-remote"
+                  type="button"
+                  disabled
+                  aria-hidden={isWheelSpinPhase}
+                  tabIndex={-1}
+                  style={{ fontSize: 'var(--dl-fs-xl)', minWidth: 300 }}
+                  className={`dl-btn-gold px-16 py-4 flex items-center justify-center gap-3 opacity-50 cursor-not-allowed${isWheelSpinPhase ? ' invisible pointer-events-none' : ''}`}
+                >
+                  <Play className="w-7 h-7" style={{ fill: 'currentColor' }} />
+                  <span>DRAW</span>
+                </button>
+              ) : (
+                <button
+                  id="wheel-draw-button"
+                  type="button"
+                  onClick={handleClickDraw}
+                  disabled={isSpinning || actionLoading || isFinalizingDraw}
+                  aria-hidden={isWheelSpinPhase}
+                  tabIndex={isWheelSpinPhase ? -1 : undefined}
+                  style={{ fontSize: 'var(--dl-fs-xl)', minWidth: 300 }}
+                  className={`dl-btn-gold px-16 py-4 cursor-pointer flex items-center justify-center gap-3${isWheelSpinPhase ? ' invisible pointer-events-none' : ''}`}
+                >
+                  {isFinalizingDraw ? (
+                    <>
+                      <RotateCw className="w-7 h-7 animate-spin" />
+                      <span>DECLARING ALL WINNERS...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Play className="w-7 h-7" style={{ fill: 'currentColor' }} />
+                      <span>DRAW</span>
+                    </>
+                  )}
+                </button>
+              )}
             </div>
           </div>
         </main>
@@ -1599,12 +2175,26 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                       </div>
                     )}
 
+                    {isRemoteDrawRunning && (
+                      <div
+                        data-testid="modal-remote-draw-banner"
+                        className="dl-alert dl-alert-warning"
+                      >
+                        <AlertCircle className="w-5 h-5 shrink-0" />
+                        <span>Draw in progress &mdash; {activeRemoteDraw?.scopeName}</span>
+                      </div>
+                    )}
+
                     <button
                       type="button"
                       onClick={handleStartSelectedDraw}
-                      disabled={startingBatch || statusRefreshing || !selectedItem || Boolean(allocationError)}
-                      title={allocationError || (statusRefreshing ? 'Refreshing the list…' : undefined)}
-                      className="dl-btn-gold w-full py-4 px-6 cursor-pointer flex items-center justify-center gap-3"
+                      disabled={startingBatch || statusRefreshing || !selectedItem || Boolean(allocationError) || Boolean(isRemoteDrawRunning)}
+                      title={
+                        isRemoteDrawRunning
+                          ? `Draw in progress — ${activeRemoteDraw?.scopeName}`
+                          : allocationError || (statusRefreshing ? 'Refreshing the list…' : undefined)
+                      }
+                      className="dl-btn-gold w-full py-4 px-6 cursor-pointer flex items-center justify-center gap-3 disabled:opacity-50 disabled:cursor-not-allowed"
                       style={{ fontSize: 'var(--dl-fs-md)' }}
                     >
                       {startingBatch ? (

@@ -22,6 +22,9 @@ export interface SpinWheelProps {
   prizeName?: string;
   size?: number;
   spinDurationMs?: number;
+  // Local epoch ms when the current spin began (converted from server spinStartedAt)
+  // so joining/reconnecting devices fast-forward cleanly to land in sync.
+  spinStartedAtLocalMs?: number | null;
   // Backward compatibility props:
   prizes?: any[];
 
@@ -69,6 +72,7 @@ export default function SpinWheel({
   prizeName,
   size = 500,
   spinDurationMs = 25000,
+  spinStartedAtLocalMs = null,
   prizes,
   showSpinButton = false,
   onSpinClick,
@@ -102,10 +106,12 @@ export default function SpinWheel({
   const [isTransitioning, setIsTransitioning] = useState(false);
   const [hasLanded, setHasLanded] = useState(false);
 
-  const durationMs = typeof spinDurationMs === 'number' && spinDurationMs > 0 ? spinDurationMs : 25000;
-  const durationSec = (durationMs / 1000).toFixed(1);
+  const nominalDurationMs = typeof spinDurationMs === 'number' && spinDurationMs > 0 ? spinDurationMs : 25000;
+  const durationSec = (nominalDurationMs / 1000).toFixed(1);
 
-  const [countdownSeconds, setCountdownSeconds] = useState<number>(Math.ceil(durationMs / 1000));
+  const [countdownSeconds, setCountdownSeconds] = useState<number>(Math.ceil(nominalDurationMs / 1000));
+  const [activeCatchUpElapsedMs, setActiveCatchUpElapsedMs] = useState<number>(0);
+  const [activeRemainingMs, setActiveRemainingMs] = useState<number>(nominalDurationMs);
 
   const rotationRef = useRef<number>(0);
   const spinTimerRef = useRef<any>(null);
@@ -114,9 +120,11 @@ export default function SpinWheel({
   const prevSpinningRef = useRef<boolean>(false);
   const onSpinEndRef = useRef(onSpinEnd);
   const segmentsRef = useRef(segments);
+  const spinStartedAtLocalRef = useRef<number | null>(spinStartedAtLocalMs ?? null);
 
   onSpinEndRef.current = onSpinEnd;
   segmentsRef.current = segments;
+  spinStartedAtLocalRef.current = spinStartedAtLocalMs ?? null;
 
   const isBroadcast = variant === 'broadcast';
   const numSlices = segments.length;
@@ -128,28 +136,37 @@ export default function SpinWheel({
       setHasLanded(false);
       setInternalSpinning(false);
       setIsTransitioning(false);
-      setCountdownSeconds(Math.ceil(durationMs / 1000));
+      setActiveCatchUpElapsedMs(0);
+      setActiveRemainingMs(nominalDurationMs);
+      setCountdownSeconds(Math.ceil(nominalDurationMs / 1000));
     }
-  }, [winningIndex, prizeName, propSegments, isSpinning, durationMs]);
+  }, [winningIndex, prizeName, propSegments, isSpinning, nominalDurationMs]);
 
   // Trigger spin when isSpinning switches to true
   useEffect(() => {
     if (isSpinning && !prevSpinningRef.current) {
+      const startedLocal = spinStartedAtLocalRef.current;
+      const rawElapsed = startedLocal != null && Number.isFinite(startedLocal)
+        ? Math.max(0, Date.now() - startedLocal)
+        : 0;
+      const clampedElapsed = Math.min(nominalDurationMs, rawElapsed);
+      const durationMs = Math.max(0, nominalDurationMs - clampedElapsed);
+
       setHasLanded(false);
-      setInternalSpinning(true);
+      setActiveCatchUpElapsedMs(clampedElapsed);
+      setActiveRemainingMs(durationMs);
 
       const targetIdx = Math.max(0, Math.min(winningIndex ?? 0, segments.length - 1));
-      
+
       // Top pointer is at 12 o'clock (0 degrees).
       // Center of winning slice is at: targetIdx * sliceAngle + sliceAngle / 2.
       // Rotating clockwise by (360 - winningSliceCenter) brings it to 0 degrees.
       const winningSliceCenter = targetIdx * sliceAngle + sliceAngle / 2;
       const targetOffset = 360 - winningSliceCenter;
-      
-      // For a professional 25-second spin, use high revolution count (~40 full turns)
-      // to create an exciting fast start and a prolonged dramatic deceleration that
-      // naturally settles directly onto the winning slice.
-      const fullRevolutions = Math.max(10, Math.round((durationMs / 1000) * 1.6));
+
+      // For a dramatic spin, use high revolution count scaled to the nominal duration
+      // so all synced devices follow the exact same cubic-bezier curve.
+      const fullRevolutions = Math.max(10, Math.round((nominalDurationMs / 1000) * 1.6));
       const extraSpins = 360 * fullRevolutions;
       const currentRot = rotationRef.current;
       const delta = ((targetOffset - (currentRot % 360)) + 360) % 360;
@@ -170,39 +187,58 @@ export default function SpinWheel({
         rafRef.current = null;
       }
 
-      // Initialize real-time countdown timer
-      const startTime = Date.now();
-      const initialSec = Math.ceil(durationMs / 1000);
-      setCountdownSeconds(initialSec);
-
-      countdownIntervalRef.current = setInterval(() => {
-        const elapsed = Date.now() - startTime;
-        const remaining = Math.max(0, Math.ceil((durationMs - elapsed) / 1000));
-        setCountdownSeconds(remaining);
-      }, 250);
-
-      // Use requestAnimationFrame so the browser paints the starting frame before starting transition
-      rafRef.current = requestAnimationFrame(() => {
-        setIsTransitioning(true);
-        setRotationAngle(finalRotation);
-      });
-
-      // Duration matches exactly the CSS transition (e.g. 25,000 ms)
-      spinTimerRef.current = setTimeout(() => {
-        if (countdownIntervalRef.current) {
-          clearInterval(countdownIntervalRef.current);
-          countdownIntervalRef.current = null;
-        }
-        setCountdownSeconds(0);
+      if (durationMs <= 0) {
+        // Spin has already elapsed on the server clock: snap directly to the landed angle.
         setIsTransitioning(false);
         setInternalSpinning(false);
+        setRotationAngle(finalRotation);
+        setCountdownSeconds(0);
         setHasLanded(true);
-        const winningSeg = segmentsRef.current[targetIdx];
-        if (winningSeg && onSpinEndRef.current) {
-          onSpinEndRef.current(winningSeg);
-        }
-        spinTimerRef.current = null;
-      }, durationMs);
+        spinTimerRef.current = setTimeout(() => {
+          const winningSeg = segmentsRef.current[targetIdx];
+          if (winningSeg && onSpinEndRef.current) {
+            onSpinEndRef.current(winningSeg);
+          }
+          spinTimerRef.current = null;
+        }, durationMs);
+      } else {
+        setInternalSpinning(true);
+
+        // Initialize real-time countdown timer based on remaining ms
+        const startTime = Date.now();
+        const initialSec = Math.ceil(durationMs / 1000);
+        setCountdownSeconds(initialSec);
+
+        countdownIntervalRef.current = setInterval(() => {
+          const elapsed = Date.now() - startTime;
+          const remaining = Math.max(0, Math.ceil((durationMs - elapsed) / 1000));
+          setCountdownSeconds(remaining);
+        }, 250);
+
+        // Use requestAnimationFrame so the browser paints the starting frame before starting transition
+        rafRef.current = requestAnimationFrame(() => {
+          setIsTransitioning(true);
+          setRotationAngle(finalRotation);
+        });
+
+        // Duration matches remaining spin duration so synchronized screens finish together
+        spinTimerRef.current = setTimeout(() => {
+          if (countdownIntervalRef.current) {
+            clearInterval(countdownIntervalRef.current);
+            countdownIntervalRef.current = null;
+          }
+          setCountdownSeconds(0);
+          setIsTransitioning(false);
+          setActiveCatchUpElapsedMs(0);
+          setInternalSpinning(false);
+          setHasLanded(true);
+          const winningSeg = segmentsRef.current[targetIdx];
+          if (winningSeg && onSpinEndRef.current) {
+            onSpinEndRef.current(winningSeg);
+          }
+          spinTimerRef.current = null;
+        }, durationMs);
+      }
     } else if (!isSpinning && prevSpinningRef.current) {
       if (spinTimerRef.current) {
         clearTimeout(spinTimerRef.current);
@@ -218,7 +254,9 @@ export default function SpinWheel({
       }
       setInternalSpinning(false);
       setIsTransitioning(false);
-      setCountdownSeconds(Math.ceil(durationMs / 1000));
+      setActiveCatchUpElapsedMs(0);
+      setActiveRemainingMs(nominalDurationMs);
+      setCountdownSeconds(Math.ceil(nominalDurationMs / 1000));
     }
 
     prevSpinningRef.current = isSpinning;
@@ -237,7 +275,7 @@ export default function SpinWheel({
         rafRef.current = null;
       }
     };
-  }, [isSpinning, winningIndex, sliceAngle, segments.length, durationMs]);
+  }, [isSpinning, winningIndex, sliceAngle, segments.length, nominalDurationMs]);
 
   // Clean up timers on component unmount
   useEffect(() => {
@@ -403,6 +441,7 @@ export default function SpinWheel({
           style={{
             transform: `rotate(${rotationAngle}deg)`,
             transition: isTransitioning ? `transform ${durationSec}s cubic-bezier(0.12, 0.8, 0.2, 1)` : 'none',
+            transitionDelay: isTransitioning && activeCatchUpElapsedMs > 0 ? `-${(activeCatchUpElapsedMs / 1000).toFixed(3)}s` : '0s',
             filter: internalSpinning && !isBroadcast ? 'blur(0.8px)' : 'none',
             willChange: 'transform',
           }}
@@ -564,7 +603,7 @@ export default function SpinWheel({
             winningLoanNumber={effectiveWinningLoanNumber}
             candidateLoanNumbers={effectiveCandidateLoanNumbers}
             isSpinning={internalSpinning || isSpinning}
-            spinDurationMs={durationMs}
+            spinDurationMs={activeRemainingMs}
             hasLanded={hasLanded}
             winnerCustomerName={effectiveWinnerCustomerName}
             idleMessage={slotMachineIdleMessage}
