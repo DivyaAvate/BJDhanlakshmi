@@ -8,6 +8,7 @@ import {
   validateScopeBelongsToZsm
 } from './luckyDrawService';
 import { resolveHierarchyLineage } from './hierarchy/hierarchyService';
+import { levelLabel } from '../utils/levelLabels';
 
 const CHUNK_SIZE = 500;
 
@@ -115,7 +116,7 @@ async function resolveSandboxLineageAndRetailer(
         [zsmId]
       );
       if (!zsmLoc?.id) {
-        throw new Error(`No locations exist under ZSM #${zsmId} to host sandbox test coupons.`);
+        throw new Error(`No locations exist under ${levelLabel('ZSM')} #${zsmId} to host sandbox test coupons.`);
       }
       targetLocationId = Number(zsmLoc.id);
     }

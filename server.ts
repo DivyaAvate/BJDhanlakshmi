@@ -28,6 +28,7 @@ import {
   normalizeLoanNumber
 } from "./src/server/customerValidationService";
 import { generateBulkCoupons } from "./src/server/bulkCouponService";
+import { levelLabel } from "./src/utils/levelLabels";
 import {
   formatISTDate,
   formatISTDateTime,
@@ -1124,11 +1125,11 @@ async function startServer() {
     try {
       const zsmId = Number(req.params.zsmId);
       if (!zsmId || isNaN(zsmId)) {
-        return res.status(400).json({ success: false, error: "Invalid Diamond (ZSM) ID." });
+        return res.status(400).json({ success: false, error: `Invalid ${levelLabel('ZSM')} ID.` });
       }
       const settings = await getZsmPaymentSettingsById(pool, zsmId);
       if (!settings) {
-        return res.status(404).json({ success: false, error: "Diamond (ZSM) not found." });
+        return res.status(404).json({ success: false, error: `${levelLabel('ZSM')} not found.` });
       }
       res.json({ success: true, settings, zsm: settings });
     } catch (err: any) {
@@ -1142,7 +1143,7 @@ async function startServer() {
     try {
       const zsmId = Number(req.params.zsmId);
       if (!zsmId || isNaN(zsmId)) {
-        return res.status(400).json({ success: false, error: "Invalid Diamond (ZSM) ID." });
+        return res.status(400).json({ success: false, error: `Invalid ${levelLabel('ZSM')} ID.` });
       }
       const adminId = req.user?.id || req.admin?.id;
       const result = await updateZsmPaymentSettings(pool, zsmId, req.body || {}, adminId);
@@ -1160,7 +1161,7 @@ async function startServer() {
   app.post('/api/admin/zsm-payment-settings/:zsmId/upload-qr', authenticateToken, qrCodeUpload.single('file'), async (req: any, res: any) => {
     const zsmId = Number(req.params.zsmId);
     if (!zsmId || isNaN(zsmId)) {
-      return res.status(400).json({ success: false, error: "Invalid Diamond (ZSM) ID." });
+      return res.status(400).json({ success: false, error: `Invalid ${levelLabel('ZSM')} ID.` });
     }
 
     if (!req.file) {
@@ -1230,7 +1231,7 @@ async function startServer() {
     try {
       const zsmId = Number(req.params.zsmId);
       if (!zsmId || isNaN(zsmId)) {
-        return res.status(400).json({ success: false, error: "Invalid Diamond (ZSM) ID." });
+        return res.status(400).json({ success: false, error: `Invalid ${levelLabel('ZSM')} ID.` });
       }
       await pool.query(
         'UPDATE zsm_payment_settings SET qr_code_path = NULL WHERE zsm_id = ?',
@@ -1887,7 +1888,7 @@ async function startServer() {
       res.json({ success: true, zsmId, locations });
     } catch (err: any) {
       console.error("GET /api/draw/bsm-eligibility error:", err);
-      res.status(500).json({ success: false, message: err.message || "Failed to fetch BSM eligibility" });
+      res.status(500).json({ success: false, message: err.message || `Failed to fetch ${levelLabel('BSM')} eligibility` });
     }
   });
 
@@ -1980,7 +1981,7 @@ async function startServer() {
       // Campaign-wide workflow: no default ZSM, use the scope's own ZSM
       if (!zsmId) zsmId = await resolveScopeZsmId(pool, drawLevel as DrawLevel, Number(scopeId));
       if (!zsmId) {
-        return res.status(400).json({ success: false, message: `Cannot resolve the ZSM of ${drawLevel} scope #${scopeId}.` });
+        return res.status(400).json({ success: false, message: `Cannot resolve the ${levelLabel('ZSM')} of ${levelLabel(drawLevel)} scope #${scopeId}.` });
       }
       const adminUserId = (req as any).user?.id || 1;
 
@@ -2081,7 +2082,7 @@ async function startServer() {
       // Campaign-wide workflow: no default ZSM, use the scope's own ZSM
       if (!zsmId) zsmId = await resolveScopeZsmId(pool, drawLevel as DrawLevel, Number(scopeId));
       if (!zsmId) {
-        return res.status(400).json({ success: false, message: `Cannot resolve the ZSM of ${drawLevel} scope #${scopeId}.` });
+        return res.status(400).json({ success: false, message: `Cannot resolve the ${levelLabel('ZSM')} of ${levelLabel(drawLevel)} scope #${scopeId}.` });
       }
 
       const adminUserId = (req as any).user?.id || 1;
@@ -2414,7 +2415,7 @@ async function startServer() {
       res.json({ success: true, zsms });
     } catch (err: any) {
       console.error("GET /api/draw/zsms error:", err);
-      res.status(500).json({ success: false, message: err.message || "Failed to fetch active ZSMs" });
+      res.status(500).json({ success: false, message: err.message || `Failed to fetch active ${levelLabel('ZSM')}s` });
     }
   });
 
@@ -2444,7 +2445,7 @@ async function startServer() {
       // Campaign-wide workflow: no default ZSM, use the scope's own ZSM
       if (!zsmId && scopeId) zsmId = (await resolveScopeZsmId(pool, drawLevel, scopeId)) || 0;
       if (!zsmId) {
-        return res.status(400).json({ success: false, message: `Cannot resolve the ZSM of ${drawLevel} scope #${scopeId ?? '?'}.` });
+        return res.status(400).json({ success: false, message: `Cannot resolve the ${levelLabel('ZSM')} of ${levelLabel(drawLevel)} scope #${scopeId ?? '?'}.` });
       }
       const data = await getScopePrizes(pool, drawLevel, zsmId, scopeId);
       res.json({ success: true, ...data });
@@ -3123,12 +3124,12 @@ async function startServer() {
     if (userRole === 'zsm') {
       const callerZsmId = Number(decodedUser.id);
       if (rawZsm && String(rawZsm).trim().toUpperCase() === 'ALL') {
-        return { isScoped: true, error: "Access denied. ZSM users cannot access global data.", statusCode: 403 };
+        return { isScoped: true, error: `Access denied. ${levelLabel('ZSM')} users cannot access global data.`, statusCode: 403 };
       }
       if (rawZsm) {
         const requestedZsmId = parseInt(String(rawZsm).trim(), 10);
         if (requestedZsmId !== callerZsmId) {
-          return { isScoped: true, error: "Access denied. ZSM users can only view their own territory scope.", statusCode: 403 };
+          return { isScoped: true, error: `Access denied. ${levelLabel('ZSM')} users can only view their own territory scope.`, statusCode: 403 };
         }
       }
 
@@ -3869,8 +3870,8 @@ async function startServer() {
     return res.status(400).json({
       status: "error",
       success: false,
-      error: "Direct shop registration without online payment is disabled. All registrations (Public, BSM, and Admin) must complete payment through the Razorpay payment gateway.",
-      message: "Direct shop registration without online payment is disabled. All registrations (Public, BSM, and Admin) must complete payment through the Razorpay payment gateway."
+      error: `Direct shop registration without online payment is disabled. All registrations (Public, ${levelLabel('BSM')}, and Admin) must complete payment through the Razorpay payment gateway.`,
+      message: `Direct shop registration without online payment is disabled. All registrations (Public, ${levelLabel('BSM')}, and Admin) must complete payment through the Razorpay payment gateway.`
     });
   });
 
@@ -7499,8 +7500,8 @@ WHERE r.id = ?
         return res.status(403).json({
           success: false,
           code: 'FORBIDDEN',
-          error: 'Forbidden: Admin or ZSM role required',
-          message: 'Forbidden: Admin or ZSM role required'
+          error: `Forbidden: Admin or ${levelLabel('ZSM')} role required`,
+          message: `Forbidden: Admin or ${levelLabel('ZSM')} role required`
         });
       }
       req.user = user;
@@ -7750,7 +7751,7 @@ WHERE r.id = ?
     try {
       const userRole = (req.user?.role || '').toLowerCase();
       if (userRole !== 'admin' && userRole !== 'zsm') {
-        return res.status(403).json({ success: false, error: "Admin or ZSM role required to download PDF." });
+        return res.status(403).json({ success: false, error: `Admin or ${levelLabel('ZSM')} role required to download PDF.` });
       }
 
       const scope = await resolveDashboardDiamondScope(req, pool);

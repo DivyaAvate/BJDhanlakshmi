@@ -16,6 +16,7 @@
 
 import { buildISTDateFilter, getTodayIST, getYesterdayIST, addDaysYMD, getNextDayYMD, formatISTDate, formatISTDateTime } from '../../utils/timezone';
 import { isRevenueAdjustmentEnabled, getRevenueAdjustmentMultiplier, getRevenueAdjustmentPercentage } from '../systemSettingsService';
+import { levelLabel, levelPluralLabel } from '../../utils/levelLabels';
 
 export interface BsmReportQuery {
   preset?: string;
@@ -629,13 +630,13 @@ export async function generateBsmRetailerExportCsv(pool: any, query: BsmReportQu
     const rows: string[] = [];
 
     // Header metadata
-    rows.push(escapeCsv("DHANLAKSHMI MAHAEVENTS — BSM-WISE RETAILER REGISTRATION & REVENUE REPORT"));
+    rows.push(escapeCsv(`DHANLAKSHMI MAHAEVENTS — ${levelLabel('BSM', 'upper')}-WISE RETAILER REGISTRATION & REVENUE REPORT`));
     rows.push(`${escapeCsv("Filter Date Range:")},${escapeCsv(reportData.dateRange.label)}`);
-    rows.push(`${escapeCsv("Status Filter:")},${escapeCsv(query.status === 'registered' ? 'With Registrations' : query.status === 'zero' ? 'No Registrations' : 'All BSMs')}`);
+    rows.push(`${escapeCsv("Status Filter:")},${escapeCsv(query.status === 'registered' ? 'With Registrations' : query.status === 'zero' ? 'No Registrations' : `All ${levelPluralLabel('BSM')}`)}`);
     rows.push(`${escapeCsv("Generated At (IST):")},${escapeCsv(timestamp)}`);
-    rows.push(`${escapeCsv("Total BSMs in Scope:")},${escapeCsv(summary.totalBsms)}`);
-    rows.push(`${escapeCsv("BSMs With Registrations:")},${escapeCsv(summary.bsmsWithRegistrations)}`);
-    rows.push(`${escapeCsv("BSMs With No Registrations:")},${escapeCsv(summary.bsmsNoRegistrations)}`);
+    rows.push(`${escapeCsv(`Total ${levelPluralLabel('BSM')} in Scope:`)},${escapeCsv(summary.totalBsms)}`);
+    rows.push(`${escapeCsv(`${levelPluralLabel('BSM')} With Registrations:`)},${escapeCsv(summary.bsmsWithRegistrations)}`);
+    rows.push(`${escapeCsv(`${levelPluralLabel('BSM')} With No Registrations:`)},${escapeCsv(summary.bsmsNoRegistrations)}`);
     // Reconciled export totals computed directly from the exported BSM rows (original unadjusted amounts)
     const exportTotalRetailers = bsms.reduce((acc: number, b: any) => acc + (Number(b.total_retailers) || 0), 0);
     const exportTotalPackage = bsms.reduce((acc: number, b: any) => acc + (parseFloat(b.raw_total_package_value ?? b.total_package_value ?? '0') || 0), 0);
@@ -650,9 +651,9 @@ export async function generateBsmRetailerExportCsv(pool: any, query: BsmReportQu
 
     // Column Headers
     rows.push([
-      escapeCsv("BSM Code"),
-      escapeCsv("BSM Name"),
-      escapeCsv("BSM Phone"),
+      escapeCsv(`${levelLabel('BSM')} Code`),
+      escapeCsv(`${levelLabel('BSM')} Name`),
+      escapeCsv(`${levelLabel('BSM')} Phone`),
       escapeCsv("Assigned Territory / Area"),
       escapeCsv("Registration Status"),
       escapeCsv("Retailers Registered"),
@@ -678,7 +679,7 @@ export async function generateBsmRetailerExportCsv(pool: any, query: BsmReportQu
 
     // Totals row — strictly reconciles with detail rows
     rows.push([
-      escapeCsv(`TOTAL (${bsms.length} BSMs)`),
+      escapeCsv(`TOTAL (${bsms.length} ${levelPluralLabel('BSM')})`),
       escapeCsv(""),
       escapeCsv(""),
       escapeCsv(""),
@@ -693,7 +694,7 @@ export async function generateBsmRetailerExportCsv(pool: any, query: BsmReportQu
     const csvContent = '\uFEFF' + rows.join('\r\n');
     const safeStatus = query.status ? `_${query.status}` : '';
     const safeDate = dateFilter.startDate ? `${dateFilter.startDate}_to_${dateFilter.endDate}` : dateFilter.preset;
-    const filename = `BSM_Retailer_Registration_Summary${safeStatus}_${safeDate}.csv`;
+    const filename = `${levelLabel('BSM')}_Retailer_Registration_Summary${safeStatus}_${safeDate}.csv`;
 
     return { filename, csv: csvContent };
   } else {
@@ -714,12 +715,12 @@ export async function generateBsmRetailerExportCsv(pool: any, query: BsmReportQu
     // Header metadata
     rows.push(escapeCsv("DHANLAKSHMI MAHAEVENTS — RETAILER REGISTRATION DETAILS REPORT"));
     if (bsm) {
-      rows.push(`${escapeCsv("Filtered BSM:")},${escapeCsv(`${bsm.bsm_code} - ${bsm.bsm_name} (${bsm.assigned_territory})`)}`);
+      rows.push(`${escapeCsv(`Filtered ${levelLabel('BSM')}:`)},${escapeCsv(`${bsm.bsm_code} - ${bsm.bsm_name} (${bsm.assigned_territory})`)}`);
     } else {
-      rows.push(`${escapeCsv("Filtered BSM:")},${escapeCsv("All BSMs")}`);
+      rows.push(`${escapeCsv(`Filtered ${levelLabel('BSM')}:`)},${escapeCsv(`All ${levelPluralLabel('BSM')}`)}`);
     }
     rows.push(`${escapeCsv("Filter Date Range:")},${escapeCsv(detailsData.dateRange.label)}`);
-    rows.push(`${escapeCsv("Status Filter:")},${escapeCsv(query.status === 'registered' ? 'With Registrations' : query.status === 'zero' ? 'No Registrations' : 'All BSMs')}`);
+    rows.push(`${escapeCsv("Status Filter:")},${escapeCsv(query.status === 'registered' ? 'With Registrations' : query.status === 'zero' ? 'No Registrations' : `All ${levelPluralLabel('BSM')}`)}`);
     rows.push(`${escapeCsv("Generated At (IST):")},${escapeCsv(timestamp)}`);
     rows.push(`${escapeCsv("Total Retailers:")},${escapeCsv(exportTotalCount)}`);
     rows.push(`${escapeCsv("Total Package Value (INR):")},${escapeCsv(formattedExportPackage)}`);
@@ -733,8 +734,8 @@ export async function generateBsmRetailerExportCsv(pool: any, query: BsmReportQu
       escapeCsv("Owner Name"),
       escapeCsv("Mobile Number"),
       escapeCsv("Location / Area"),
-      escapeCsv("BSM Code"),
-      escapeCsv("BSM Name"),
+      escapeCsv(`${levelLabel('BSM')} Code`),
+      escapeCsv(`${levelLabel('BSM')} Name`),
       escapeCsv("Package Name"),
       escapeCsv("Package Price (INR)"),
       escapeCsv("Actual Amount Paid (INR)"),

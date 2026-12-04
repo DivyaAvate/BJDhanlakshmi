@@ -15,6 +15,7 @@ import {
   generateBsmRetailerExportCsv,
   BsmReportQuery
 } from './bsmRetailerReportService';
+import { levelLabel } from '../../utils/levelLabels';
 
 /**
  * Sanitizes and validates query parameters for the BSM retailer report.
@@ -150,7 +151,7 @@ export function setupBsmRetailerReportRoutes(app: Express, pool: any) {
       console.error("Error generating BSM retailer registration report:", err);
       return res.status(500).json({
         success: false,
-        error: "Internal server error while generating BSM retailer registration report.",
+        error: `Internal server error while generating ${levelLabel('BSM')} retailer registration report.`,
         message: err.message
       });
     }
@@ -178,7 +179,7 @@ export function setupBsmRetailerReportRoutes(app: Express, pool: any) {
       console.error("Error fetching BSM retailer details:", err);
       return res.status(500).json({
         success: false,
-        error: "Internal server error while retrieving BSM retailer details.",
+        error: `Internal server error while retrieving ${levelLabel('BSM')} retailer details.`,
         message: err.message
       });
     }

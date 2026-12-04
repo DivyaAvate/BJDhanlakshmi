@@ -27,6 +27,7 @@ import {
 import { formatISTDate, formatISTDateTime } from '../../../utils/timezone';
 import { exportToExcel, buildExportFilename } from '../../../utils/excelExport';
 import { AdminExcelExportButton } from '../../../components/admin/AdminExcelExportButton';
+import { levelLabel } from '../../../utils/levelLabels';
 import {
   Phone,
   Mail,
@@ -451,7 +452,7 @@ export const HierarchyManagerDetailPage: React.FC<HierarchyManagerDetailPageProp
                 className="flex items-center gap-1.5"
               >
                 <UserPlus className="w-4 h-4" />
-                <span>Create BSM</span>
+                <span>Create {levelLabel('BSM')}</span>
               </Button>
             )}
 
@@ -839,7 +840,7 @@ export const HierarchyManagerDetailPage: React.FC<HierarchyManagerDetailPageProp
               icon={<Users className="w-8 h-8 text-[#8E98A8]" />}
               title={`No ${tabRoleLabel} Managers Found`}
               description={`No ${tabRoleLabel} Managers have been assigned under this ${roleLabel}.`}
-              actionLabel={role === 'ASM' && tabRole === 'BSM' ? 'Create BSM' : undefined}
+              actionLabel={role === 'ASM' && tabRole === 'BSM' ? `Create ${levelLabel('BSM')}` : undefined}
               onAction={role === 'ASM' && tabRole === 'BSM' ? () => setAddBsmModalOpen(true) : undefined}
             />
           );
@@ -865,7 +866,7 @@ export const HierarchyManagerDetailPage: React.FC<HierarchyManagerDetailPageProp
                     className="flex items-center gap-1.5"
                   >
                     <UserPlus className="w-4 h-4" />
-                    <span>Create BSM</span>
+                    <span>Create {levelLabel('BSM')}</span>
                   </Button>
                 )}
               </div>

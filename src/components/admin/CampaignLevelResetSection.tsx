@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { AlertTriangle, RotateCcw, X } from 'lucide-react';
+import { levelLabel, levelPluralLabel } from '../../utils/levelLabels';
 
 /**
  * Campaign-wide "Revert ALL <LEVEL> draws" (operationType LEVEL_RESET_ALL). Testing only: the server
@@ -147,7 +148,7 @@ export function CampaignLevelResetSection({
         <div>
           <h2 className="text-base font-extrabold text-rose-800">Campaign-wide level reset (testing only)</h2>
           <p className="text-xs text-slate-600">
-            Reverts every completed and in-progress batch of the chosen level and every level above it, across ALL ZSMs.
+            Reverts every completed and in-progress batch of the chosen level and every level above it, across ALL {levelPluralLabel('ZSM')}.
             Winners move to the revert history, prize stock is restored, and batches are marked REVERTED. Keep
             DRAW_BULK_RESET_ENABLED=false during the live event.
           </p>
@@ -169,15 +170,15 @@ export function CampaignLevelResetSection({
             type="button"
             disabled={b.batchesToRevert === 0}
             onClick={() => openPreview(b.drawLevel)}
-            title={b.batchesToRevert === 0 ? `Nothing to revert at ${b.levels.join(' + ')}` : `Reverts ${b.levels.join(' + ')}`}
+            title={b.batchesToRevert === 0 ? `Nothing to revert at ${b.levels.map((lv) => levelLabel(lv)).join(' + ')}` : `Reverts ${b.levels.map((lv) => levelLabel(lv)).join(' + ')}`}
             className="flex flex-col items-start gap-1 px-4 py-3 rounded-xl border border-rose-300 bg-rose-50 hover:bg-rose-100 text-left disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
           >
             <span className="inline-flex items-center gap-1.5 text-sm font-extrabold text-rose-800">
               <RotateCcw className="w-4 h-4" />
-              Revert ALL {b.drawLevel} draws
+              Revert ALL {levelLabel(b.drawLevel)} draws
             </span>
             <span className="text-[11px] text-slate-600">
-              {b.levels.join(' + ')} • {b.batchesToRevert} batch{b.batchesToRevert === 1 ? '' : 'es'}
+              {b.levels.map((lv) => levelLabel(lv)).join(' + ')} • {b.batchesToRevert} batch{b.batchesToRevert === 1 ? '' : 'es'}
             </span>
           </button>
         ))}
@@ -187,7 +188,7 @@ export function CampaignLevelResetSection({
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl shadow-2xl w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden">
             <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
-              <h3 className="text-base font-extrabold text-rose-800">Revert ALL {activeLevel} draws (campaign-wide)</h3>
+              <h3 className="text-base font-extrabold text-rose-800">Revert ALL {levelLabel(activeLevel)} draws (campaign-wide)</h3>
               <button type="button" onClick={close} disabled={executing} className="text-slate-500 hover:text-slate-800">
                 <X className="w-5 h-5" />
               </button>
@@ -200,7 +201,7 @@ export function CampaignLevelResetSection({
                 <>
                   <p className="font-semibold text-slate-800">
                     {preview.totalBatches} batch{preview.totalBatches === 1 ? '' : 'es'} and {preview.totalWinners} winner
-                    {preview.totalWinners === 1 ? '' : 's'} will be reverted ({preview.levels.join(' + ')}).
+                    {preview.totalWinners === 1 ? '' : 's'} will be reverted ({preview.levels.map((lv) => levelLabel(lv)).join(' + ')}).
                     {preview.alreadyRevertedSkipped > 0 && ` ${preview.alreadyRevertedSkipped} already-reverted batch(es) are skipped.`}
                   </p>
 
@@ -208,7 +209,7 @@ export function CampaignLevelResetSection({
                     <thead className="bg-slate-50 text-slate-600">
                       <tr>
                         <th className="text-left px-3 py-2">Level</th>
-                        <th className="text-left px-3 py-2">ZSM</th>
+                        <th className="text-left px-3 py-2">{levelLabel('ZSM')}</th>
                         <th className="text-right px-3 py-2">Batches</th>
                         <th className="text-right px-3 py-2">Winners</th>
                       </tr>
@@ -217,13 +218,13 @@ export function CampaignLevelResetSection({
                       {preview.byLevel.map((l) =>
                         l.by_zsm.length === 0 ? (
                           <tr key={l.level} className="border-t border-slate-100 text-slate-400">
-                            <td className="px-3 py-1.5 font-bold">{l.level}</td>
+                            <td className="px-3 py-1.5 font-bold">{levelLabel(l.level)}</td>
                             <td className="px-3 py-1.5" colSpan={3}>nothing to revert</td>
                           </tr>
                         ) : (
                           l.by_zsm.map((z, i) => (
                             <tr key={`${l.level}-${z.zsm_id}`} className="border-t border-slate-100">
-                              <td className="px-3 py-1.5 font-bold">{i === 0 ? l.level : ''}</td>
+                              <td className="px-3 py-1.5 font-bold">{i === 0 ? levelLabel(l.level) : ''}</td>
                               <td className="px-3 py-1.5">
                                 {z.zsm_name}
                                 {z.in_progress > 0 && <span className="ml-1 text-blue-700">({z.in_progress} in progress)</span>}
@@ -299,7 +300,7 @@ export function CampaignLevelResetSection({
                   className="px-5 py-2 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white disabled:opacity-50 cursor-pointer flex items-center gap-2"
                 >
                   <RotateCcw className={`w-3.5 h-3.5 ${executing ? 'animate-spin' : ''}`} />
-                  {executing ? 'Reverting…' : `REVERT ALL ${preview.drawLevel}`}
+                  {executing ? 'Reverting…' : `REVERT ALL ${levelLabel(preview.drawLevel, 'upper')}`}
                 </button>
               )}
             </div>

@@ -43,6 +43,7 @@ import LoanNumberSlotMachine from '../../components/draw/LoanNumberSlotMachine';
 import Confetti from '../../components/draw/Confetti';
 import PostDrawWinnersAnnouncement from '../../components/draw/PostDrawWinnersAnnouncement';
 import { exportToExcel, buildExportFilename } from '../../utils/excelExport';
+import { levelLabel, levelPluralLabel } from '../../utils/levelLabels';
 import HierarchicalDrawWorkflow from './HierarchicalDrawWorkflow';
 import { AdminExcelExportButton } from '../../components/admin/AdminExcelExportButton';
 import { formatISTDateTime } from '../../utils/timezone';
@@ -964,7 +965,7 @@ export function AdminDrawsDashboard() {
     if (dataIssuesList.length === 0) return;
     setExportingDataIssuesExcel(true);
     try {
-      const filename = buildExportFilename('Draw_Data_Issues', `ZSM_${selectedZsmId}`);
+      const filename = buildExportFilename('Draw_Data_Issues', `${levelLabel('ZSM')}_${selectedZsmId}`);
       const rows = dataIssuesList.map((i: any, idx: number) => [
         idx + 1,
         i.type,
@@ -979,7 +980,7 @@ export function AdminDrawsDashboard() {
       await exportToExcel({
         filename,
         sheetName: 'Data Issues',
-        title: `B.J. DHANLAKSHMI MAHAEVENTS — EXCLUDED DRAW DATA ISSUES (ZSM #${selectedZsmId})`,
+        title: `B.J. DHANLAKSHMI MAHAEVENTS — EXCLUDED DRAW DATA ISSUES (${levelLabel('ZSM', 'upper')} #${selectedZsmId})`,
         subtitle: `Never drawn, never silently fixed. Total issues: ${dataIssuesList.length}`,
         columns: [
           { header: '#', width: 6, align: 'center' },
@@ -988,7 +989,7 @@ export function AdminDrawsDashboard() {
           { header: 'Customers', width: 26 },
           { header: 'Retailers', width: 26 },
           { header: 'Locations', width: 22 },
-          { header: 'BSMs', width: 22 },
+          { header: levelPluralLabel('BSM'), width: 22 },
           { header: 'Coupon IDs', width: 32 },
           { header: 'Detail', width: 42 },
         ],
@@ -1040,10 +1041,10 @@ export function AdminDrawsDashboard() {
           { header: 'Prize Won', width: 22 },
           { header: 'Retailer / Shop', width: 24 },
           { header: 'Location', width: 20 },
-          { header: 'BSM', width: 20 },
-          { header: 'ASM', width: 20 },
-          { header: 'RSM', width: 20 },
-          { header: 'ZSM', width: 20 },
+          { header: levelLabel('BSM'), width: 20 },
+          { header: levelLabel('ASM'), width: 20 },
+          { header: levelLabel('RSM'), width: 20 },
+          { header: levelLabel('ZSM'), width: 20 },
           { header: 'Batch ID', width: 28, align: 'center' },
           { header: 'Candidates Hash (SHA-256)', width: 40 },
           { header: 'Winners Hash (SHA-256)', width: 40 }
@@ -1660,7 +1661,7 @@ export function AdminDrawsDashboard() {
                         : 'bg-white/10 text-white/80 hover:bg-white/20'
                       }`}
                   >
-                    {lvl === 'ALL' ? 'All Levels' : `${lvl}`}
+                    {lvl === 'ALL' ? 'All Levels' : levelLabel(lvl)}
                   </button>
                 ))}
                 <button
@@ -1710,7 +1711,7 @@ export function AdminDrawsDashboard() {
                     <div className="space-y-2 flex-1 min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="px-2.5 py-0.5 rounded-md text-[11px] font-extrabold bg-[#0B1F3A] text-[#F5D77F] uppercase tracking-wider shadow-xs">
-                          {batch.draw_level} Level
+                          {levelLabel(batch.draw_level)} Level
                         </span>
 
                         {isLatest && (
@@ -2026,7 +2027,7 @@ export function AdminDrawsDashboard() {
               <div>
                 <div className="flex items-center gap-2">
                   <span className="px-2.5 py-1 text-xs font-bold rounded-lg bg-[#f0f5fe] text-[#1a5fb4] border border-[#d0e1fd]">
-                    {activeBatch.draw_level} Level Draw
+                    {levelLabel(activeBatch.draw_level)} Level Draw
                   </span>
                   <span className="text-xs text-[#6b7280] font-mono">{activeBatch.batch_id}</span>
                   {isSpinning ? (
@@ -2199,7 +2200,7 @@ export function AdminDrawsDashboard() {
         <div className="bg-gradient-to-r from-[#0B1F3A] to-[#154e96] text-white p-4 rounded-2xl flex items-center justify-between shadow-lg">
           <div>
             <span className="font-black text-amber-300 text-sm block">SEQUENTIAL HIERARCHICAL DRAW WORKFLOW</span>
-            <span className="text-xs text-slate-300">Modern controlled 4-stage draw (BSM → ASM → RSM → ZSM)</span>
+            <span className="text-xs text-slate-300">Modern controlled 4-stage draw ({levelLabel('BSM')} → {levelLabel('ASM')} → {levelLabel('RSM')} → {levelLabel('ZSM')})</span>
           </div>
           <button
             onClick={() => {
@@ -2279,7 +2280,7 @@ export function AdminDrawsDashboard() {
                 className="ld-btn"
                 type="button"
                 onClick={() => handleOpenPrizes()}
-                title={`View configured gifts for ${selectedLevel} level draw`}
+                title={`View configured gifts for ${levelLabel(selectedLevel)} level draw`}
               >
                 <Gift className="w-4 h-4 text-[#1557B0]" />
                 View Gifts
@@ -2288,7 +2289,7 @@ export function AdminDrawsDashboard() {
               {/* Scope/Filter: ZSM Selector */}
               <div className="ld-select-wrap">
                 <Users className="w-4 h-4 text-slate-500 shrink-0" />
-                <label htmlFor="zsm">ZSM:</label>
+                <label htmlFor="zsm">{levelLabel('ZSM')}:</label>
                 <select
                   id="zsm"
                   value={selectedZsmId}
@@ -2305,10 +2306,10 @@ export function AdminDrawsDashboard() {
                   {zsmList.map((z) => {
                     const isD1 = z.id === 589 || z.is_diamond1 || z.name?.toLowerCase().includes('diamond1') || z.full_name?.toLowerCase().includes('praveen');
                     const label = z.display_label || (isD1
-                      ? 'ZSM2 — Diamond1 (Praveen Mishra)'
+                      ? `${levelLabel('ZSM')}1 (Praveen Mishra)`
                       : (z.id === 472 || z.full_name?.toLowerCase().includes('sandip'))
-                        ? 'ZSM Diamond (Sandip Karale)'
-                        : `${z.name} (${z.full_name || 'ZSM'})`);
+                        ? `${levelLabel('ZSM')} (Sandip Karale)`
+                        : `${z.name} (${z.full_name || levelLabel('ZSM')})`);
                     return (
                       <option key={z.id} value={z.id}>
                         {label}
@@ -2347,7 +2348,7 @@ export function AdminDrawsDashboard() {
                 }}
               >
                 <span className="ld-level-top">
-                  <span className="ld-badge">BSM</span>
+                  <span className="ld-badge">{levelLabel('BSM')}</span>
                   <span className="ld-level-icons">
                     <Building2 className="w-4 h-4 text-[#1557B0]" />
                     {selectedLevel === 'BSM' ? (
@@ -2376,7 +2377,7 @@ export function AdminDrawsDashboard() {
                 }}
               >
                 <span className="ld-level-top">
-                  <span className="ld-badge">ASM</span>
+                  <span className="ld-badge">{levelLabel('ASM')}</span>
                   <span className="ld-level-icons">
                     <Award className="w-4 h-4 text-[#C79A3B]" />
                     {selectedLevel === 'ASM' ? (
@@ -2405,7 +2406,7 @@ export function AdminDrawsDashboard() {
                 }}
               >
                 <span className="ld-level-top">
-                  <span className="ld-badge">RSM</span>
+                  <span className="ld-badge">{levelLabel('RSM')}</span>
                   <span className="ld-level-icons">
                     <Trophy className="w-4 h-4 text-[#1557B0]" />
                     {selectedLevel === 'RSM' ? (
@@ -2434,7 +2435,7 @@ export function AdminDrawsDashboard() {
                 }}
               >
                 <span className="ld-level-top">
-                  <span className="ld-badge">ZSM</span>
+                  <span className="ld-badge">{levelLabel('ZSM')}</span>
                   <span className="ld-level-icons">
                     <Crown className="w-4 h-4 text-purple-600" />
                     {selectedLevel === 'ZSM' ? (
@@ -2489,7 +2490,7 @@ export function AdminDrawsDashboard() {
                 <History className="w-10 h-10 mx-auto mb-2 opacity-40 text-[#0f2040]" />
                 <p className="text-sm font-bold text-[#0f2040]">No Draw Batches Conducted Yet</p>
                 <p className="text-xs text-[#6b7280] mt-0.5">
-                  Completed draw batches for this ZSM will appear here with full rule snapshots.
+                  Completed draw batches for this {levelLabel('ZSM')} will appear here with full rule snapshots.
                 </p>
               </div>
             ) : (
@@ -2522,7 +2523,7 @@ export function AdminDrawsDashboard() {
                           <td className="font-mono font-bold text-[#0f2040]">{b.batch_id}</td>
                           <td>
                             <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-[#f0f5fe] text-[#1a5fb4] border border-[#d0e1fd]">
-                              {b.draw_level}
+                              {levelLabel(b.draw_level)}
                             </span>
                           </td>
                           <td className="font-bold text-[#0f2040]">{b.scope_name}</td>
@@ -2689,7 +2690,7 @@ export function AdminDrawsDashboard() {
                 <div className="pr-10">
                   <div className="flex items-center gap-2 mb-1">
                     <span className="px-2.5 py-0.5 text-[11px] font-bold rounded-md bg-[#f0fdf4] text-emerald-800 border border-emerald-200 uppercase tracking-wider">
-                      {selectedWinnersBatch.draw_level} Level
+                      {levelLabel(selectedWinnersBatch.draw_level)} Level
                     </span>
                     <span className="text-xs font-mono text-[#6b7280]">
                       {selectedWinnersBatch.batch_id}
@@ -2862,7 +2863,7 @@ export function AdminDrawsDashboard() {
                     </h4>
                     <p className="text-xs text-amber-800 mt-0.5">
                       <strong>{unmappedCounts.retailers}</strong> paid retailer{unmappedCounts.retailers === 1 ? '' : 's'} with{' '}
-                      <strong>{unmappedCounts.coupons.toLocaleString('en-IN')}</strong> assigned coupon{unmappedCounts.coupons === 1 ? '' : 's'} failed the unified hierarchy check (missing BSM assignment or inactive BSM / location mapping).
+                      <strong>{unmappedCounts.coupons.toLocaleString('en-IN')}</strong> assigned coupon{unmappedCounts.coupons === 1 ? '' : 's'} failed the unified hierarchy check (missing {levelLabel('BSM')} assignment or inactive {levelLabel('BSM')} / location mapping).
                     </p>
                   </div>
                 </div>
@@ -3059,7 +3060,7 @@ export function AdminDrawsDashboard() {
                   </button>
 
                   <div className="flex items-center gap-2 text-xs text-[#6b7280]">
-                    <span>ZSM: <strong>{zsmList.find((z) => z.id === selectedZsmId)?.display_label || zsmList.find((z) => z.id === selectedZsmId)?.name || selectedZsmId}</strong></span>
+                    <span>{levelLabel('ZSM')}: <strong>{zsmList.find((z) => z.id === selectedZsmId)?.display_label || zsmList.find((z) => z.id === selectedZsmId)?.name || selectedZsmId}</strong></span>
                     <span>•</span>
                     <span className="font-mono font-bold text-[#0f2040]">Location #{selectedLocationId}</span>
                   </div>
@@ -3105,7 +3106,7 @@ export function AdminDrawsDashboard() {
                             </span>
                             <span className="text-xs text-[#9ca3af]">•</span>
                             <span className="text-xs font-semibold text-[#6b7280]">
-                              BSM Location-Wise Draw
+                              {levelLabel('BSM')} Location-Wise Draw
                             </span>
                           </div>
                           <h2 className="text-2xl font-black text-[#0f2040] mt-1">
@@ -3410,7 +3411,7 @@ export function AdminDrawsDashboard() {
                     <div className="flex flex-col items-center gap-3">
                       <div className="w-10 h-10 border-4 border-[#1a5fb4] border-t-transparent rounded-full animate-spin" />
                       <span className="text-sm font-semibold text-[#6b7280]">
-                        Loading authoritative {selectedLevel} scopes & coupon metrics...
+                        Loading authoritative {levelLabel(selectedLevel)} scopes & coupon metrics...
                       </span>
                     </div>
                   </div>
@@ -3431,10 +3432,10 @@ export function AdminDrawsDashboard() {
                         {searchQuery !== ''
                           ? `No locations match your search query "${searchQuery}".`
                           : scopes.length > 0 && scopes.every((s) => s.is_completed)
-                            ? `All locations for ${selectedLevel} level under this ZSM have successfully completed their official draws.`
+                            ? `All locations for ${levelLabel(selectedLevel)} level under this ${levelLabel('ZSM')} have successfully completed their official draws.`
                             : selectedLevel === 'BSM'
                               ? 'Locations require at least 250 customer-assigned coupons to unlock draw eligibility and must not have already completed that draw.'
-                              : `No scopes currently meet the required customer coupon threshold or all draws for ${selectedLevel} level have been completed.`}
+                              : `No scopes currently meet the required customer coupon threshold or all draws for ${levelLabel(selectedLevel)} level have been completed.`}
                       </p>
                     </div>
                     <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
@@ -3662,34 +3663,30 @@ export function AdminDrawsDashboard() {
                   <div className="flex items-center gap-2 mb-1">
                     <span className="px-2.5 py-0.5 text-[11px] font-bold rounded-md bg-[#f0f5fe] text-[#1a5fb4] border border-[#d0e1fd] uppercase tracking-wider">
                       {selectedLevel === 'BSM'
-                        ? 'BSM · Location-wise Draw'
-                        : selectedLevel === 'ASM'
-                          ? 'ASM · Gold Draw'
-                          : selectedLevel === 'RSM'
-                            ? 'RSM · Platinum Draw'
-                            : 'ZSM · Diamond Draw'}
+                        ? `${levelLabel('BSM')} · Location-wise Draw`
+                        : `${levelLabel(selectedLevel)} Draw`}
                     </span>
                     <span className="text-xs text-[#6b7280] font-mono">
-                      {zsmList.find((z) => z.id === selectedZsmId)?.display_label || zsmList.find((z) => z.id === selectedZsmId)?.name || `ZSM #${selectedZsmId}`}
+                      {zsmList.find((z) => z.id === selectedZsmId)?.display_label || zsmList.find((z) => z.id === selectedZsmId)?.name || `${levelLabel('ZSM')} #${selectedZsmId}`}
                     </span>
                   </div>
 
                   <h3 className="text-xl sm:text-2xl font-black text-[#0f2040]">
                     {selectedLevel === 'BSM'
-                      ? 'BSM Prize Catalog'
+                      ? `${levelLabel('BSM')} Prize Catalog`
                       : selectedLevel === 'ASM'
-                        ? 'Gold Draw Prize — Honda Activa'
+                        ? `${levelLabel('ASM')} Draw Prize — Honda Activa`
                         : selectedLevel === 'RSM'
-                          ? 'Platinum Draw Prize — Alto Car'
-                          : 'Diamond Draw — 117 Grand Prizes'}
+                          ? `${levelLabel('RSM')} Draw Prize — Alto Car`
+                          : `${levelLabel('ZSM')} Draw — 117 Grand Prizes`}
                   </h3>
                   <p className="text-xs text-[#6b7280] mt-0.5">
                     {selectedLevel === 'BSM'
                       ? 'Select a coupon threshold condition below to view the exact prizes and quantities distributed for that tier.'
                       : selectedLevel === 'ASM'
-                        ? 'Official prize specification and real-time inventory for the ASM Gold Draw.'
+                        ? `Official prize specification and real-time inventory for the ${levelLabel('ASM')} Draw.`
                         : selectedLevel === 'RSM'
-                          ? 'Official prize specification and real-time inventory for the RSM Platinum Draw.'
+                          ? `Official prize specification and real-time inventory for the ${levelLabel('RSM')} Draw.`
                           : 'Complete catalog of all 117 grand prizes grouped by prize tier.'}
                   </p>
                 </div>
@@ -3951,7 +3948,7 @@ export function AdminDrawsDashboard() {
                       Ineligibility Audit
                     </span>
                     <span className="text-xs text-[#6b7280] font-mono">
-                      {selectedLevel} Level · {selectedZsmId ? `ZSM #${selectedZsmId}` : ''}
+                      {levelLabel(selectedLevel)} Level · {selectedZsmId ? `${levelLabel('ZSM')} #${selectedZsmId}` : ''}
                     </span>
                   </div>
                   <h3 className="text-xl sm:text-2xl font-black text-[#0f2040] mt-1.5">
@@ -4203,7 +4200,7 @@ export function AdminDrawsDashboard() {
                     Sandbox Testing Tool
                   </span>
                   <span className="text-xs text-[#6b7280] font-mono">
-                    {selectedLevel} Level · ZSM #{selectedZsmId}
+                    {levelLabel(selectedLevel)} Level · {levelLabel('ZSM')} #{selectedZsmId}
                   </span>
                 </div>
                 <h3 className="text-2xl font-black text-[#0f2040] mt-1.5 flex items-center gap-2">
@@ -4447,10 +4444,10 @@ export function AdminDrawsDashboard() {
               <div className="p-5 border-b border-[#e4e7ee] flex items-center justify-between bg-amber-50/70">
                 <div>
                   <h3 className="text-lg font-black text-amber-950">
-                    Unmapped Retailers Excluded from Draw Eligibility (ZSM #{selectedZsmId})
+                    Unmapped Retailers Excluded from Draw Eligibility ({levelLabel('ZSM')} #{selectedZsmId})
                   </h3>
                   <p className="text-xs text-amber-800 mt-0.5">
-                    Paid retailers with assigned customer coupons that fail the unified BSM / bsm_locations hierarchy rule.
+                    Paid retailers with assigned customer coupons that fail the unified {levelLabel('BSM')} / location hierarchy rule.
                   </p>
                 </div>
                 <button
@@ -4469,7 +4466,7 @@ export function AdminDrawsDashboard() {
                   </div>
                 ) : unmappedRetailersList.length === 0 ? (
                   <p className="py-8 text-center text-sm text-slate-600">
-                    No unmapped paid retailers with assigned coupons found for this ZSM.
+                    No unmapped paid retailers with assigned coupons found for this {levelLabel('ZSM')}.
                   </p>
                 ) : (
                   <div className="overflow-x-auto border border-[#e4e7ee] rounded-xl">
@@ -4520,7 +4517,7 @@ export function AdminDrawsDashboard() {
               <div className="p-5 border-b border-[#e4e7ee] flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-red-50/70">
                 <div>
                   <h3 className="text-lg font-black text-red-950">
-                    Draw Data Issues — Excluded Loans (ZSM #{selectedZsmId})
+                    Draw Data Issues — Excluded Loans ({levelLabel('ZSM')} #{selectedZsmId})
                   </h3>
                   <p className="text-xs text-red-800 mt-0.5">
                     Loans with missing numbers, non-matching formats, or conflicting customer/retailer/branch mappings are excluded from every draw and never silently fixed.

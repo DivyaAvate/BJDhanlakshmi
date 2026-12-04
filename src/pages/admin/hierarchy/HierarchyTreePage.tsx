@@ -24,6 +24,7 @@ import {
   getHierarchyDetailTabs,
   HierarchyTabCounts,
 } from '../../../config/hierarchyRoles';
+import { levelLabel, levelPluralLabel } from '../../../utils/levelLabels';
 import {
   Search,
   Filter,
@@ -120,9 +121,9 @@ export const HierarchyTreePage: React.FC = () => {
           { header: 'Phone', width: 16, align: 'center' },
           { header: 'Email', width: 24 },
           { header: 'Status', width: 14, align: 'center' },
-          { header: 'RSMs', width: 12, align: 'right' },
-          { header: 'ASMs', width: 12, align: 'right' },
-          { header: 'BSMs', width: 12, align: 'right' },
+          { header: levelPluralLabel('RSM'), width: 12, align: 'right' },
+          { header: levelPluralLabel('ASM'), width: 12, align: 'right' },
+          { header: levelPluralLabel('BSM'), width: 12, align: 'right' },
           { header: 'Shops', width: 12, align: 'right' },
           { header: 'Customers', width: 14, align: 'right' },
           { header: 'Coupons', width: 14, align: 'right' },
@@ -1384,7 +1385,7 @@ export const HierarchyTreePage: React.FC = () => {
                               className="flex items-center gap-1.5"
                             >
                               <UserPlus className="w-3.5 h-3.5" />
-                              <span>Create BSM</span>
+                              <span>Create {levelLabel('BSM')}</span>
                             </Button>
                           )}
                         </div>
@@ -1395,7 +1396,7 @@ export const HierarchyTreePage: React.FC = () => {
                           <EmptyState
                             title={`No ${targetRoleLabel} Found`}
                             description={`There are currently no ${targetRoleLabel.toLowerCase()} assigned under this operational territory.`}
-                            actionLabel={activeTab === 'bsm' && activeManagerNode.role === 'ASM' ? 'Create BSM' : undefined}
+                            actionLabel={activeTab === 'bsm' && activeManagerNode.role === 'ASM' ? `Create ${levelLabel('BSM')}` : undefined}
                             onAction={activeTab === 'bsm' && activeManagerNode.role === 'ASM' ? () => setAddBsmModalOpen(true) : undefined}
                           />
                         </div>

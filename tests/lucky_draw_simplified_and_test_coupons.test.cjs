@@ -227,7 +227,7 @@ async function runTestSuite() {
     recordTest(
       'Sandbox Safety',
       'Issuing test coupons across ZSM boundaries is blocked',
-      crossZsmRes.statusCode === 400 && (crossZsmRes.data?.message?.includes('not selected ZSM') || crossZsmRes.data?.message?.includes('does not belong to ZSM')),
+      crossZsmRes.statusCode === 400 && (crossZsmRes.data?.message?.includes('not selected Diamond') || crossZsmRes.data?.message?.includes('does not belong to Diamond')),
       `Status: ${crossZsmRes.statusCode}, Message: ${crossZsmRes.data?.message}`
     );
 

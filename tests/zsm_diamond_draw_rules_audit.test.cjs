@@ -776,7 +776,7 @@ async function runRegressionSuite() {
     recordTest(
       '5.6',
       'Hierarchy scope protection: Location belonging to ZSM Diamond cannot be drawn under Diamond1',
-      idorRes.status === 400 && idorRes.data?.message?.includes('belongs to ZSM #472, not selected ZSM #589'),
+      idorRes.status === 400 && idorRes.data?.message?.includes('belongs to Diamond #472, not selected Diamond #589'),
       `Status: ${idorRes.status}, Error: "${idorRes.data?.message}"`
     );
 
@@ -795,7 +795,7 @@ async function runRegressionSuite() {
     recordTest(
       '5.7',
       'Hierarchy scope protection: Location belonging to Diamond1 cannot be drawn under ZSM Diamond',
-      reverseIdorRes.status === 400 && reverseIdorRes.data?.message?.includes('belongs to ZSM #589, not selected ZSM #472'),
+      reverseIdorRes.status === 400 && reverseIdorRes.data?.message?.includes('belongs to Diamond #589, not selected Diamond #472'),
       `Status: ${reverseIdorRes.status}, Error: "${reverseIdorRes.data?.message}"`
     );
 

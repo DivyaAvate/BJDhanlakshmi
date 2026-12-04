@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import jwt from 'jsonwebtoken';
 import { Request, Response, NextFunction } from 'express';
+import { levelLabel } from '../utils/levelLabels';
 
 const rawJwtSecret = process.env.JWT_SECRET;
 if (!rawJwtSecret || rawJwtSecret.length < 32) {
@@ -387,8 +388,8 @@ export function authenticateAdminOrZsm(req: any, res: any, next: any) {
       return res.status(403).json({
         success: false,
         code: 'FORBIDDEN',
-        error: 'Forbidden: Admin or ZSM role required',
-        message: 'Forbidden: Admin or ZSM role required',
+        error: `Forbidden: Admin or ${levelLabel('ZSM')} role required`,
+        message: `Forbidden: Admin or ${levelLabel('ZSM')} role required`,
       });
     }
 

@@ -16,6 +16,7 @@ import {
   RefreshCw,
   Award,
 } from 'lucide-react';
+import { levelLabel } from '../../utils/levelLabels';
 
 interface WinnerItem {
   id: number;
@@ -380,7 +381,7 @@ export default function RetailerWinnersView() {
                         LEVEL_BADGE[w.draw_level] || 'bg-gray-100 text-gray-700 border-gray-200'
                       }`}
                     >
-                      {w.draw_level}
+                      {levelLabel(w.draw_level)}
                     </span>
                   </div>
 
@@ -504,7 +505,7 @@ export default function RetailerWinnersView() {
                             LEVEL_BADGE[w.draw_level] || 'bg-gray-100 text-gray-700 border-gray-200'
                           }`}
                         >
-                          {w.draw_level}
+                          {levelLabel(w.draw_level)}
                         </span>
                       </td>
                       <td className="py-3.5 px-4 text-xs text-gray-600 whitespace-nowrap">

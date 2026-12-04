@@ -29,6 +29,7 @@ import {
   BsmReportFilterParams,
   BsmRegistrationStatusFilter
 } from '../../services/adminReportService';
+import { levelLabel, levelPluralLabel } from '../../utils/levelLabels';
 import { BsmRetailerDetailDrawer } from '../../components/admin/BsmRetailerDetailDrawer';
 import { useAdminDiamondScope } from '../../context/DiamondScopeContext';
 import { getTodayIST, getYesterdayIST, addDaysYMD, formatISTDate } from '../../utils/timezone';
@@ -152,13 +153,13 @@ export default function AdminBsmRetailerRegistrationReport() {
 
   const handleExportSummaryExcel = async () => {
     if (bsms.length === 0) {
-      alert('No BSM report records to export.');
+      alert(`No ${levelLabel('BSM')} report records to export.`);
       return;
     }
     setExportingSummaryExcel(true);
     try {
-      const scopeName = selectedBsmId !== 'ALL' ? 'BSM_' + selectedBsmId : 'All';
-      const filename = buildExportFilename('BSM_Retailer_Summary', scopeName);
+      const scopeName = selectedBsmId !== 'ALL' ? `${levelLabel('BSM')}_${selectedBsmId}` : 'All';
+      const filename = buildExportFilename(`${levelLabel('BSM')}_Retailer_Summary`, scopeName);
 
       const rows = bsms.map((b, idx) => [
         idx + 1,
@@ -177,7 +178,7 @@ export default function AdminBsmRetailerRegistrationReport() {
 
       const totalRow = [
         'TOTAL',
-        bsms.length + ' BSMs',
+        bsms.length + ' ' + levelPluralLabel('BSM'),
         '',
         '',
         '',
@@ -192,16 +193,16 @@ export default function AdminBsmRetailerRegistrationReport() {
 
       await exportToExcel({
         filename,
-        sheetName: 'BSM Summary',
-        title: 'B.J. DHANLAKSHMI MAHAEVENTS — BSM RETAILER REGISTRATION SUMMARY',
+        sheetName: `${levelLabel('BSM')} Summary`,
+        title: `B.J. DHANLAKSHMI MAHAEVENTS — ${levelLabel('BSM', 'upper')} RETAILER REGISTRATION SUMMARY`,
         subtitle: 'Preset: ' + datePreset + ' | Status: ' + statusFilter + ' | Range: ' + (datePreset === 'custom' ? customStartDate + ' to ' + customEndDate : datePreset),
         columns: [
           { header: '#', width: 8, align: 'center' },
-          { header: 'BSM Name', width: 22 },
-          { header: 'BSM Phone', width: 16, align: 'center' },
-          { header: 'RSM Name', width: 20 },
-          { header: 'ASM Name', width: 20 },
-          { header: 'Diamond Zone', width: 18 },
+          { header: `${levelLabel('BSM')} Name`, width: 22 },
+          { header: `${levelLabel('BSM')} Phone`, width: 16, align: 'center' },
+          { header: `${levelLabel('RSM')} Name`, width: 20 },
+          { header: `${levelLabel('ASM')} Name`, width: 20 },
+          { header: `${levelLabel('ZSM')} Zone`, width: 18 },
           { header: 'Total Shops', width: 14, align: 'right' },
           { header: 'Active Shops', width: 14, align: 'right' },
           { header: 'Pending Shops', width: 14, align: 'right' },
@@ -287,8 +288,8 @@ export default function AdminBsmRetailerRegistrationReport() {
           { header: 'Shop Name', width: 26 },
           { header: 'Owner Name', width: 22 },
           { header: 'Mobile Number', width: 16, align: 'center' },
-          { header: 'Assigned BSM', width: 22 },
-          { header: 'BSM Phone', width: 16, align: 'center' },
+          { header: `Assigned ${levelLabel('BSM')}`, width: 22 },
+          { header: `${levelLabel('BSM')} Phone`, width: 16, align: 'center' },
           { header: 'Category', width: 16, align: 'center' },
           { header: 'Package Value (₹)', width: 18, align: 'right', numFmt: '₹#,##0.00' },
           { header: 'Account Status', width: 16, align: 'center' },
@@ -355,7 +356,7 @@ export default function AdminBsmRetailerRegistrationReport() {
             </h1>
           </div>
           <p className="text-xs text-gray-500">
-            BSM-wise retail registrations, package values, and verified collections across all hierarchy BSMs.
+            {levelLabel('BSM')}-wise retail registrations, package values, and verified collections across all hierarchy {levelPluralLabel('BSM')}.
           </p>
         </div>
 
@@ -388,12 +389,12 @@ export default function AdminBsmRetailerRegistrationReport() {
               ? 'border-[#1557B0] ring-1 ring-[#1557B0] shadow-sm' 
               : 'border-gray-200 shadow-2xs hover:border-gray-300'
           }`}
-          title="Click to view all BSMs"
+          title={`Click to view all ${levelPluralLabel('BSM')}`}
         >
           <div className="flex items-start justify-between gap-2">
             <div className="flex-1 min-w-0">
               <span className="block text-[11px] font-semibold text-gray-500 uppercase tracking-wider truncate">
-                Total BSMs
+                Total {levelPluralLabel('BSM')}
               </span>
               <div className="text-lg sm:text-2xl font-bold tracking-tight text-gray-900 mt-1 truncate">
                 {summary.totalBsms.toLocaleString('en-IN')}
@@ -416,7 +417,7 @@ export default function AdminBsmRetailerRegistrationReport() {
               ? 'border-emerald-600 ring-1 ring-emerald-600 shadow-sm' 
               : 'border-gray-200 shadow-2xs hover:border-gray-300'
           }`}
-          title="Click to filter BSMs with registrations"
+          title={`Click to filter ${levelPluralLabel('BSM')} with registrations`}
         >
           <div className="flex items-start justify-between gap-2">
             <div className="flex-1 min-w-0">
@@ -444,7 +445,7 @@ export default function AdminBsmRetailerRegistrationReport() {
               ? 'border-amber-600 ring-1 ring-amber-600 shadow-sm' 
               : 'border-gray-200 shadow-2xs hover:border-gray-300'
           }`}
-          title="Click to filter BSMs with zero registrations"
+          title={`Click to filter ${levelPluralLabel('BSM')} with zero registrations`}
         >
           <div className="flex items-start justify-between gap-2">
             <div className="flex-1 min-w-0">
@@ -589,7 +590,7 @@ export default function AdminBsmRetailerRegistrationReport() {
               onChange={(e) => setSelectedBsmId(e.target.value)}
               className="w-full h-9 px-3 text-xs rounded-lg border border-gray-200 bg-white text-gray-800 focus:outline-none focus:ring-1 focus:ring-[#1557B0] focus:border-[#1557B0]"
             >
-              <option value="ALL">All BSMs ({bsmList.length > 0 ? bsmList.length : summary.totalBsms})</option>
+              <option value="ALL">All {levelPluralLabel('BSM')} ({bsmList.length > 0 ? bsmList.length : summary.totalBsms})</option>
               {bsmList.map((b) => (
                 <option key={b.id} value={b.id}>
                   {b.displayName}
@@ -618,7 +619,7 @@ export default function AdminBsmRetailerRegistrationReport() {
               type="text"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder="Search BSM code/name/phone or retailer..."
+              placeholder={`Search ${levelLabel('BSM')} code/name/phone or retailer...`}
               className="w-full h-9 pl-9 pr-8 text-xs rounded-lg border border-gray-200 bg-white text-gray-900 placeholder:text-gray-400 focus:outline-none focus:ring-1 focus:ring-[#1557B0] focus:border-[#1557B0]"
             />
             {searchTerm && (
@@ -650,14 +651,14 @@ export default function AdminBsmRetailerRegistrationReport() {
         <div className="px-5 py-3.5 border-b border-gray-200 flex items-center justify-between gap-3 flex-wrap bg-[#FAFBFD]">
           <div>
             <h3 className="text-xs font-bold text-gray-900 uppercase tracking-wider">
-              BSM Registration & Revenue Breakdown
+              {levelLabel('BSM')} Registration & Revenue Breakdown
             </h3>
             <p className="text-[11px] text-gray-500 mt-0.5">
               Click any row to open the detailed retailer view.
             </p>
           </div>
           <span className="text-xs text-gray-500">
-            Showing <strong className="text-gray-900 font-semibold">{bsms.length}</strong> of {summary.totalBsms} BSMs 
+            Showing <strong className="text-gray-900 font-semibold">{bsms.length}</strong> of {summary.totalBsms} {levelPluralLabel('BSM')} 
             <span className="text-gray-400 ml-1">
               ({summary.bsmsWithRegistrations} with registrations, {summary.bsmsNoRegistrations} zero)
             </span>
@@ -686,13 +687,13 @@ export default function AdminBsmRetailerRegistrationReport() {
         ) : bsms.length === 0 ? (
           <div className="p-12 text-center">
             <Store className="w-10 h-10 text-gray-300 mx-auto mb-2.5" />
-            <h4 className="text-sm font-bold text-gray-800">No BSMs Found</h4>
+            <h4 className="text-sm font-bold text-gray-800">No {levelPluralLabel('BSM')} Found</h4>
             <p className="text-xs text-gray-500 mt-1 max-w-sm mx-auto">
               {statusFilter === 'registered'
-                ? `No BSMs with completed registrations found for the selected period (${dateRangeLabel}).`
+                ? `No ${levelPluralLabel('BSM')} with completed registrations found for the selected period (${dateRangeLabel}).`
                 : statusFilter === 'zero'
-                ? `All BSMs have completed registrations in the selected period (${dateRangeLabel}).`
-                : `No BSM records match your selected filters and search query.`}
+                ? `All ${levelPluralLabel('BSM')} have completed registrations in the selected period (${dateRangeLabel}).`
+                : `No ${levelLabel('BSM')} records match your selected filters and search query.`}
             </p>
             <button
               onClick={handleResetFilters}
@@ -711,7 +712,7 @@ export default function AdminBsmRetailerRegistrationReport() {
                     className="py-3 px-4 cursor-pointer select-none hover:text-gray-900 transition-colors"
                   >
                     <div className="flex items-center gap-1">
-                      <span>BSM Name / Code</span>
+                      <span>{levelLabel('BSM')} Name / Code</span>
                       {sortBy === 'bsm_name' ? (
                         sortOrder === 'ASC' ? <ArrowUp className="w-3.5 h-3.5 text-[#1557B0]" /> : <ArrowDown className="w-3.5 h-3.5 text-[#1557B0]" />
                       ) : (
@@ -899,7 +900,7 @@ export default function AdminBsmRetailerRegistrationReport() {
               <tfoot className="bg-[#FAFBFD] border-t-2 border-gray-200 font-bold text-xs">
                 <tr>
                   <td className="py-3 px-4 text-gray-900">
-                    TOTAL ({summary.totalBsms} BSMs)
+                    TOTAL ({summary.totalBsms} {levelPluralLabel('BSM')})
                   </td>
                   <td className="py-3 px-3 text-gray-400">—</td>
                   <td className="py-3 px-3 text-center text-gray-400">—</td>

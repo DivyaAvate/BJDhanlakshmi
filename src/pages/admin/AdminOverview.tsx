@@ -31,6 +31,7 @@ import { useSystemSettings } from '../../context/SystemSettingsContext';
 import { formatISTDate, formatISTTimeOnly } from '../../utils/timezone';
 import { exportToExcel, buildExportFilename } from '../../utils/excelExport';
 import { AdminExcelExportButton } from '../../components/admin/AdminExcelExportButton';
+import { levelLabel } from '../../utils/levelLabels';
 
 export function AdminOverview() {
   const { t } = useTranslation();
@@ -65,10 +66,10 @@ export function AdminOverview() {
         ['Coupons Assigned', Number((data.coupons as any).issued || data.coupons.assigned || 0), 'Customer Assigned', scopeName],
         ['Total Invoices', Number(data.invoices.total_invoices || 0), 'Recorded Invoices', scopeName],
         ['Total Volume (₹)', parseFloat(String(data.invoices.total_revenue || 0)), 'Aggregate GMV', scopeName],
-        ['Diamond Officers (ZSM)', Number(data.hierarchy.zsm || 0), 'Tier 1 Executive', scopeName],
-        ['Platinum Officers (RSM)', Number(data.hierarchy.rsm || 0), 'Tier 2 Regional', scopeName],
-        ['Gold Officers (ASM)', Number(data.hierarchy.asm || 0), 'Tier 3 Area', scopeName],
-        ['Silver Officers (BSM)', Number(data.hierarchy.bsm || 0), 'Tier 4 Branch', scopeName],
+        [`${levelLabel('ZSM')} Officers`, Number(data.hierarchy.zsm || 0), 'Tier 1 Executive', scopeName],
+        [`${levelLabel('RSM')} Officers`, Number(data.hierarchy.rsm || 0), 'Tier 2 Regional', scopeName],
+        [`${levelLabel('ASM')} Officers`, Number(data.hierarchy.asm || 0), 'Tier 3 Area', scopeName],
+        [`${levelLabel('BSM')} Officers`, Number(data.hierarchy.bsm || 0), 'Tier 4 Branch', scopeName],
       ];
 
       await exportToExcel({

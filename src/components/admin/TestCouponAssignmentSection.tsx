@@ -17,6 +17,7 @@ import {
   Award,
 } from 'lucide-react';
 import { formatISTDateTime } from '../../utils/timezone';
+import { levelLabel } from '../../utils/levelLabels';
 
 type DrawLevel = 'BSM' | 'ASM' | 'RSM' | 'ZSM';
 type StatusFilter = 'ALL' | 'AVAILABLE' | 'ASSIGNED' | 'USED';
@@ -447,10 +448,10 @@ export const TestCouponAssignmentSection: React.FC<Props> = ({ getAdminToken, on
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
             <div>
               <label className="block text-[11px] font-bold text-slate-600 uppercase mb-1">
-                Campaign (ZSM)
+                Campaign ({levelLabel('ZSM')})
               </label>
               <select
-                aria-label="Test Assignment Campaign ZSM"
+                aria-label={`Test Assignment Campaign ${levelLabel('ZSM')}`}
                 value={zsmId}
                 onChange={(e) => {
                   setZsmId(Number(e.target.value));
@@ -479,10 +480,10 @@ export const TestCouponAssignmentSection: React.FC<Props> = ({ getAdminToken, on
                 }}
                 className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-800 bg-white"
               >
-                <option value="BSM">BSM Level (Location-Wise)</option>
-                <option value="ASM">ASM Level</option>
-                <option value="RSM">RSM Level</option>
-                <option value="ZSM">ZSM Level</option>
+                <option value="BSM">{levelLabel('BSM')} Level (Location-Wise)</option>
+                <option value="ASM">{levelLabel('ASM')} Level</option>
+                <option value="RSM">{levelLabel('RSM')} Level</option>
+                <option value="ZSM">{levelLabel('ZSM')} Level</option>
               </select>
             </div>
 
@@ -526,7 +527,7 @@ export const TestCouponAssignmentSection: React.FC<Props> = ({ getAdminToken, on
                 </span>
                 {selectedScope.bsm_name && (
                   <span className="text-slate-600">
-                    BSM: <strong>{selectedScope.bsm_name}</strong>
+                    {levelLabel('BSM')}: <strong>{selectedScope.bsm_name}</strong>
                   </span>
                 )}
                 <span>
@@ -861,7 +862,7 @@ export const TestCouponAssignmentSection: React.FC<Props> = ({ getAdminToken, on
                       <td className="px-3.5 py-2">
                         <div className="font-semibold text-slate-800">{row.location_name || '—'}</div>
                         <div className="text-[11px] text-slate-500">
-                          {row.bsm_name ? `BSM: ${row.bsm_name}` : row.retailer_name || 'Sandbox'}
+                          {row.bsm_name ? `${levelLabel('BSM')}: ${row.bsm_name}` : row.retailer_name || 'Sandbox'}
                         </div>
                       </td>
                       <td className="px-3.5 py-2 whitespace-nowrap">{renderStatusPill(row.status)}</td>

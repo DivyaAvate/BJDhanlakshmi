@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { exportToExcel, buildExportFilename } from '../../utils/excelExport';
 import { AdminExcelExportButton } from '../../components/admin/AdminExcelExportButton';
+import { levelLabel } from '../../utils/levelLabels';
 import {
   CreditCard,
   Building,
@@ -244,11 +245,11 @@ export function PaymentSettingsTab() {
       if (res.success && Array.isArray(rawList)) {
         setZsmList(rawList);
       } else {
-        throw new Error(res.message || 'Failed to fetch ZSM payment configurations');
+        throw new Error(res.message || `Failed to fetch ${levelLabel('ZSM')} payment configurations`);
       }
     } catch (err: any) {
       console.error('Failed to load ZSM payment list:', err);
-      setZsmListError(err.message || 'Error loading ZSM payment list');
+      setZsmListError(err.message || `Error loading ${levelLabel('ZSM')} payment list`);
     } finally {
       setLoadingZsms(false);
     }
@@ -727,7 +728,7 @@ export function PaymentSettingsTab() {
           </div>
           <div className="space-y-1 min-w-0">
             <h2 className="text-base sm:text-lg font-bold text-white tracking-tight leading-snug">
-              Diamond (ZSM) Payment Settings
+              {levelLabel('ZSM')} Payment Settings
             </h2>
             <p className="text-xs text-neutral-300 leading-relaxed max-w-xl">
               Configure independent payment modes, UPI/bank accounts, QR codes, and Razorpay credentials for each Diamond territory.
@@ -869,7 +870,7 @@ export function PaymentSettingsTab() {
                   <div className="max-w-md mx-auto space-y-1">
                     <h4 className="text-sm font-bold text-[#0B1F3A]">No Diamond Territories Found</h4>
                     <p className="text-xs text-gray-500 leading-relaxed">
-                      Payment settings are configured independently for each authorized Diamond (ZSM) territory. Currently no Diamond accounts are registered in the hierarchy database.
+                      Payment settings are configured independently for each authorized {levelLabel('ZSM')} territory. Currently no {levelLabel('ZSM')} accounts are registered in the hierarchy database.
                     </p>
                   </div>
                   <div>
@@ -1031,7 +1032,7 @@ export function PaymentSettingsTab() {
             <div className="text-xs text-amber-900 leading-relaxed">
               <p className="font-bold">Global System Fallback Settings</p>
               <p className="mt-0.5">
-                These settings serve as the platform fallback when a retailer or shop registers without an associated Diamond/ZSM. Once a Diamond is assigned or resolved, the Diamond-specific payment settings take full authoritative precedence.
+                These settings serve as the platform fallback when a retailer or shop registers without an associated {levelLabel('ZSM')}. Once a {levelLabel('ZSM')} is assigned or resolved, the {levelLabel('ZSM')}-specific payment settings take full authoritative precedence.
               </p>
             </div>
           </div>

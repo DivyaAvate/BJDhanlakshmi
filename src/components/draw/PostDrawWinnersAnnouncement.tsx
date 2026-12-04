@@ -27,6 +27,7 @@ import {
 import Confetti from './Confetti';
 import { exportToExcel, buildExportFilename } from '../../utils/excelExport';
 import { maskMobile } from '../../utils/maskMobile';
+import { levelLabel } from '../../utils/levelLabels';
 
 export interface WinnerItem {
   id?: number;
@@ -197,7 +198,7 @@ export default function PostDrawWinnersAnnouncement({
         filename,
         sheetName: 'Batch Winners',
         title: `B.J. DHANLAKSHMI MAHAEVENTS — OFFICIAL WINNERS (${scopeName})`,
-        subtitle: `Batch ID: ${batchId} | Level: ${drawLevel} | Candidates SHA-256: ${candidatesHash || '—'} | Winners SHA-256: ${winnersHash || '—'}`,
+        subtitle: `Batch ID: ${batchId} | Level: ${levelLabel(drawLevel)} | Candidates SHA-256: ${candidatesHash || '—'} | Winners SHA-256: ${winnersHash || '—'}`,
         columns: [
           { header: '#', width: 8, align: 'center' },
           { header: 'Winner Name', width: 24 },
@@ -319,8 +320,8 @@ export default function PostDrawWinnersAnnouncement({
                 <Sparkles className="w-3.5 h-3.5 text-[#C79A3B]" />
                 <span>
                   {isHistoricalView
-                    ? `Completed Draw Archives • ${drawLevel} Level`
-                    : `Official Lucky Draw Results • ${drawLevel} Level`}
+                    ? `Completed Draw Archives • ${levelLabel(drawLevel)} Level`
+                    : `Official Lucky Draw Results • ${levelLabel(drawLevel)} Level`}
                 </span>
               </div>
               {isLatestCompleted && (
@@ -386,7 +387,7 @@ export default function PostDrawWinnersAnnouncement({
                   Draw Level
                 </span>
                 <strong className="text-2xl font-black text-white block mt-0.5">
-                  {drawLevel}
+                  {levelLabel(drawLevel)}
                 </strong>
               </div>
 
@@ -830,7 +831,7 @@ export default function PostDrawWinnersAnnouncement({
             </div>
             <div className="text-right">
               <span className="inline-block px-3 py-1 bg-slate-900 text-white font-black text-xs uppercase tracking-wider rounded">
-                {drawLevel} Level Draw
+                {levelLabel(drawLevel)} Level Draw
               </span>
               <p className="text-[11px] font-mono text-slate-600 mt-1">Batch ID: {batchId}</p>
             </div>
@@ -921,11 +922,6 @@ export default function PostDrawWinnersAnnouncement({
                     </td>
                     <td className="py-2 px-3 font-bold text-slate-950">
                       {w.prize_name}
-                      {w.prize_tier ? (
-                        <span className="block text-[10px] text-slate-500 font-normal">
-                          {w.prize_tier === 1 ? 'Grand Prize (Tier 1)' : `Tier ${w.prize_tier}`}
-                        </span>
-                      ) : null}
                     </td>
                     <td className="py-2 px-3 font-mono font-bold text-slate-900">
                       {w.coupon_id}
@@ -1010,7 +1006,7 @@ export function WinnerCard({
 
           {/* Level / Category Pill */}
           <span className="text-[10px] font-bold tracking-wider uppercase px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 border border-slate-200 shrink-0">
-            {winner.draw_level || drawLevel || 'Draw'}
+            {winner.draw_level ? levelLabel(winner.draw_level) : drawLevel ? levelLabel(drawLevel) : 'Draw'}
           </span>
 
           {/* Coupon ID Pill */}

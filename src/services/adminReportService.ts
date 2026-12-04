@@ -8,6 +8,7 @@
  */
 
 import { getActiveSession } from '../utils/authSession';
+import { levelLabel } from '../utils/levelLabels';
 
 export type BsmRegistrationStatusFilter = 'all' | 'registered' | 'zero';
 
@@ -183,7 +184,7 @@ export async function fetchBsmRetailerRegistrationReport(
 
   const data = await response.json();
   if (!response.ok || !data.success) {
-    throw new Error(data.message || data.error || 'Failed to fetch BSM retailer registration report');
+    throw new Error(data.message || data.error || `Failed to fetch ${levelLabel('BSM')} retailer registration report`);
   }
   return data;
 }

@@ -23,6 +23,7 @@ import {
 import { formatISTDate, formatISTDateTime } from '../../utils/timezone';
 import { exportToExcel, buildExportFilename } from '../../utils/excelExport';
 import { AdminExcelExportButton } from './AdminExcelExportButton';
+import { levelLabel } from '../../utils/levelLabels';
 
 export interface WinnerRecord {
   id: number;
@@ -209,7 +210,7 @@ export const AdminWinnersListing: React.FC = () => {
         w.customer_mobile || '—',
         w.loan_number || 'N/A',
         w.location_name || 'General',
-        w.draw_level || 'BSM',
+        levelLabel(w.draw_level || 'BSM'),
         w.prize_name || '—',
         w.tier === 1 ? 'Tier 1 (Grand)' : w.tier === 2 ? 'Tier 2 (Major)' : 'Tier 3 (Consolation)',
         w.coupon_id || '—',
@@ -257,21 +258,21 @@ export const AdminWinnersListing: React.FC = () => {
         return (
           <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-[#C79A3B]/15 text-[#916715] border border-[#C79A3B]/30">
             <Sparkles className="w-3 h-3 text-[#C79A3B]" />
-            ZSM Diamond
+            {levelLabel('ZSM')}
           </span>
         );
       case 'RSM':
         return (
           <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-purple-50 text-purple-700 border border-purple-200">
             <Award className="w-3 h-3 text-purple-600" />
-            RSM Platinum
+            {levelLabel('RSM')}
           </span>
         );
       case 'ASM':
         return (
           <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-50 text-amber-800 border border-amber-200">
             <Award className="w-3 h-3 text-amber-600" />
-            ASM Gold
+            {levelLabel('ASM')}
           </span>
         );
       case 'BSM':
@@ -279,7 +280,7 @@ export const AdminWinnersListing: React.FC = () => {
         return (
           <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-[#1557B0]/10 text-[#1557B0] border border-[#1557B0]/25">
             <MapPin className="w-3 h-3 text-[#1557B0]" />
-            BSM Location
+            {levelLabel('BSM')} Location
           </span>
         );
     }
@@ -309,7 +310,7 @@ export const AdminWinnersListing: React.FC = () => {
               </span>
             </h1>
             <p className="text-sm text-slate-300 max-w-2xl leading-relaxed">
-              Official announcement of verified prize winners across BSM Location, ASM Gold, RSM Platinum, and ZSM Diamond draw levels. Winner eligibility and selection is uniquely authenticated by customer loan numbers.
+              Official announcement of verified prize winners across {levelLabel('BSM')} Location, {levelLabel('ASM')}, {levelLabel('RSM')}, and {levelLabel('ZSM')} draw levels. Winner eligibility and selection is uniquely authenticated by customer loan numbers.
             </p>
           </div>
 
@@ -393,10 +394,10 @@ export const AdminWinnersListing: React.FC = () => {
                 className="w-full px-3.5 py-2.5 bg-[#F7F8FA] border border-[#DDE2E8] rounded-xl text-sm font-medium text-[#0B1F3A] focus:outline-hidden focus:ring-2 focus:ring-[#1557B0]/20 focus:border-[#1557B0] cursor-pointer"
               >
                 <option value="ALL">All Draw Levels</option>
-                <option value="BSM">BSM — Location-Wise</option>
-                <option value="ASM">ASM — Gold (Honda Activa)</option>
-                <option value="RSM">RSM — Platinum (Alto Car)</option>
-                <option value="ZSM">ZSM — Diamond (Grand Draw)</option>
+                <option value="BSM">{levelLabel('BSM')} — Location-Wise</option>
+                <option value="ASM">{levelLabel('ASM')} (Honda Activa)</option>
+                <option value="RSM">{levelLabel('RSM')} (Alto Car)</option>
+                <option value="ZSM">{levelLabel('ZSM')} (Grand Draw)</option>
               </select>
             </div>
           </div>
@@ -531,7 +532,6 @@ export const AdminWinnersListing: React.FC = () => {
               <tbody className="divide-y divide-[#E2E8F0] text-sm">
                 {paginatedWinners.map((winner, idx) => {
                   const serialNumber = (currentPage - 1) * itemsPerPage + idx + 1;
-                  const isRecent = isRecentWinner(winner.won_at);
                   const hasLoan = Boolean(winner.loan_number && String(winner.loan_number).trim());
 
                   return (
@@ -555,12 +555,6 @@ export const AdminWinnersListing: React.FC = () => {
                           <div>
                             <div className="font-bold text-[#0B1F3A] text-sm group-hover:text-[#1557B0] transition-colors flex items-center gap-2">
                               <span>{winner.customer_name || 'Customer'}</span>
-                              {isRecent && (
-                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-100 text-emerald-800 border border-emerald-300">
-                                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                                  Recent
-                                </span>
-                              )}
                             </div>
                             <div className="text-xs text-slate-500 font-mono mt-0.5">
                               {winner.customer_mobile ? `+91 XXXXX X${String(winner.customer_mobile).slice(-4)}` : 'Mobile Not Authorized'}
@@ -610,15 +604,6 @@ export const AdminWinnersListing: React.FC = () => {
                           <div>
                             <div className="font-bold text-[#0B1F3A] text-sm">
                               {winner.prize_name || 'Gift Prize'}
-                            </div>
-                            <div className="text-[11px] font-medium text-slate-500">
-                              {winner.tier === 1 ? (
-                                <span className="text-[#C79A3B] font-bold">★ Grand Prize (Tier 1)</span>
-                              ) : winner.tier === 2 ? (
-                                <span className="text-blue-600 font-semibold">Major Prize (Tier 2)</span>
-                              ) : (
-                                <span className="text-slate-500">Gift Item (Tier 3)</span>
-                              )}
                             </div>
                           </div>
                         </div>

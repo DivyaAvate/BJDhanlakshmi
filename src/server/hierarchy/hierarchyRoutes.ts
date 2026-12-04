@@ -25,6 +25,7 @@ import {
   validateReportQuery,
   validateAdminChangePasswordInput
 } from './hierarchyValidators';
+import { levelLabel } from '../../utils/levelLabels';
 import {
   buildHierarchyTree,
   getScopedHierarchyStats,
@@ -1969,7 +1970,7 @@ export function setupHierarchyRoutes(app: Express, pool: any) {
       if (!eligibleRoles.includes(target.role)) {
         return res.status(400).json({
           success: false,
-          message: `PIN change via this endpoint is only permitted for ASM, BSM, and RSM users. Target user role is ${target.role}.`
+          message: `PIN change via this endpoint is only permitted for ${levelLabel('ASM')}, ${levelLabel('BSM')}, and ${levelLabel('RSM')} users. Target user role is ${levelLabel(target.role)}.`
         });
       }
 

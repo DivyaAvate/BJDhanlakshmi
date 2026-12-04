@@ -25,6 +25,7 @@ import {
   RetailerDetailRow,
   BsmReportFilterParams
 } from '../../services/adminReportService';
+import { levelLabel } from '../../utils/levelLabels';
 
 interface BsmRetailerDetailDrawerProps {
   isOpen: boolean;
@@ -203,7 +204,7 @@ export const BsmRetailerDetailDrawer: React.FC<BsmRetailerDetailDrawerProps> = (
               onClick={handleExport}
               disabled={exporting || loading || retailers.length === 0}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50 transition-colors shadow-xs"
-              title="Export Retailers for this BSM"
+              title={`Export Retailers for this ${levelLabel('BSM')}`}
             >
               <Download className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">{exporting ? 'Exporting...' : 'Export Details'}</span>
@@ -341,7 +342,7 @@ export const BsmRetailerDetailDrawer: React.FC<BsmRetailerDetailDrawerProps> = (
               <Store className="w-12 h-12 text-gray-300 mx-auto mb-3" />
               <h4 className="text-base font-bold text-gray-800">No Retailers Found</h4>
               <p className="text-xs text-gray-500 mt-1 max-w-sm mx-auto">
-                No retailers were registered for this BSM within the selected date range and search criteria.
+                No retailers were registered for this {levelLabel('BSM')} within the selected date range and search criteria.
               </p>
             </div>
           ) : (

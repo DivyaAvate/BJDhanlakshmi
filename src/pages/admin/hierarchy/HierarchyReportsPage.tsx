@@ -23,6 +23,7 @@ import {
 } from '../../../services/hierarchyService';
 import { formatISTDate } from '../../../utils/timezone';
 import { getHierarchyShortLabel } from '../../../config/hierarchyRoles';
+import { levelLabel } from '../../../utils/levelLabels';
 import {
   BarChart3,
   TrendingUp,
@@ -749,8 +750,8 @@ export const HierarchyReportsPage: React.FC = () => {
       const totalInvoicesSum = rows.reduce((acc: number, r: any) => acc + r.invoices_count, 0);
 
       await exportToExcel({
-        sheetName: 'Silver Performance',
-        title: 'DHANLAKSHMI MAHA EVENTS - SILVER (BSM) MANAGERS REPORT',
+        sheetName: `${levelLabel('BSM')} Performance`,
+        title: `DHANLAKSHMI MAHA EVENTS - ${levelLabel('BSM', 'upper')} MANAGERS REPORT`,
         subtitle: `Generated on ${new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} | Total Silver Managers: ${rows.length}`,
         filename: buildExportFilename('Silver_Managers_Report', bsmsSearch ? 'Filtered' : 'All'),
         columns: [

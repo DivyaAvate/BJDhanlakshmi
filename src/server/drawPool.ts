@@ -17,6 +17,7 @@
  * so a loan split across two branches is excluded from both branches' draws.
  */
 import crypto from 'crypto';
+import { levelLabel } from '../utils/levelLabels';
 
 export const DEFAULT_LOAN_NUMBER_PATTERN = '^[A-Z]{2}[0-9]{9}$';
 export const LOAN_DRAW_ALGORITHM_VERSION = 'HMAC-SHA256-REJECT-V2-LOAN';
@@ -260,7 +261,7 @@ export function buildLoanEntries(rows: PoolRow[], conflicts: Map<string, GlobalL
         detail: type === 'CONFLICT_MULTIPLE_CUSTOMERS'
           ? `Loan assigned to ${merged.customer_ids.length} different customers`
           : type === 'CONFLICT_MULTIPLE_BRANCHES'
-            ? `Loan's coupons sit under more than one BSM/location`
+            ? `Loan's coupons sit under more than one ${levelLabel('BSM')}/location`
             : `Loan's coupons sit under ${merged.retailer_ids.length} different retailers` });
       continue;
     }

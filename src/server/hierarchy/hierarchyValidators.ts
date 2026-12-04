@@ -4,6 +4,7 @@
  */
 
 import { sanitizeMobileInput, isValidIndianMobile } from '../../utils/mobileValidation';
+import { levelLabel } from '../../utils/levelLabels';
 
 export interface RoleValidationResult {
   allowed: boolean;
@@ -695,7 +696,7 @@ export function validateReportQuery(
   let role: 'ZSM' | 'RSM' | 'ASM' | 'BSM' | undefined = undefined;
   if (query.role !== undefined && query.role !== '') {
     if (!['ZSM', 'RSM', 'ASM', 'BSM'].includes(query.role)) {
-      return { valid: false, error: "Invalid role. Allowed roles: ZSM, RSM, ASM, BSM" };
+      return { valid: false, error: `Invalid role. Allowed roles: ${levelLabel('ZSM')}, ${levelLabel('RSM')}, ${levelLabel('ASM')}, ${levelLabel('BSM')}` };
     }
     role = query.role;
   }

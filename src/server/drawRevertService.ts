@@ -8,6 +8,7 @@ import {
   revertDrawBatchOnConnection,
   RevertDrawBatchResult,
 } from './luckyDrawService';
+import { levelLabel } from '../utils/levelLabels';
 
 export type TestClassification = 'VERIFIED_TEST' | 'MIXED_TEST' | 'PRODUCTION';
 export type RevertMode = 'BATCH' | 'LOCATION' | 'LEVEL';
@@ -123,7 +124,7 @@ export async function listDrawsForRevert(
   let sql = `
     SELECT
       b.*,
-      CONCAT(COALESCE(hu.name, CONCAT('ZSM #', b.zsm_id)), IF(hu.full_name IS NOT NULL AND hu.full_name != '', CONCAT(' (', hu.full_name, ')'), '')) AS campaign_name,
+      CONCAT(COALESCE(hu.name, CONCAT('${levelLabel('ZSM')} #', b.zsm_id)), IF(hu.full_name IS NOT NULL AND hu.full_name != '', CONCAT(' (', hu.full_name, ')'), '')) AS campaign_name,
       COALESCE(ws.live_winners_count, 0) AS live_winners_count,
       COALESCE(ws.live_allocations_count, 0) AS live_allocations_count,
       ws.live_prize_summary,
@@ -591,12 +592,12 @@ export function isBulkResetEnabled(): boolean {
 /** The levels a "Revert ALL <level>" covers: that level and every level above it. */
 export function levelResetLevels(drawLevel: string): DrawLevel[] {
   const idx = LEVEL_RESET_ORDER.indexOf(String(drawLevel || '').toUpperCase() as DrawLevel);
-  if (idx < 0) throw new Error(`Invalid draw level "${drawLevel}" (expected BSM, ASM, RSM or ZSM).`);
+  if (idx < 0) throw new Error(`Invalid draw level "${drawLevel}" (expected ${levelLabel('BSM')}, ${levelLabel('ASM')}, ${levelLabel('RSM')} or ${levelLabel('ZSM')}).`);
   return LEVEL_RESET_ORDER.slice(idx);
 }
 
 export function levelResetConfirmPhrase(drawLevel: string): string {
-  return `REVERT ALL ${String(drawLevel || '').toUpperCase()}`;
+  return `REVERT ALL ${levelLabel(drawLevel, 'upper')}`;
 }
 
 /**
@@ -655,7 +656,7 @@ async function loadZsmNames(db: Pool | PoolConnection, zsmIds: number[]): Promis
        FROM hierarchy_users WHERE id IN (?)`,
     [zsmIds]
   );
-  for (const r of rows || []) names.set(Number(r.id), String(r.label || `ZSM #${r.id}`));
+  for (const r of rows || []) names.set(Number(r.id), String(r.label || `${levelLabel('ZSM')} #${r.id}`));
   return names;
 }
 
@@ -719,7 +720,7 @@ export async function previewLevelResetAll(pool: Pool, drawLevel: string, opts: 
     const lt = targets.filter((t) => t.draw_level === level);
     const byZsm = new Map<number, { zsm_id: number; zsm_name: string; batches: number; winners: number; in_progress: number }>();
     for (const t of lt) {
-      const z = byZsm.get(t.zsm_id) || { zsm_id: t.zsm_id, zsm_name: zsmNames.get(t.zsm_id) || `ZSM #${t.zsm_id}`, batches: 0, winners: 0, in_progress: 0 };
+      const z = byZsm.get(t.zsm_id) || { zsm_id: t.zsm_id, zsm_name: zsmNames.get(t.zsm_id) || `${levelLabel('ZSM')} #${t.zsm_id}`, batches: 0, winners: 0, in_progress: 0 };
       z.batches += 1;
       z.winners += winnersByBatch.get(t.batch_id) || 0;
       if (t.status === 'IN_PROGRESS') z.in_progress += 1;
@@ -748,7 +749,7 @@ export async function previewLevelResetAll(pool: Pool, drawLevel: string, opts: 
     byLevel,
     prizeRestore: prizeRows.map((r) => ({
       zsm_id: Number(r.zsm_id),
-      zsm_name: zsmNames.get(Number(r.zsm_id)) || `ZSM #${r.zsm_id}`,
+      zsm_name: zsmNames.get(Number(r.zsm_id)) || `${levelLabel('ZSM')} #${r.zsm_id}`,
       prize_id: Number(r.prize_id),
       prize_name: String(r.prize_name || ''),
       quantity_to_restore: Number(r.qty || 0),
@@ -795,7 +796,7 @@ export async function executeLevelResetAll(
     try {
       const targets = await loadLevelResetTargets(conn, levels, scopeOpts, true);
       if (!targets.length) {
-        throw new Error(`Nothing to revert: no COMPLETED or IN_PROGRESS ${levels.join('/')} batches.`);
+        throw new Error(`Nothing to revert: no COMPLETED or IN_PROGRESS ${levels.map((lv) => levelLabel(lv)).join('/')} batches.`);
       }
       const batchReason = `[LEVEL_RESET_ALL ${level}] ${reason}`;
       const results: RevertDrawBatchResult[] = [];

@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { CouponDistributionView } from './CouponDistributionView';
 import { exportToExcel, buildExportFilename } from '../../utils/excelExport';
 import AdminExcelExportButton from '../../components/admin/AdminExcelExportButton';
+import { levelLabel, levelManagerLabel } from '../../utils/levelLabels';
 import {
   Ticket,
   CheckCircle2,
@@ -3128,7 +3129,7 @@ const pageNumbers = useMemo(() => {
                     <span className="text-[11px] text-slate-500 block">Location ID: {bulkGenResult.location_id}</span>
                   </div>
                   <div className="mt-2">
-                    <span className="text-[11px] font-semibold text-slate-400 block">Silver Manager (BSM)</span>
+                    <span className="text-[11px] font-semibold text-slate-400 block">{levelManagerLabel('BSM')}</span>
                     <span className="font-bold text-slate-800">{bulkGenResult.bsm_name || 'Unassigned'}</span>
                   </div>
                   <div className="mt-2">
@@ -3231,7 +3232,7 @@ const pageNumbers = useMemo(() => {
                           </span>
                         </div>
                         <div>
-                          <span className="text-slate-400 block text-[10px]">Silver Manager (BSM):</span>
+                          <span className="text-slate-400 block text-[10px]">{levelManagerLabel('BSM')}:</span>
                           <span className="font-medium text-slate-800">{sel.bsm_name || 'Unassigned'}</span>
                         </div>
                         <div>
@@ -3313,7 +3314,7 @@ const pageNumbers = useMemo(() => {
                     <span>Atomic Bulk Generation Guarantees</span>
                   </div>
                   <p className="text-[11px] leading-relaxed">
-                    Codes are generated in application memory (^DM[A-Z0-9]{'{7}'}), chunk-inserted in multi-row batches, and committed atomically. Retailer territory location and BSM are inherited directly from the retailer's record.
+                    Codes are generated in application memory (^DM[A-Z0-9]{'{7}'}), chunk-inserted in multi-row batches, and committed atomically. Retailer territory location and {levelLabel('BSM')} are inherited directly from the retailer's record.
                   </p>
                 </div>
 

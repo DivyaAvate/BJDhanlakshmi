@@ -23,6 +23,7 @@ import {
 import SpinWheel, { WheelSegment } from '../../components/draw/SpinWheel';
 import { getSpinDurationMs } from '../../utils/spinDuration';
 import Confetti from '../../components/draw/Confetti';
+import { levelLabel, levelPluralLabel } from '../../utils/levelLabels';
 
 export type DrawLevel = 'BSM' | 'ASM' | 'RSM' | 'ZSM';
 
@@ -527,7 +528,7 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
           `${p.name} (need ${Number(p.quantity || 1)}, allocated ${Number(p.remaining_quantity ?? p.available_quantity ?? 0)})`
       )
       .join(', ');
-    return `Missing/insufficient ZSM prize allocation for ${list}. Import approved allocations in zsm_prize_inventory before starting.`;
+    return `Missing/insufficient ${levelLabel('ZSM')} prize allocation for ${list}. Import approved allocations before starting.`;
   }, [popupPrizesPreview]);
 
   // --- HANDLE SIMPLE KEY ACCESS (START123 ONLY) ---
@@ -612,16 +613,16 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
       if (wfCheck) {
         // Campaign-wide rule (every ZSM); the reason text comes from the server
         if (targetLevel === 'ASM' && !wfCheck.bsm.isCompleted) {
-          throw new Error(`Progression Blocked: ${wfCheck.asm.lockReason || 'complete every BSM location of all ZSMs first.'}`);
+          throw new Error(`Progression Blocked: ${wfCheck.asm.lockReason || `complete every ${levelLabel('BSM')} location of all ${levelPluralLabel('ZSM')} first.`}`);
         }
         if (targetLevel === 'RSM' && (!wfCheck.bsm.isCompleted || !wfCheck.asm.isCompleted)) {
-          throw new Error(`Progression Blocked: ${wfCheck.rsm.lockReason || 'complete every ASM scope of all ZSMs first.'}`);
+          throw new Error(`Progression Blocked: ${wfCheck.rsm.lockReason || `complete every ${levelLabel('ASM')} scope of all ${levelPluralLabel('ZSM')} first.`}`);
         }
         if (
           targetLevel === 'ZSM' &&
           (!wfCheck.bsm.isCompleted || !wfCheck.asm.isCompleted || !wfCheck.rsm.isCompleted)
         ) {
-          throw new Error(`Progression Blocked: ${wfCheck.zsm.lockReason || 'complete every RSM scope of all ZSMs first.'}`);
+          throw new Error(`Progression Blocked: ${wfCheck.zsm.lockReason || `complete every ${levelLabel('RSM')} scope of all ${levelPluralLabel('ZSM')} first.`}`);
         }
       }
 
@@ -978,7 +979,7 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
       <header className="h-14 shrink-0 px-4 lg:px-8 bg-gradient-to-r from-[#070f1d] via-[#0d1c33] to-[#070f1d] border-b border-amber-500/25 flex items-center justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0">
           <span className="px-3 py-1 rounded-full text-xs font-black uppercase tracking-wider bg-amber-500 text-slate-950 shadow shrink-0">
-            {activeLevel} LEVEL
+            {levelLabel(activeLevel, 'upper')} LEVEL
           </span>
 
           {stage === 'WHEEL_READY' && activeScope && (
@@ -1002,7 +1003,7 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
               className="px-3 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
             >
               <MapPin className="w-3.5 h-3.5" />
-              <span>{activeLevel === 'BSM' ? 'Locations' : `${activeLevel} Scopes`}</span>
+              <span>{activeLevel === 'BSM' ? 'Locations' : `${levelLabel(activeLevel)} Scopes`}</span>
             </button>
           )}
           <button
@@ -1065,7 +1066,7 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                 </h1>
                 <p className="text-sm sm:text-base font-bold text-slate-300 mt-0.5">
                   {activeScope?.scopeName}
-                  {activeScope?.bsmName ? ` • BSM: ${activeScope.bsmName}` : ''}
+                  {activeScope?.bsmName ? ` • ${levelLabel('BSM')}: ${activeScope.bsmName}` : ''}
                 </p>
               </div>
             </div>
@@ -1231,7 +1232,7 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
             <div className="flex flex-col items-center gap-3 text-amber-200/80">
               <RotateCw className="w-8 h-8 animate-spin text-amber-400" />
               <span className="text-sm font-bold tracking-wider uppercase">
-                Loading Available {activeLevel === 'BSM' ? 'Locations' : `${activeLevel} Scopes`}...
+                Loading Available {activeLevel === 'BSM' ? 'Locations' : `${levelLabel(activeLevel)} Scopes`}...
               </span>
             </div>
           )}
@@ -1265,7 +1266,7 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                     {status?.unmapped_retailers_count} unmapped paid retailer{status?.unmapped_retailers_count === 1 ? '' : 's'}
                   </span>{' '}
                   ({Number(status?.unmapped_coupons_count || 0).toLocaleString('en-IN')} assigned coupon{status?.unmapped_coupons_count === 1 ? '' : 's'})
-                  {' '}excluded from draw eligibility (missing active BSM / bsm_locations mapping).
+                  {' '}excluded from draw eligibility (missing active {levelLabel('BSM')} / location mapping).
                 </div>
               </div>
             )}
@@ -1280,24 +1281,24 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                   ALL DRAW LEVELS COMPLETED!
                 </h2>
                 <p className="text-sm text-slate-300">
-                  All eligible BSM, ASM, RSM, and ZSM draws have been declared and saved.
+                  All eligible {levelLabel('BSM')}, {levelLabel('ASM')}, {levelLabel('RSM')}, and {levelLabel('ZSM')} draws have been declared and saved.
                 </p>
                 <div className="grid grid-cols-4 gap-3 pt-2">
                   <div className="p-3 bg-slate-900/70 rounded-xl border border-slate-800">
                     <span className="block text-xl font-black text-amber-400">{status.bsm.completedCount}</span>
-                    <span className="text-[10px] text-slate-400 uppercase font-bold">BSM Locations</span>
+                    <span className="text-[10px] text-slate-400 uppercase font-bold">{levelLabel('BSM')} Locations</span>
                   </div>
                   <div className="p-3 bg-slate-900/70 rounded-xl border border-slate-800">
                     <span className="block text-xl font-black text-amber-400">{status.asm.completedCount}</span>
-                    <span className="text-[10px] text-slate-400 uppercase font-bold">ASM Draws</span>
+                    <span className="text-[10px] text-slate-400 uppercase font-bold">{levelLabel('ASM')} Draws</span>
                   </div>
                   <div className="p-3 bg-slate-900/70 rounded-xl border border-slate-800">
                     <span className="block text-xl font-black text-amber-400">{status.rsm.completedCount}</span>
-                    <span className="text-[10px] text-slate-400 uppercase font-bold">RSM Draws</span>
+                    <span className="text-[10px] text-slate-400 uppercase font-bold">{levelLabel('RSM')} Draws</span>
                   </div>
                   <div className="p-3 bg-slate-900/70 rounded-xl border border-slate-800">
                     <span className="block text-xl font-black text-amber-400">{status.zsm.completedCount}</span>
-                    <span className="text-[10px] text-slate-400 uppercase font-bold">ZSM Draws</span>
+                    <span className="text-[10px] text-slate-400 uppercase font-bold">{levelLabel('ZSM')} Draws</span>
                   </div>
                 </div>
               </div>
@@ -1309,10 +1310,10 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                 </div>
                 <div>
                   <h2 className="text-2xl sm:text-3xl font-black text-transparent bg-clip-text bg-gradient-to-r from-amber-200 via-amber-400 to-yellow-100">
-                    {activeLevel} LEVEL COMPLETED
+                    {levelLabel(activeLevel, 'upper')} LEVEL COMPLETED
                   </h2>
                   <p className="text-sm text-slate-300 mt-1">
-                    All eligible {activeLevel} draws and allocated gifts have been declared.
+                    All eligible {levelLabel(activeLevel)} draws and allocated gifts have been declared.
                   </p>
                 </div>
                 <button
@@ -1336,7 +1337,7 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                   }}
                   className="w-full py-3.5 px-6 rounded-2xl font-black text-slate-950 bg-gradient-to-r from-amber-400 via-amber-300 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-base shadow-xl flex items-center justify-center gap-2 cursor-pointer"
                 >
-                  <span>PROCEED TO {nextSequentialLevel} LEVEL</span>
+                  <span>PROCEED TO {levelLabel(nextSequentialLevel, 'upper')} LEVEL</span>
                   <ChevronRight className="w-5 h-5" />
                 </button>
               </div>
@@ -1363,7 +1364,7 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                       <React.Fragment key={lvl}>
                         {idx > 0 && <ChevronRight className="w-3.5 h-3.5 text-slate-600 shrink-0" />}
                         <div
-                          title={lvlLocked ? lvlLockReason || `${lvl} locked` : status?.progress?.[lvl]?.label || lvl}
+                          title={lvlLocked ? lvlLockReason || `${levelLabel(lvl)} locked` : status?.progress?.[lvl]?.label || levelLabel(lvl)}
                           className={`flex-1 py-1 px-2 rounded-xl text-[11px] font-black uppercase tracking-wider flex items-center justify-center gap-1 ${isCurr
                             ? 'bg-amber-500 text-slate-950 shadow'
                             : lvlDone
@@ -1375,7 +1376,7 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                         >
                           {lvlLocked && <Lock className="w-3 h-3 shrink-0" />}
                           {lvlDone && <CheckCircle2 className="w-3 h-3 shrink-0" />}
-                          <span>{lvl}</span>
+                          <span>{levelLabel(lvl)}</span>
                         </div>
                       </React.Fragment>
                     );
@@ -1385,16 +1386,16 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                 <div className="flex items-center justify-between border-b border-slate-800 pb-4">
                   <div>
                     <span className="px-3 py-1 rounded-full text-xs font-black uppercase tracking-wider bg-amber-500 text-slate-950">
-                      {activeLevel} LEVEL
+                      {levelLabel(activeLevel, 'upper')} LEVEL
                     </span>
                     <h2 className="text-xl font-black text-amber-200 mt-2">
-                      {activeLevel === 'BSM' ? 'Select BSM Location for Draw' : `Select Pending ${activeLevel} Scope`}
+                      {activeLevel === 'BSM' ? `Select ${levelLabel('BSM')} Location for Draw` : `Select Pending ${levelLabel(activeLevel)} Scope`}
                     </h2>
                     {status?.progress?.[activeLevel]?.label && (
                       <p
                         className="text-[11px] font-bold text-slate-400 mt-1"
                         data-testid="campaign-level-progress"
-                        title="All ZSMs: completed / eligible (per ZSM)"
+                        title={`All ${levelPluralLabel('ZSM')}: completed / eligible (per ${levelLabel('ZSM')})`}
                       >
                         {status.progress[activeLevel].label}
                       </p>
@@ -1427,18 +1428,18 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                 </div>
 
                 {statusLoading ? (
-                  <div className="py-8 text-center text-slate-400 text-sm flex items-center justify-center gap-2">
-                    <RotateCw className="w-5 h-5 animate-spin text-amber-400" />
-                    <span>Loading eligible {activeLevel} scopes...</span>
-                  </div>
-                ) : pendingItems.length > 0 ? (
-                  <>
-                    <div>
-                      <label className="block text-xs font-bold text-amber-300 uppercase tracking-wider mb-2">
-                        {activeLevel === 'BSM'
-                          ? 'Available Locations (Pending Gifts)'
-                          : `Available ${activeLevel} Draw Scopes`}
-                      </label>
+                    <div className="py-8 text-center text-slate-400 text-sm flex items-center justify-center gap-2">
+                      <RotateCw className="w-5 h-5 animate-spin text-amber-400" />
+                      <span>Loading eligible {levelLabel(activeLevel)} scopes...</span>
+                    </div>
+                  ) : pendingItems.length > 0 ? (
+                    <>
+                      <div>
+                        <label className="block text-xs font-bold text-amber-300 uppercase tracking-wider mb-2">
+                          {activeLevel === 'BSM'
+                            ? 'Available Locations (Pending Gifts)'
+                            : `Available ${levelLabel(activeLevel)} Draw Scopes`}
+                        </label>
                       <select
                         value={selectedScopeId || getIdForLevelItem(pendingItems[0], activeLevel)}
                         onChange={(e) => {
@@ -1450,8 +1451,8 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                         {dropdownItems.map((item) => {
                           const id = getIdForLevelItem(item, activeLevel);
                           const name = getNameForLevelItem(item, activeLevel);
-                          const zsmTag = item.zsm_name ? ` — ZSM: ${item.zsm_name}` : '';
-                          const bsmTag = activeLevel === 'BSM' && item.bsm_name ? ` — BSM: ${item.bsm_name}` : '';
+                          const zsmTag = item.zsm_name ? ` — ${levelLabel('ZSM')}: ${item.zsm_name}` : '';
+                          const bsmTag = activeLevel === 'BSM' && item.bsm_name ? ` — ${levelLabel('BSM')}: ${item.bsm_name}` : '';
                           const allocTag = !item.is_completed && item.allocation_missing ? ' — allocation missing' : '';
                           const prog = item.is_completed
                             ? ` — Completed (${item.total_gifts} Gifts)`
@@ -1574,10 +1575,10 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                     {statusRefreshing ? (
                       <span className="inline-flex items-center gap-2">
                         <RotateCw className="w-4 h-4 animate-spin text-amber-400" />
-                        Updating {activeLevel} list...
+                        Updating {levelLabel(activeLevel)} list...
                       </span>
                     ) : (
-                      <>No pending eligible scopes found at {activeLevel} level.</>
+                      <>No pending eligible scopes found at {levelLabel(activeLevel)} level.</>
                     )}
                   </div>
                 )}

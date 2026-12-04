@@ -38,6 +38,7 @@ const TS_SUITES = [
   'tests/mask_loan_number.test.ts',
   'tests/draw_screen_fullscreen_and_cheer.test.ts',
   'tests/campaign_wide_level_order.test.ts',
+  'tests/no_internal_level_labels_in_ui.test.ts',
 ];
 
 function readEnvDbUrl() {

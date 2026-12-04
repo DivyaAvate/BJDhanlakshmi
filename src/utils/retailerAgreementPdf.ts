@@ -1,6 +1,7 @@
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { formatISTDate, formatISTDateTime } from './timezone';
+import { levelLabel } from './levelLabels';
 import {
   ORGANIZER_SIGNATURE_BASE64,
   ORGANIZER_SIGNATURE_ASPECT_RATIO,
@@ -295,7 +296,7 @@ export function generateRetailerAgreementPdf(
     `Contact Mobile: ${data.contactNo || '________________________'}`,
     `Address: ${fullAddress || '________________________'}`,
     `Territory Location: ${data.locationName || 'To Be Assigned'}`,
-    `Assigned BSM: ${data.bsmName || 'To Be Assigned'}`,
+    `Assigned ${levelLabel('BSM')}: ${data.bsmName || 'To Be Assigned'}`,
     `GSTIN: ${data.gstNumber || 'Unregistered / Not Applicable'}`,
   ].join('\n');
 
@@ -649,7 +650,7 @@ export function generateRetailerAgreementPdf(
       ['Selected Campaign Package', data.packageName || 'Standard Package'],
       ['Total Event Fee Payable', `${fmtCurrency(pkgTotal)} (Base: ${fmtCurrency(pkgBaseFee)} + GST 18%: ${fmtCurrency(pkgGst)})`],
       ['Payment Method / Reference', data.paymentMethod || 'Online Gateway / Banking Transfer'],
-      ['Territory Location & BSM', `${data.locationName || 'Assigned Territory'}  |  BSM: ${data.bsmName || 'Assigned Officer'}`],
+      [`Territory Location & ${levelLabel('BSM')}`, `${data.locationName || 'Assigned Territory'}  |  ${levelLabel('BSM')}: ${data.bsmName || 'Assigned Officer'}`],
       ['Agreement Version & Execution', `${versionStr}  |  Executed: ${executionDate}`],
     ],
     theme: 'grid',

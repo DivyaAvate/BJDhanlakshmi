@@ -33,6 +33,7 @@ import {
 import Confetti from '../../components/draw/Confetti';
 import SpinWheel, { WheelSegment } from '../../components/draw/SpinWheel';
 import { resolvePrizeImage } from '../LiveScreen';
+import { levelLabel } from '../../utils/levelLabels';
 
 const getStoredAdminToken = () => {
   if (typeof window === 'undefined') return '';
@@ -758,14 +759,14 @@ export default function AdminLiveScreenControlRoom() {
           {/* Scope Hierarchy Badge */}
           <div className="hidden md:flex items-center gap-2 ml-4 pl-4 border-l border-white/10 text-xs">
             <span className="px-2 py-0.5 rounded-md font-bold bg-[#1a5fb4]/30 text-blue-300 border border-[#1a5fb4]/50">
-              {paramDrawLevel} Level
+              {levelLabel(paramDrawLevel)} Level
             </span>
             <span className="font-semibold text-white truncate max-w-[200px]" title={scopePreview?.scope_name}>
               {scopePreview?.scope_name || `Scope #${paramScopeId || 'All'}`}
             </span>
             {scopePreview?.zsm_id && (
               <span className="text-white/60 text-[11px]">
-                ZSM #{scopePreview.zsm_id}
+                {levelLabel('ZSM')} #{scopePreview.zsm_id}
               </span>
             )}
           </div>

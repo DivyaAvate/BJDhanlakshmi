@@ -14,6 +14,8 @@
  * ============================================================================
  */
 
+import { levelManagerLabel } from '../utils/levelLabels';
+
 export interface BulkCouponGenerationParams {
   retailerId: number;
   quantity: number;
@@ -230,13 +232,13 @@ export async function validateRetailerForCouponGeneration(
       [retailer.bsm_id]
     );
     if (!bsmRows || bsmRows.length === 0) {
-      const err: any = new Error(`Assigned Silver Manager (BSM ID: ${retailer.bsm_id}) was not found in corporate hierarchy.`);
+      const err: any = new Error(`Assigned ${levelManagerLabel('BSM')} (ID: ${retailer.bsm_id}) was not found in corporate hierarchy.`);
       err.statusCode = 400;
       throw err;
     }
     bsm = bsmRows[0];
     if (bsm.status && String(bsm.status).toLowerCase() !== 'active') {
-      const err: any = new Error(`Assigned Silver Manager "${bsm.name}" is currently inactive.`);
+      const err: any = new Error(`Assigned ${levelManagerLabel('BSM')} "${bsm.name}" is currently inactive.`);
       err.statusCode = 400;
       throw err;
     }

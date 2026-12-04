@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import { Pool } from 'mysql2/promise';
 import jwt from 'jsonwebtoken';
 import { JWT_SECRET } from './authMiddleware';
+import { levelLabel } from '../utils/levelLabels';
 import {
   getDrawScopes,
   getUnmappedRetailers,
@@ -160,7 +161,7 @@ export async function getWorkflowStatus(
   const perZsm = await Promise.all(
     zsms.map(async (z) => {
       const zsmId = Number(z.id);
-      const zsmName = String(z.name || z.full_name || `ZSM ${zsmId}`);
+      const zsmName = String(z.name || z.full_name || `${levelLabel('ZSM')} ${zsmId}`);
       if (options.source === 'snapshot') {
         const s = await loadWorkflowScopesFromSnapshot(pool, zsmId);
         if (s.timings && (s.timings.snapshot_load_ms > 0 || s.timings.total_ms > 1000)) {
@@ -203,7 +204,7 @@ export async function getWorkflowStatus(
   const bsmAssignMap = new Map<number, { bsm_id: number; bsm_names: string[] }>();
   for (const row of bsmAssignRows || []) {
     const locId = Number(row.location_id);
-    const label = String(row.bsm_name || row.bsm_code || 'BSM').trim();
+    const label = String(row.bsm_name || row.bsm_code || levelLabel('BSM')).trim();
     const existing = bsmAssignMap.get(locId);
     if (!existing) {
       bsmAssignMap.set(locId, { bsm_id: Number(row.bsm_id), bsm_names: [label] });
@@ -349,7 +350,7 @@ export async function executeWorkflowDraw(
   // No default ZSM: the scope's own ZSM (validated again inside executeCompleteDrawBatch)
   const zsmId = Number(params.zsmId || operator?.zsmId || 0) || (await resolveScopeZsmId(pool, drawLevel, scopeId));
   if (!zsmId) {
-    throw new Error(`Cannot resolve the ZSM of ${drawLevel} scope #${scopeId}.`);
+    throw new Error(`Cannot resolve the ${levelLabel('ZSM')} of ${levelLabel(drawLevel)} scope #${scopeId}.`);
   }
 
   // Campaign-wide level order across every active ZSM (executeCompleteDrawBatch checks it again under its lock)

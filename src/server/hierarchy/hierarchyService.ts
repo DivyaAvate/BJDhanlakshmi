@@ -4,6 +4,7 @@
  */
 
 import { HierarchyUser, isDescendantPath } from './hierarchyAuth';
+import { levelLabel, levelManagerLabel } from '../../utils/levelLabels';
 
 export interface HierarchyTreeNode {
   id: number;
@@ -350,11 +351,11 @@ export async function verifyBsmAssignmentTarget(
   const bsm = rows[0];
 
   if (bsm.role !== 'BSM') {
-    return { allowed: false, status: 400, message: `Invalid assignment: Target user has role '${bsm.role}'. Only Silver managers can be assigned shops.` };
+    return { allowed: false, status: 400, message: `Invalid assignment: Target user has role '${levelLabel(bsm.role)}'. Only ${levelManagerLabel('BSM')}s can be assigned shops.` };
   }
 
   if (bsm.status !== 'Active') {
-    return { allowed: false, status: 400, message: `Target Silver is not active (current status: ${bsm.status})` };
+    return { allowed: false, status: 400, message: `Target ${levelLabel('BSM')} is not active (current status: ${bsm.status})` };
   }
 
   // Admin can assign to any Active BSM

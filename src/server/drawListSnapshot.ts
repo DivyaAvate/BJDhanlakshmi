@@ -47,6 +47,7 @@ import {
   isDiamond1Zsm,
   mapUnmappedRetailerRows,
 } from './luckyDrawService';
+import { levelLabel } from '../utils/levelLabels';
 
 const REFRESH_AFTER_MS = 2 * 60 * 1000;
 const MAX_AGE_MS = 10 * 60 * 1000;
@@ -719,7 +720,7 @@ async function loadCampaignGateEligibility(
   const perZsm = await Promise.all(
     zsms.map(async (z: any) => {
       const zsmId = Number(z.id);
-      const zsmName = String(z.name || z.full_name || `ZSM ${zsmId}`);
+      const zsmName = String(z.name || z.full_name || `${levelLabel('ZSM')} ${zsmId}`);
       const [isDiamond1, bsmRules, asmRules, rsmRules, ...mem]: any = await Promise.all([
         isDiamond1Zsm(pool, zsmId),
         getZsmDrawRules(pool, zsmId, 'BSM'),

@@ -1,6 +1,7 @@
 import ExcelJS from 'exceljs';
 import type { Pool } from 'mysql2/promise';
 import { formatISTDateTime, getTodayIST } from '../utils/timezone';
+import { levelLabel } from '../utils/levelLabels';
 
 export interface RetailerWinnerRecord {
   id: number;
@@ -274,7 +275,7 @@ export async function exportRetailerWinnersWorkbook(
       w.loan_number,
       w.coupon_code,
       w.prize_name,
-      w.draw_level,
+      levelLabel(w.draw_level),
       w.location_name,
       w.batch_id,
       w.declared_at_ist,

@@ -14,6 +14,7 @@ import { EmptyState } from '../../../components/ui/EmptyState';
 import { RetailShopItem, hierarchyService } from '../../../services/hierarchyService';
 import { exportToExcel, buildExportFilename } from '../../../utils/excelExport';
 import { AdminExcelExportButton } from '../../../components/admin/AdminExcelExportButton';
+import { levelLabel } from '../../../utils/levelLabels';
 import {
   Store,
   UserCheck,
@@ -134,7 +135,7 @@ export const ShopAssignmentPage: React.FC = () => {
           { header: 'City', key: 'city', width: 16 },
           { header: 'District', key: 'district', width: 16 },
           { header: 'State', key: 'state', width: 16 },
-          { header: 'Assigned Silver (BSM)', key: 'bsm_name', width: 22 },
+          { header: `Assigned ${levelLabel('BSM')}`, key: 'bsm_name', width: 22 },
           { header: 'Status', key: 'status', width: 14 },
           { header: 'Coupons Issued', key: 'coupon_count', width: 16, type: 'number' },
           { header: 'Customers', key: 'customer_count', width: 14, type: 'number' },

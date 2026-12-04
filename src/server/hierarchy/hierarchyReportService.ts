@@ -10,6 +10,7 @@
 import { HierarchyUser, isDescendantPath } from './hierarchyAuth';
 import { buildISTDateFilter } from '../../utils/timezone';
 import { isRevenueAdjustmentEnabled, adjustRevenueAmount, getRevenueAdjustmentMultiplier } from '../systemSettingsService';
+import { levelLabel } from '../../utils/levelLabels';
 
 export interface DateRangeFilter {
   sql: string;
@@ -715,7 +716,7 @@ export async function getScopedShopReports(pool: any, caller: HierarchyUser, opt
     // Verify target BSM belongs to caller's territory
     if (caller.role === 'BSM') {
       if (targetBsmId !== caller.id) {
-        return { error: "Access denied: Cannot query another BSM's shops", statusCode: 403 };
+        return { error: `Access denied: Cannot query another ${levelLabel('BSM')}'s shops`, statusCode: 403 };
       }
     } else if (caller.role !== 'ADMIN') {
       const [targetBsm]: any = await pool.query(
@@ -723,7 +724,7 @@ export async function getScopedShopReports(pool: any, caller: HierarchyUser, opt
         [targetBsmId]
       );
       if (targetBsm.length === 0 || targetBsm[0].role !== 'BSM' || !isDescendantPath(targetBsm[0].path, caller.path)) {
-        return { error: "Access denied: Target BSM is outside your operational territory", statusCode: 403 };
+        return { error: `Access denied: Target ${levelLabel('BSM')} is outside your operational territory`, statusCode: 403 };
       }
     }
 
@@ -993,7 +994,7 @@ export async function getScopedCustomerReports(pool: any, caller: HierarchyUser,
 
     if (caller.role === 'BSM') {
       if (targetBsmId !== caller.id) {
-        return { error: "Access denied: Cannot query another BSM's customers", statusCode: 403 };
+        return { error: `Access denied: Cannot query another ${levelLabel('BSM')}'s customers`, statusCode: 403 };
       }
     } else if (caller.role !== 'ADMIN') {
       const [targetBsm]: any = await pool.query(
@@ -1001,7 +1002,7 @@ export async function getScopedCustomerReports(pool: any, caller: HierarchyUser,
         [targetBsmId]
       );
       if (targetBsm.length === 0 || targetBsm[0].role !== 'BSM' || !isDescendantPath(targetBsm[0].path, caller.path)) {
-        return { error: "Access denied: Target BSM is outside your operational territory", statusCode: 403 };
+        return { error: `Access denied: Target ${levelLabel('BSM')} is outside your operational territory`, statusCode: 403 };
       }
     }
     whereClauses.push("r.bsm_id = ?");
@@ -1223,7 +1224,7 @@ export async function getScopedCouponReports(pool: any, caller: HierarchyUser, o
 
     if (caller.role === 'BSM') {
       if (targetBsmId !== caller.id) {
-        return { error: "Access denied: Cannot query another BSM's coupons", statusCode: 403 };
+        return { error: `Access denied: Cannot query another ${levelLabel('BSM')}'s coupons`, statusCode: 403 };
       }
     } else if (caller.role !== 'ADMIN') {
       const [targetBsm]: any = await pool.query(
@@ -1231,7 +1232,7 @@ export async function getScopedCouponReports(pool: any, caller: HierarchyUser, o
         [targetBsmId]
       );
       if (targetBsm.length === 0 || targetBsm[0].role !== 'BSM' || !isDescendantPath(targetBsm[0].path, caller.path)) {
-        return { error: "Access denied: Target BSM is outside your operational territory", statusCode: 403 };
+        return { error: `Access denied: Target ${levelLabel('BSM')} is outside your operational territory`, statusCode: 403 };
       }
     }
     whereClauses.push("r.bsm_id = ?");
@@ -1640,7 +1641,7 @@ export async function getScopedInvoiceReports(pool: any, caller: HierarchyUser, 
 
     if (caller.role === 'BSM') {
       if (targetBsmId !== caller.id) {
-        return { error: "Access denied: Cannot query another BSM's invoices", statusCode: 403 };
+        return { error: `Access denied: Cannot query another ${levelLabel('BSM')}'s invoices`, statusCode: 403 };
       }
     } else if (caller.role !== 'ADMIN') {
       const [targetBsm]: any = await pool.query(
@@ -1648,7 +1649,7 @@ export async function getScopedInvoiceReports(pool: any, caller: HierarchyUser, 
         [targetBsmId]
       );
       if (targetBsm.length === 0 || targetBsm[0].role !== 'BSM' || !isDescendantPath(targetBsm[0].path, caller.path)) {
-        return { error: "Access denied: Target BSM is outside your operational territory", statusCode: 403 };
+        return { error: `Access denied: Target ${levelLabel('BSM')} is outside your operational territory`, statusCode: 403 };
       }
     }
     whereClauses.push("r.bsm_id = ?");
@@ -1790,7 +1791,7 @@ export async function getScopedBsmPerformanceReports(pool: any, caller: Hierarch
     }
 
     if (caller.role === 'BSM' && targetBsmId !== caller.id) {
-      return { error: "Access denied: Cannot query another BSM's performance", statusCode: 403 };
+      return { error: `Access denied: Cannot query another ${levelLabel('BSM')}'s performance`, statusCode: 403 };
     }
 
     whereClauses.push("hu.id = ?");

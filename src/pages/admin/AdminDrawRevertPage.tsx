@@ -19,6 +19,7 @@ import {
 import { formatISTDateTime } from '../../utils/timezone';
 import { TestCouponAssignmentSection } from '../../components/admin/TestCouponAssignmentSection';
 import { CampaignLevelResetSection } from '../../components/admin/CampaignLevelResetSection';
+import { levelLabel } from '../../utils/levelLabels';
 
 type DrawLevel = 'BSM' | 'ASM' | 'RSM' | 'ZSM';
 type RevertMode = 'BATCH' | 'LOCATION' | 'LEVEL';
@@ -511,10 +512,10 @@ export function AdminDrawRevertPage() {
                 onChange={(e) => setBulkLocLevel(e.target.value as DrawLevel)}
                 className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-800 bg-white"
               >
-                <option value="BSM">BSM</option>
-                <option value="ASM">ASM</option>
-                <option value="RSM">RSM</option>
-                <option value="ZSM">ZSM</option>
+                <option value="BSM">{levelLabel('BSM')}</option>
+                <option value="ASM">{levelLabel('ASM')}</option>
+                <option value="RSM">{levelLabel('RSM')}</option>
+                <option value="ZSM">{levelLabel('ZSM')}</option>
               </select>
             </div>
             <div>
@@ -589,10 +590,10 @@ export function AdminDrawRevertPage() {
                 onChange={(e) => setBulkResetLevel(e.target.value as DrawLevel)}
                 className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-800 bg-white"
               >
-                <option value="BSM">BSM Level</option>
-                <option value="ASM">ASM Level</option>
-                <option value="RSM">RSM Level</option>
-                <option value="ZSM">ZSM Level</option>
+                <option value="BSM">{levelLabel('BSM')} Level</option>
+                <option value="ASM">{levelLabel('ASM')} Level</option>
+                <option value="RSM">{levelLabel('RSM')} Level</option>
+                <option value="ZSM">{levelLabel('ZSM')} Level</option>
               </select>
             </div>
           </div>
@@ -609,7 +610,7 @@ export function AdminDrawRevertPage() {
             className="w-full py-2.5 px-4 rounded-xl text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white cursor-pointer flex items-center justify-center gap-2"
           >
             <ShieldAlert className="w-3.5 h-3.5" />
-            Preview &amp; Reset Verified Test {bulkResetLevel} Level
+            Preview &amp; Reset Verified Test {levelLabel(bulkResetLevel)} Level
           </button>
         </div>
       </div>
@@ -671,11 +672,11 @@ export function AdminDrawRevertPage() {
             onChange={(e) => setFilterLevel(e.target.value)}
             className="rounded-xl border border-slate-200 px-3 py-2 text-xs font-medium text-slate-700 bg-white"
           >
-            <option value="ALL">All Levels (BSM / ASM / RSM / ZSM)</option>
-            <option value="BSM">BSM</option>
-            <option value="ASM">ASM</option>
-            <option value="RSM">RSM</option>
-            <option value="ZSM">ZSM</option>
+            <option value="ALL">All Levels ({levelLabel('BSM')} / {levelLabel('ASM')} / {levelLabel('RSM')} / {levelLabel('ZSM')})</option>
+            <option value="BSM">{levelLabel('BSM')}</option>
+            <option value="ASM">{levelLabel('ASM')}</option>
+            <option value="RSM">{levelLabel('RSM')}</option>
+            <option value="ZSM">{levelLabel('ZSM')}</option>
           </select>
 
           <select
@@ -772,7 +773,7 @@ export function AdminDrawRevertPage() {
                     <td className="px-4 py-3 font-semibold text-slate-800 whitespace-nowrap">{b.campaign_name}</td>
                     <td className="px-4 py-3">
                       <span className="px-2 py-0.5 rounded-md font-bold bg-[#0B1F3A] text-[#E2C47E] text-[11px]">
-                        {b.draw_level}
+                        {levelLabel(b.draw_level)}
                       </span>
                     </td>
                     <td className="px-4 py-3 space-y-1">
@@ -866,7 +867,7 @@ export function AdminDrawRevertPage() {
                     <td className="px-4 py-3 font-semibold text-slate-800 whitespace-nowrap">{log.admin_name}</td>
                     <td className="px-4 py-3 text-slate-700 whitespace-nowrap">{log.campaign_name}</td>
                     <td className="px-4 py-3">
-                      <span className="font-bold text-[#0B1F3A]">{log.draw_level}</span> • {log.scope_name}
+                      <span className="font-bold text-[#0B1F3A]">{levelLabel(log.draw_level)}</span> • {log.scope_name}
                     </td>
                     <td className="px-4 py-3 font-mono text-[11px] text-slate-600">{log.batch_id}</td>
                     <td className="px-4 py-3 text-[11px] text-slate-600">
@@ -952,7 +953,7 @@ export function AdminDrawRevertPage() {
                           <div key={b.batch_id} className="p-3 flex items-center justify-between gap-2 text-xs">
                             <div>
                               <div className="font-bold text-slate-900">
-                                {b.campaign_name} • {b.draw_level} • {b.location_name}
+                                {b.campaign_name} • {levelLabel(b.draw_level)} • {b.location_name}
                               </div>
                               <div className="font-mono text-[11px] text-slate-500">{b.batch_id}</div>
                             </div>

@@ -12,11 +12,13 @@
 
 export type InternalHierarchyRole = 'ZSM' | 'RSM' | 'ASM' | 'BSM';
 
+import { LEVEL_LABELS, levelLabel, levelManagerLabel, levelPluralLabel } from '../utils/levelLabels';
+
 export const HIERARCHY_ROLE_LABELS: Record<InternalHierarchyRole, string> = {
-  ZSM: 'Diamond',
-  RSM: 'Platinum',
-  ASM: 'Gold',
-  BSM: 'Silver',
+  ZSM: LEVEL_LABELS.ZSM,
+  RSM: LEVEL_LABELS.RSM,
+  ASM: LEVEL_LABELS.ASM,
+  BSM: LEVEL_LABELS.BSM,
 };
 
 export const HIERARCHY_ROLE_PLURALS: Record<InternalHierarchyRole, string> = {
@@ -106,8 +108,7 @@ export function getHierarchyRoleDisplay(role?: string | null): HierarchyRoleDisp
  */
 export function getHierarchyRoleLabel(role?: string | null): string {
   if (!role) return '';
-  const upper = role.toUpperCase() as InternalHierarchyRole;
-  return HIERARCHY_ROLE_DISPLAY[upper]?.name || HIERARCHY_ROLE_LABELS[upper] || role;
+  return levelLabel(role);
 }
 
 /**
@@ -117,7 +118,7 @@ export function getHierarchyRoleLabel(role?: string | null): string {
 export function getHierarchyManagerLabel(role?: string | null): string {
   if (!role) return '';
   const upper = role.toUpperCase() as InternalHierarchyRole;
-  return HIERARCHY_ROLE_DISPLAY[upper]?.managerLabel || `${role} Manager`;
+  return HIERARCHY_ROLE_DISPLAY[upper]?.managerLabel || levelManagerLabel(role);
 }
 
 /**
@@ -181,7 +182,7 @@ export function getHierarchyShortLabel(role?: string | null): string {
 export function getHierarchyRolePlural(role?: string | null): string {
   if (!role) return '';
   const upper = role.toUpperCase() as InternalHierarchyRole;
-  return HIERARCHY_ROLE_PLURALS[upper] || `${role} Managers`;
+  return HIERARCHY_ROLE_PLURALS[upper] || levelPluralLabel(role, 'Managers');
 }
 
 /**

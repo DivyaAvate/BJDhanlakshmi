@@ -19,6 +19,7 @@ import { useAdminDiamondScope } from '../../../context/DiamondScopeContext';
 import { formatISTDate } from '../../../utils/timezone';
 import { exportToExcel, buildExportFilename } from '../../../utils/excelExport';
 import { AdminExcelExportButton } from '../../../components/admin/AdminExcelExportButton';
+import { levelLabel } from '../../../utils/levelLabels';
 import {
   UserPlus,
   Eye,
@@ -150,8 +151,8 @@ export const ZsmListPage: React.FC = () => {
       }));
 
       await exportToExcel({
-        sheetName: 'Diamond Managers',
-        title: 'DHANLAKSHMI MAHA EVENTS - DIAMOND (ZSM) MANAGERS',
+        sheetName: `${levelLabel('ZSM')} Managers`,
+        title: `DHANLAKSHMI MAHA EVENTS - ${levelLabel('ZSM', 'upper')} MANAGERS`,
         subtitle: `Generated on ${new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} | Total Accounts: ${rows.length}`,
         filename: buildExportFilename('Diamond_Managers', filters.search ? 'Filtered' : 'All'),
         columns: [

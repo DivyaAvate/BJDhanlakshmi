@@ -40,6 +40,7 @@ import {
 import { maskMobile } from '../utils/maskMobile';
 import { maskWheelSegments } from '../utils/maskLoanNumber';
 import { getCampaignGateEligibility } from './drawListSnapshot';
+import { levelLabel } from '../utils/levelLabels';
 
 export {
   verifyTestEnvironmentSafety,
@@ -841,7 +842,7 @@ export function resolveBsmRuleSync(
   if (rules.length === 0) {
     return {
       isEligible: false,
-      lockReason: 'No draw rules configured for this ZSM',
+      lockReason: `No draw rules configured for this ${levelLabel('ZSM')}`,
       rule: null
     };
   }
@@ -850,7 +851,7 @@ export function resolveBsmRuleSync(
   const minRequired = rules[0]?.min_coupons || 250;
   if (couponCount < minRequired) {
     const lockMsg = minRequired > 250
-      ? `Draw locked — ${minRequired.toLocaleString('en-IN')} issued coupons required for this ZSM`
+      ? `Draw locked — ${minRequired.toLocaleString('en-IN')} issued coupons required for this ${levelLabel('ZSM')}`
       : 'Draw locked — 250 issued coupons required';
     return {
       isEligible: false,
@@ -877,7 +878,7 @@ export function resolveBsmRuleSync(
     return {
       isEligible: false,
       lockReason: minRequired > 250
-        ? `Draw locked — ${minRequired.toLocaleString('en-IN')} issued coupons required for this ZSM`
+        ? `Draw locked — ${minRequired.toLocaleString('en-IN')} issued coupons required for this ${levelLabel('ZSM')}`
         : 'Draw locked — 250 issued coupons required',
       rule: null
     };
@@ -940,7 +941,7 @@ export async function validateScopeBelongsToZsm(
     [zsmId]
   );
   if (!zsm) {
-    return { valid: false, scopeName: '', error: `Invalid or inactive ZSM ID #${zsmId}` };
+    return { valid: false, scopeName: '', error: `Invalid or inactive ${levelLabel('ZSM')} ID #${zsmId}` };
   }
 
   if (drawLevel === 'BSM') {
@@ -956,7 +957,7 @@ export async function validateScopeBelongsToZsm(
       return {
         valid: false,
         scopeName: loc.location_name,
-        error: `Location "${loc.location_name}" (ID #${scopeId}) belongs to ZSM #${loc.zsm_id}, not selected ZSM #${zsmId}`
+        error: `Location "${loc.location_name}" (ID #${scopeId}) belongs to ${levelLabel('ZSM')} #${loc.zsm_id}, not selected ${levelLabel('ZSM')} #${zsmId}`
       };
     }
     return { valid: true, scopeName: loc.location_name };
@@ -969,16 +970,16 @@ export async function validateScopeBelongsToZsm(
       [scopeId]
     );
     if (!asm) {
-      return { valid: false, scopeName: '', error: `ASM #${scopeId} not found or inactive` };
+      return { valid: false, scopeName: '', error: `${levelLabel('ASM')} #${scopeId} not found or inactive` };
     }
     if (!asm.path || !asm.path.startsWith(zsm.path)) {
       return {
         valid: false,
         scopeName: `${asm.name} (${asm.full_name})`,
-        error: `ASM "${asm.name}" (ID #${scopeId}) does not descend from ZSM #${zsmId} (${zsm.name})`
+        error: `${levelLabel('ASM')} "${asm.name}" (ID #${scopeId}) does not descend from ${levelLabel('ZSM')} #${zsmId} (${zsm.name})`
       };
     }
-    return { valid: true, scopeName: `${asm.name} (${asm.full_name || 'ASM'})` };
+    return { valid: true, scopeName: `${asm.name} (${asm.full_name || levelLabel('ASM')})` };
   }
 
   if (drawLevel === 'RSM') {
@@ -988,16 +989,16 @@ export async function validateScopeBelongsToZsm(
       [scopeId]
     );
     if (!rsm) {
-      return { valid: false, scopeName: '', error: `RSM #${scopeId} not found or inactive` };
+      return { valid: false, scopeName: '', error: `${levelLabel('RSM')} #${scopeId} not found or inactive` };
     }
     if (!rsm.path || !rsm.path.startsWith(zsm.path)) {
       return {
         valid: false,
         scopeName: `${rsm.name} (${rsm.full_name})`,
-        error: `RSM "${rsm.name}" (ID #${scopeId}) does not descend from ZSM #${zsmId} (${zsm.name})`
+        error: `${levelLabel('RSM')} "${rsm.name}" (ID #${scopeId}) does not descend from ${levelLabel('ZSM')} #${zsmId} (${zsm.name})`
       };
     }
-    return { valid: true, scopeName: `${rsm.name} (${rsm.full_name || 'RSM'})` };
+    return { valid: true, scopeName: `${rsm.name} (${rsm.full_name || levelLabel('RSM')})` };
   }
 
   if (drawLevel === 'ZSM') {
@@ -1006,13 +1007,13 @@ export async function validateScopeBelongsToZsm(
       return {
         valid: false,
         scopeName: '',
-        error: `Scope ID #${scopeId} does not match selected ZSM ID #${zsmId}`
+        error: `Scope ID #${scopeId} does not match selected ${levelLabel('ZSM')} ID #${zsmId}`
       };
     }
-    return { valid: true, scopeName: `${zsm.name} (${zsm.full_name || 'ZSM'})` };
+    return { valid: true, scopeName: `${zsm.name} (${zsm.full_name || levelLabel('ZSM')})` };
   }
 
-  return { valid: false, scopeName: '', error: `Unknown draw level: ${drawLevel}` };
+  return { valid: false, scopeName: '', error: `Unknown draw level: ${levelLabel(drawLevel)}` };
 }
 
 /**
@@ -1311,13 +1312,13 @@ export function mapUnmappedRetailerRows(
   const retailers: UnmappedRetailerInfo[] = rows.map((row: any) => {
     let failure_reason = 'Invalid hierarchy mapping';
     if (!row.bsm_id) {
-      failure_reason = 'Retailer has no BSM assigned (bsm_id IS NULL)';
+      failure_reason = `Retailer has no ${levelLabel('BSM')} assigned`;
     } else if (!row.bsm_role || row.bsm_role !== 'BSM') {
-      failure_reason = `Assigned user #${row.bsm_id} is not an active BSM`;
+      failure_reason = `Assigned user #${row.bsm_id} is not an active ${levelLabel('BSM')}`;
     } else if (row.bsm_status !== 'Active') {
-      failure_reason = `Assigned BSM #${row.bsm_id} (${row.bsm_name || 'Unknown'}) status is ${row.bsm_status}`;
+      failure_reason = `Assigned ${levelLabel('BSM')} #${row.bsm_id} (${row.bsm_name || 'Unknown'}) status is ${row.bsm_status}`;
     } else if (!Number(row.has_valid_bsm_location)) {
-      failure_reason = `Retailer (bsm_id=${row.bsm_id}, location_id=${row.location_id}) is missing from bsm_locations for ZSM`;
+      failure_reason = `Retailer (#${row.retailer_id}, location #${row.location_id}) is missing ${levelLabel('BSM')} location mapping for ${levelLabel('ZSM')}`;
     }
 
     return {
@@ -1393,9 +1394,9 @@ export function allocationCheck(
 }
 
 export const UPPER_LEVEL_FALLBACKS: Record<Exclude<DrawLevel, 'BSM'>, { condition: string; gifts: number }> = {
-  ASM: { condition: 'ASM Gold Draw (Honda Activa)', gifts: 1 },
-  RSM: { condition: 'RSM Platinum Draw (Alto Car)', gifts: 1 },
-  ZSM: { condition: 'ZSM Diamond Draw (117 Prizes)', gifts: 117 },
+  ASM: { condition: `${levelLabel('ASM')} Draw (Honda Activa)`, gifts: 1 },
+  RSM: { condition: `${levelLabel('RSM')} Draw (Alto Car)`, gifts: 1 },
+  ZSM: { condition: `${levelLabel('ZSM')} Draw (117 Prizes)`, gifts: 117 },
 };
 
 /** Base BSM eligibility + allocation status (independent of draw_batches). Shared by assembleDrawScopes and gate cache. */
@@ -1471,7 +1472,7 @@ function buildCampaignLevelProgress(level: DrawLevel, by_zsm: ZsmLevelProgress[]
     pending: sum('pending'),
     allocation_missing: sum('allocation_missing'),
     by_zsm,
-    label: `${level}: ${completed}/${total} completed (${by_zsm.map((z) => `${z.zsm_id}: ${z.completed}/${z.total}`).join(', ')})`,
+    label: `${levelLabel(level)}: ${completed}/${total} completed (${by_zsm.map((z) => `${z.zsm_id}: ${z.completed}/${z.total}`).join(', ')})`,
   };
 }
 
@@ -1497,13 +1498,13 @@ export function summarizeCampaignLevel(
 
 const LEVEL_ORDER: DrawLevel[] = ['BSM', 'ASM', 'RSM', 'ZSM'];
 const levelUnit = (level: DrawLevel, n: number) =>
-  level === 'BSM' ? `BSM location${n === 1 ? '' : 's'}` : `${level} scope${n === 1 ? '' : 's'}`;
+  level === 'BSM' ? `${levelLabel('BSM')} location${n === 1 ? '' : 's'}` : `${levelLabel(level)} scope${n === 1 ? '' : 's'}`;
 
 /**
  * Campaign-wide lock reason for `target`, or null when it is unlocked: every eligible scope of every
  * previous level in EVERY active ZSM must be fully completed. Not-eligible scopes never block, an
  * eligible scope without allocation does ("allocation missing"), REVERTED batches count as not done.
- * e.g. "ASM locked: 12 BSM locations pending (ZSM 589: 12)".
+ * e.g. "Gold locked: 12 Silver locations pending (Diamond 589: 12)".
  */
 export function campaignLevelLockReason(
   target: DrawLevel,
@@ -1517,11 +1518,11 @@ export function campaignLevelLockReason(
     if (p.pending > 0) {
       const parts = p.by_zsm
         .filter((z) => z.pending > 0)
-        .map((z) => `ZSM ${z.zsm_id}: ${z.pending}${z.allocation_missing > 0 ? `, ${z.allocation_missing} allocation missing` : ''}`);
-      return `${target} locked: ${p.pending} ${levelUnit(prior, p.pending)} pending (${parts.join('; ')})`;
+        .map((z) => `${levelLabel('ZSM')} ${z.zsm_id}: ${z.pending}${z.allocation_missing > 0 ? `, ${z.allocation_missing} allocation missing` : ''}`);
+      return `${levelLabel(target)} locked: ${p.pending} ${levelUnit(prior, p.pending)} pending (${parts.join('; ')})`;
     }
     if (prior === 'BSM' && p.completed === 0) {
-      return `${target} locked: no BSM location has been completed yet`;
+      return `${levelLabel(target)} locked: no ${levelLabel('BSM')} location has been completed yet`;
     }
   }
   return null;
@@ -1571,7 +1572,7 @@ export async function loadCampaignScopes(
       Promise.all(
         zsms.map(async (z) => ({
           zsm_id: Number(z.id),
-          zsm_name: String(z.name || z.full_name || `ZSM ${z.id}`),
+          zsm_name: String(z.name || z.full_name || `${levelLabel('ZSM')} ${z.id}`),
           scopes: await getDrawScopes(pool, level, Number(z.id), conflicts),
         }))
       )
@@ -1833,7 +1834,7 @@ export async function getDrawDataIssues(
   }
   if (bsmIds.length) {
     const [bs]: any = await pool.query('SELECT id, COALESCE(NULLIF(TRIM(full_name), ""), name) AS label FROM hierarchy_users WHERE id IN (?)', [bsmIds]);
-    for (const b of bs || []) bsmNames.set(Number(b.id), b.label || `BSM #${b.id}`);
+    for (const b of bs || []) bsmNames.set(Number(b.id), b.label || `${levelLabel('BSM')} #${b.id}`);
   }
 
   const enriched = page.map((i) => ({
@@ -2122,9 +2123,9 @@ export async function assembleDrawScopes(
   const levelRules = await getZsmDrawRules(pool, zsmId, drawLevel);
   const levelRule = levelRules[0] || null;
   const fallbackNames: Record<Exclude<DrawLevel, 'BSM'>, { condition: string; gifts: number }> = {
-    ASM: { condition: 'ASM Gold Draw (Honda Activa)', gifts: 1 },
-    RSM: { condition: 'RSM Platinum Draw (Alto Car)', gifts: 1 },
-    ZSM: { condition: 'ZSM Diamond Draw (117 Prizes)', gifts: 117 },
+    ASM: { condition: `${levelLabel('ASM')} Draw (Honda Activa)`, gifts: 1 },
+    RSM: { condition: `${levelLabel('RSM')} Draw (Alto Car)`, gifts: 1 },
+    ZSM: { condition: `${levelLabel('ZSM')} Draw (117 Prizes)`, gifts: 117 },
   };
   const fallback = fallbackNames[drawLevel];
   const requiredGifts = Number(levelRule?.total_gifts || fallback.gifts);
@@ -2140,7 +2141,7 @@ export async function assembleDrawScopes(
 
     const isLocked = !levelRule || eligible === 0 || eligible < requiredGifts || isCompleted;
     const lockReason = !levelRule
-      ? `No rules configured for ${drawLevel} level`
+      ? `No rules configured for ${levelLabel(drawLevel)} level`
       : (isCompleted
           ? `Draw already completed on ${new Date(completedBatch.completed_at || completedBatch.created_at).toLocaleDateString('en-IN')}`
           : (eligible === 0
@@ -2153,7 +2154,7 @@ export async function assembleDrawScopes(
     if (isCompleted) {
       exclusionReason = `Draw already completed (Batch: ${completedBatch.batch_id} with ${completedBatch.total_winners_count} winners)`;
     } else if (!levelRule) {
-      exclusionReason = `No applicable rule configured for ${drawLevel} level`;
+      exclusionReason = `No applicable rule configured for ${levelLabel(drawLevel)} level`;
     } else if (eligible === 0) {
       exclusionReason = 'No eligible customer-assigned coupons (all previous winners or unassigned)';
     } else if (eligible < requiredGifts) {
@@ -2168,7 +2169,7 @@ export async function assembleDrawScopes(
 
     return {
       scope_id: u.scope_id,
-      scope_name: `${u.scope_name || (drawLevel === 'ZSM' ? 'Diamond' : drawLevel)} (${u.full_name || drawLevel})`,
+      scope_name: `${u.scope_name || levelLabel(drawLevel)} (${u.full_name || levelLabel(drawLevel)})`,
       issued_coupons: Number(counts.issued_coupons || 0),
       customer_assigned_coupons: Number(counts.customer_assigned_coupons || 0),
       total_retailer_coupons: Number(counts.total_retailer_coupons || 0),
@@ -2223,7 +2224,7 @@ export async function previewDrawScope(
       data_issues_summary: summarizeIssues([]),
       previously_excluded_winners: 0,
       is_locked: true,
-      lock_reason: validation.error || 'Scope does not belong to authorized ZSM hierarchy.',
+      lock_reason: validation.error || `Scope does not belong to authorized ${levelLabel('ZSM')} hierarchy.`,
       undersubscribed_warning: null,
       applicable_condition: null,
       total_gifts: 0,
@@ -2344,7 +2345,7 @@ export async function previewDrawScope(
       const zsmRow = zsmInvMap.get(g.prize_id);
       if (!zsmRow) {
         hasInventoryShortage = true;
-        const msg = `No inventory allocated for prize ${g.name} in ZSM ${zsmLabel}`;
+        const msg = `No inventory allocated for prize ${g.name} in ${levelLabel('ZSM')} ${zsmLabel}`;
         if (!missingInventoryError) missingInventoryError = msg;
         inventoryStatus.push({
           prize_id: g.prize_id,
@@ -2506,7 +2507,7 @@ export async function getScopeParticipants(
 }> {
   const validation = await validateScopeBelongsToZsm(pool, drawLevel, zsmId, scopeId);
   if (!validation.valid) {
-    throw new Error(validation.error || 'Scope does not belong to authorized ZSM hierarchy.');
+    throw new Error(validation.error || `Scope does not belong to authorized ${levelLabel('ZSM')} hierarchy.`);
   }
   const scopeName = validation.scopeName;
 
@@ -2634,11 +2635,11 @@ async function executePoolSelectionAndInsert(
   for (const g of preview.gift_breakdown) {
     const zsmRow = zsmLockedMap.get(g.prize_id);
     if (!zsmRow) {
-      throw new Error(`No inventory allocated for prize ${g.name} in ZSM ${zsmLabel}`);
+      throw new Error(`No inventory allocated for prize ${g.name} in ${levelLabel('ZSM')} ${zsmLabel}`);
     }
     const rem = Math.max(0, Number(zsmRow.remaining_quantity || 0));
     if (rem < g.quantity) {
-      throw new Error(`Prize inventory shortage for ${g.name} in ZSM ${zsmLabel}. Available: ${rem}, Needed: ${g.quantity}`);
+      throw new Error(`Prize inventory shortage for ${g.name} in ${levelLabel('ZSM')} ${zsmLabel}. Available: ${rem}, Needed: ${g.quantity}`);
     }
   }
 
@@ -2797,7 +2798,7 @@ async function executePoolSelectionAndInsert(
       [qty, zsmId, pId]
     );
     if (!zsmUpd || zsmUpd.affectedRows === 0) {
-      throw new Error(`No inventory allocated for prize #${pId} in ZSM ${zsmLabel}`);
+      throw new Error(`No inventory allocated for prize #${pId} in ${levelLabel('ZSM')} ${zsmLabel}`);
     }
     await connection.query(
       'UPDATE prizes SET drawn_quantity = drawn_quantity + ? WHERE id = ?',
@@ -2861,7 +2862,7 @@ export async function createDrawBatch(
     // Validate scope belongs to authorized ZSM hierarchy
     const validation = await validateScopeBelongsToZsm(pool, drawLevel, zsmId, scopeId);
     if (!validation.valid) {
-      throw new Error(validation.error || 'Scope does not belong to authorized ZSM hierarchy.');
+      throw new Error(validation.error || `Scope does not belong to authorized ${levelLabel('ZSM')} hierarchy.`);
     }
 
     // Idempotency Check (under lock): Does an active batch already exist for this scope?
@@ -3068,7 +3069,7 @@ export async function executeCompleteDrawBatch(
     // Validate scope belongs to authorized ZSM hierarchy
     const validation = await validateScopeBelongsToZsm(pool, drawLevel, zsmId, scopeId);
     if (!validation.valid) {
-      throw new Error(validation.error || 'Scope does not belong to authorized ZSM hierarchy.');
+      throw new Error(validation.error || `Scope does not belong to authorized ${levelLabel('ZSM')} hierarchy.`);
     }
 
     const [existingBatches]: any = await lockConn.query(
@@ -3797,10 +3798,10 @@ export async function getActiveZsms(
   return (rows || []).map((r: any) => {
     const isD1 = Number(r.id) === 589 || String(r.full_name || '').toLowerCase().includes('praveen');
     const display_label = isD1
-      ? 'ZSM2 — Diamond1 (Praveen Mishra)'
+      ? `${levelLabel('ZSM')}1 (Praveen Mishra)`
       : (Number(r.id) === 472 || String(r.full_name || '').toLowerCase().includes('sandip'))
-      ? 'ZSM Diamond (Sandip Karale)'
-      : `${r.name} (${r.full_name || 'ZSM'})`;
+      ? `${levelLabel('ZSM')} (Sandip Karale)`
+      : `${r.name} (${r.full_name || levelLabel('ZSM')})`;
     return {
       id: r.id,
       name: r.name,
@@ -4163,7 +4164,7 @@ export async function getScopePrizes(
       draw_level: drawLevel,
       zsm_id: effectiveZsmId,
       scope_id: null,
-      scope_name: isDiamond1 ? 'ZSM2 — Diamond1 Locations (Catalog)' : 'ZSM Diamond Locations (Catalog)',
+      scope_name: isDiamond1 ? `${levelLabel('ZSM')}1 Locations (Catalog)` : `${levelLabel('ZSM')} Locations (Catalog)`,
       issued_coupons: 0,
       customer_assigned_coupons: 0,
       eligible_unique_customers: 0,
@@ -4171,8 +4172,8 @@ export async function getScopePrizes(
       is_locked: false,
       is_completed: false,
       lock_reason: null,
-      applicable_condition: rules[0]?.condition_name || 'BSM Lucky Draw Rules',
-      condition_name: rules[0]?.condition_name || 'BSM Lucky Draw Rules',
+      applicable_condition: rules[0]?.condition_name || `${levelLabel('BSM')} Lucky Draw Rules`,
+      condition_name: rules[0]?.condition_name || `${levelLabel('BSM')} Lucky Draw Rules`,
       total_gifts: isDiamond1 ? Math.min(rules[0]?.total_gifts || 25, 141) : (rules[0]?.total_gifts || 25),
       prizes: allTierRules[0]?.prizes || [],
       all_tier_rules: allTierRules,
@@ -4182,7 +4183,7 @@ export async function getScopePrizes(
 
   // ASM Level: Honda Activa (Prize 70)
   if (drawLevel === 'ASM') {
-    let scopeName = 'ASM Gold Draw';
+    let scopeName = `${levelLabel('ASM')} Draw`;
     let issuedCoupons = 0;
     let eligibleUniqueCustomers = 0;
     let isCompleted = false;
@@ -4194,7 +4195,7 @@ export async function getScopePrizes(
         'SELECT name, full_name FROM hierarchy_users WHERE id = ?',
         [scopeId]
       );
-      scopeName = asmUser ? `${asmUser.name} (${asmUser.full_name || 'ASM'})` : `ASM #${scopeId}`;
+      scopeName = asmUser ? `${asmUser.name} (${asmUser.full_name || levelLabel('ASM')})` : `${levelLabel('ASM')} #${scopeId}`;
 
       const [completedBatches]: any = await pool.query(
         `SELECT batch_id, total_winners_count, status, completed_at, created_at
@@ -4233,7 +4234,7 @@ export async function getScopePrizes(
     const asmRule = rules[0] || null;
     let isEligible = !isCompleted && Boolean(asmRule) && (scopeId ? eligibleUniqueCustomers > 0 : true);
     let lockReason: string | null = null;
-    let applicableCondition = asmRule?.condition_name || 'ASM Gold Draw (Honda Activa)';
+    let applicableCondition = asmRule?.condition_name || `${levelLabel('ASM')} Draw (Honda Activa)`;
 
     if (scopeId) {
       if (isCompleted) {
@@ -4285,7 +4286,7 @@ export async function getScopePrizes(
 
   // RSM Level: Alto Car (Prize 44)
   if (drawLevel === 'RSM') {
-    let scopeName = 'RSM Platinum Draw';
+    let scopeName = `${levelLabel('RSM')} Draw`;
     let issuedCoupons = 0;
     let eligibleUniqueCustomers = 0;
     let isCompleted = false;
@@ -4297,7 +4298,7 @@ export async function getScopePrizes(
         'SELECT name, full_name FROM hierarchy_users WHERE id = ?',
         [scopeId]
       );
-      scopeName = rsmUser ? `${rsmUser.name} (${rsmUser.full_name || 'RSM'})` : `RSM #${scopeId}`;
+      scopeName = rsmUser ? `${rsmUser.name} (${rsmUser.full_name || levelLabel('RSM')})` : `${levelLabel('RSM')} #${scopeId}`;
 
       const [completedBatches]: any = await pool.query(
         `SELECT batch_id, total_winners_count, status, completed_at, created_at
@@ -4336,7 +4337,7 @@ export async function getScopePrizes(
     const rsmRule = rules[0] || null;
     let isEligible = !isCompleted && Boolean(rsmRule) && (scopeId ? eligibleUniqueCustomers > 0 : true);
     let lockReason: string | null = null;
-    let applicableCondition = rsmRule?.condition_name || 'RSM Platinum Draw (Alto Car)';
+    let applicableCondition = rsmRule?.condition_name || `${levelLabel('RSM')} Draw (Alto Car)`;
 
     if (scopeId) {
       if (isCompleted) {
@@ -4391,7 +4392,7 @@ export async function getScopePrizes(
     'SELECT name, full_name FROM hierarchy_users WHERE id = ?',
     [zsmId]
   );
-  const scopeName = zsmUser ? `${zsmUser.name} (${zsmUser.full_name || 'ZSM'})` : `ZSM #${zsmId}`;
+  const scopeName = zsmUser ? `${zsmUser.name} (${zsmUser.full_name || levelLabel('ZSM')})` : `${levelLabel('ZSM')} #${zsmId}`;
 
   const [completedBatches]: any = await pool.query(
     `SELECT batch_id, total_winners_count, status, completed_at, created_at
@@ -4439,7 +4440,7 @@ export async function getScopePrizes(
   const zsmRule = rules[0] || null;
   let isEligible = !isCompleted && Boolean(zsmRule);
   let lockReason: string | null = null;
-  let applicableCondition = zsmRule?.condition_name || 'ZSM Diamond Draw (117 Prizes)';
+  let applicableCondition = zsmRule?.condition_name || `${levelLabel('ZSM')} Draw (117 Prizes)`;
 
   if (scopeId) {
     if (isCompleted) {
@@ -4477,7 +4478,7 @@ export async function getScopePrizes(
     draw_level: drawLevel,
     zsm_id: zsmId,
     scope_id: scopeId || null,
-    scope_name: scopeId ? scopeName : 'ZSM Diamond Draw (117 Grand Prizes)',
+    scope_name: scopeId ? scopeName : `${levelLabel('ZSM')} Draw (117 Grand Prizes)`,
     issued_coupons: issuedCoupons,
     customer_assigned_coupons: issuedCoupons,
     total_retailer_coupons: Number(counts?.total_retailer_coupons || 0),
@@ -5013,7 +5014,7 @@ export async function issueTestCustomerCoupons(
   // 2. Validate scope belongs to authorized ZSM hierarchy
   const validation = await validateScopeBelongsToZsm(pool, params.drawLevel, params.zsmId, params.scopeId);
   if (!validation.valid) {
-    throw new Error(validation.error || 'Scope does not belong to authorized ZSM hierarchy.');
+    throw new Error(validation.error || `Scope does not belong to authorized ${levelLabel('ZSM')} hierarchy.`);
   }
 
   // 3. Find target location and paid retailer

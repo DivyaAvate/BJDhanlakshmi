@@ -162,7 +162,7 @@ async function main() {
     check('levelResetLevels: BSM covers all four, ASM covers ASM/RSM/ZSM, ZSM only ZSM',
       levelResetLevels('BSM').join() === 'BSM,ASM,RSM,ZSM' && levelResetLevels('ASM').join() === 'ASM,RSM,ZSM'
       && levelResetLevels('RSM').join() === 'RSM,ZSM' && levelResetLevels('ZSM').join() === 'ZSM');
-    check('confirm phrase is "REVERT ALL BSM"', levelResetConfirmPhrase('BSM') === 'REVERT ALL BSM');
+    check('confirm phrase is "REVERT ALL SILVER"', levelResetConfirmPhrase('BSM') === 'REVERT ALL SILVER');
     let badLevel = '';
     try { levelResetLevels('XYZ'); } catch (e) { badLevel = e.message; }
     check('unknown level refused', /Invalid draw level/.test(badLevel), badLevel);
@@ -177,7 +177,7 @@ async function main() {
     console.log('--- HTTP guards (runner server: DRAW_BULK_RESET_ENABLED unset) ---');
     const adminToken = jwt.sign({ id: 1, role: 'admin' }, JWT_SECRET, { expiresIn: '10m' });
     const opToken = jwt.sign({ id: 1, role: 'draw_operator', isSuperAdmin: false, username: 'Draw Operator', scope: 'draw_operator' }, JWT_SECRET, { expiresIn: '10m' });
-    const body = { operationType: 'LEVEL_RESET_ALL', drawLevel: 'ZSM', reason: 'http guard check', confirmPhrase: 'REVERT ALL ZSM' };
+    const body = { operationType: 'LEVEL_RESET_ALL', drawLevel: 'ZSM', reason: 'http guard check', confirmPhrase: 'REVERT ALL DIAMOND' };
     for (const ep of ['preview', 'execute']) {
       const op = await httpJson('POST', `/api/admin/draw-revert/${ep}`, opToken, body);
       check(`draw_operator -> 403 on ${ep}`, op.status === 403 && op.body?.code === 'FORBIDDEN', `${op.status} ${JSON.stringify(op.body)}`);
@@ -221,7 +221,7 @@ async function main() {
     check('preview prize stock to restore: 1 of each ASM/RSM/ZSM prize per ZSM, no BSM prize',
       prev.prizeRestore.length === 6 && [A, B].every((c) => restore[c.prizes.ASM] === 1 && restore[c.prizes.RSM] === 1 && restore[c.prizes.ZSM] === 1 && !restore[c.prizes.BSM]),
       JSON.stringify(prev.prizeRestore));
-    check('preview confirm phrase "REVERT ALL ASM"', prev.confirmPhrase === 'REVERT ALL ASM');
+    check('preview confirm phrase "REVERT ALL GOLD"', prev.confirmPhrase === 'REVERT ALL GOLD');
 
     const statusSnapshot = async () => {
       const [rows] = await pool.query('SELECT batch_id, status FROM draw_batches WHERE zsm_id IN (?) ORDER BY batch_id', [campaignIds]);
@@ -232,20 +232,20 @@ async function main() {
     const base = { reason: 'fixture reset test run', adminId: 1, adminIp: '127.0.0.1', ...only };
     const before = await statusSnapshot();
     let errPhrase = '';
-    try { await executeLevelResetAll(pool, { ...base, drawLevel: 'ASM', confirmPhrase: 'REVERT ALL BSM' }); } catch (e) { errPhrase = e.message; }
-    check('wrong confirmation phrase refused', /Type exactly: REVERT ALL ASM/.test(errPhrase), errPhrase);
+    try { await executeLevelResetAll(pool, { ...base, drawLevel: 'ASM', confirmPhrase: 'REVERT ALL SILVER' }); } catch (e) { errPhrase = e.message; }
+    check('wrong confirmation phrase refused', /Type exactly: REVERT ALL GOLD/.test(errPhrase), errPhrase);
     let errReason = '';
-    try { await executeLevelResetAll(pool, { ...base, reason: 'too short', drawLevel: 'ASM', confirmPhrase: 'REVERT ALL ASM' }); } catch (e) { errReason = e.message; }
+    try { await executeLevelResetAll(pool, { ...base, reason: 'too short', drawLevel: 'ASM', confirmPhrase: 'REVERT ALL GOLD' }); } catch (e) { errReason = e.message; }
     check('reason under 10 characters refused', /at least 10 characters/.test(errReason), errReason);
     let errMid = '';
     try {
-      await executeLevelResetAll(pool, { ...base, drawLevel: 'ASM', confirmPhrase: 'REVERT ALL ASM', testOnlyFailAfterBatches: 3 });
+      await executeLevelResetAll(pool, { ...base, drawLevel: 'ASM', confirmPhrase: 'REVERT ALL GOLD', testOnlyFailAfterBatches: 3 });
     } catch (e) { errMid = e.message; }
     check('failure after 3 of 6 batches: whole operation rolled back, nothing reverted',
       /Test-only failure after 3/.test(errMid) && (await statusSnapshot()) === before, errMid);
 
     console.log('--- Revert ALL ASM ---');
-    const resA = await executeLevelResetAll(pool, { ...base, drawLevel: 'ASM', confirmPhrase: 'REVERT ALL ASM' });
+    const resA = await executeLevelResetAll(pool, { ...base, drawLevel: 'ASM', confirmPhrase: 'REVERT ALL GOLD' });
     check('Revert ALL ASM: 6 batches / 6 winners reverted', resA.revertedCount === 6 && resA.totalWinnersReverted === 6, resA.message);
     const [lvlStatus] = await pool.query(
       'SELECT draw_level, status, COUNT(*) n FROM draw_batches WHERE zsm_id IN (?) GROUP BY draw_level, status', [campaignIds]);
@@ -283,7 +283,7 @@ async function main() {
     check('afterwards ASM/RSM/ZSM buttons have nothing to revert (disabled), BSM has 2',
       btn2.BSM === 2 && btn2.ASM === 0 && btn2.RSM === 0 && btn2.ZSM === 0, JSON.stringify(btn2));
     let errEmpty = '';
-    try { await executeLevelResetAll(pool, { ...base, drawLevel: 'ZSM', confirmPhrase: 'REVERT ALL ZSM' }); } catch (e) { errEmpty = e.message; }
+    try { await executeLevelResetAll(pool, { ...base, drawLevel: 'ZSM', confirmPhrase: 'REVERT ALL DIAMOND' }); } catch (e) { errEmpty = e.message; }
     check('nothing left to revert at ZSM -> refused', /^Nothing to revert/.test(errEmpty), errEmpty);
 
     const progress = async () => {
@@ -312,7 +312,7 @@ async function main() {
     const prevB = await previewLevelResetAll(pool, 'BSM', only);
     check('preview BSM: 8 active batches (REVERTED ones skipped), 6 already reverted',
       prevB.totalBatches === 8 && prevB.alreadyRevertedSkipped === 6, JSON.stringify({ b: prevB.totalBatches, s: prevB.alreadyRevertedSkipped }));
-    const resB = await executeLevelResetAll(pool, { ...base, drawLevel: 'BSM', confirmPhrase: 'REVERT ALL BSM' });
+    const resB = await executeLevelResetAll(pool, { ...base, drawLevel: 'BSM', confirmPhrase: 'REVERT ALL SILVER' });
     check('Revert ALL BSM: 8 batches / 10 winners reverted', resB.revertedCount === 8 && resB.totalWinnersReverted === 10, resB.message);
     const [[stillActive]] = await pool.query(
       "SELECT COUNT(*) n FROM draw_batches WHERE zsm_id IN (?) AND status <> 'REVERTED'", [campaignIds]);

@@ -20,6 +20,7 @@ import { resolveHierarchyLineage } from './hierarchy/hierarchyService';
 import { verifyBsmRegistrationToken } from './hierarchy/hierarchyAuth';
 import { getActivePaymentSettings } from './manualPaymentService';
 import { getQrCodesDir } from './storageConfig';
+import { levelLabel } from '../utils/levelLabels';
 
 export type PaymentMode = 'MANUAL' | 'RAZORPAY' | 'BOTH' | 'NONE';
 export type ConfigStatus = 'Configured' | 'Partially Configured' | 'Not Configured';
@@ -412,7 +413,7 @@ export async function updateZsmPaymentSettings(
 ): Promise<{ success: boolean; error?: string; settings?: ZsmPaymentSettingsRecord }> {
   const numericId = Number(zsmId);
   if (!numericId || isNaN(numericId)) {
-    return { success: false, error: 'Invalid ZSM ID.' };
+    return { success: false, error: `Invalid ${levelLabel('ZSM')} ID.` };
   }
 
   // 1. Verify target ZSM exists
@@ -421,7 +422,7 @@ export async function updateZsmPaymentSettings(
     [numericId]
   );
   if (!zsmRows || zsmRows.length === 0) {
-    return { success: false, error: 'Specified Diamond (ZSM) does not exist.' };
+    return { success: false, error: `Specified ${levelLabel('ZSM')} does not exist.` };
   }
 
   // Auto-ensure row exists

@@ -383,7 +383,7 @@ async function main() {
       check('Campaign-wide gate: ASM allowed only because no other ZSM has pending BSM', true);
     } else {
       check('Campaign-wide gate: fixture ZSM ASM refused while other ZSMs have pending BSM locations',
-        /^Progression Blocked: ASM locked: \d+ BSM locations? pending \(ZSM \d+/.test(campaignGateErr) && !campaignGateErr.includes(`ZSM ${zsm.id}:`), campaignGateErr);
+        /^Progression Blocked: Gold locked: \d+ Silver locations? pending \(Diamond \d+/.test(campaignGateErr) && !campaignGateErr.includes(`Diamond ${zsm.id}:`), campaignGateErr);
     }
     for (const [lvl, sid] of [['ASM', asm.id], ['RSM', rsm.id], ['ZSM', zsm.id]] as const) {
       const r = lvl === 'ASM' && probeBatch

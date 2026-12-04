@@ -8,6 +8,7 @@ import { useTranslation } from "react-i18next";
 import { formatISTDate, formatISTDateTime } from "../../utils/timezone";
 import { exportToExcel, buildExportFilename } from "../../utils/excelExport";
 import AdminExcelExportButton from "../../components/admin/AdminExcelExportButton";
+import { levelLabel } from "../../utils/levelLabels";
 
 export function PrizeWinners() {
   const { t } = useTranslation();
@@ -66,7 +67,7 @@ export function PrizeWinners() {
         w.loan_number || 'N/A',
         w.location_name || 'General Location',
         w.shop_name || '—',
-        w.draw_level || 'BSM',
+        levelLabel(w.draw_level || 'BSM'),
         prizeName,
         w.won_at ? formatISTDateTime(w.won_at) : '—'
       ]);
@@ -222,7 +223,7 @@ export function PrizeWinners() {
                   </td>
                   <td className="py-4 px-5">
                     <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold bg-[#1557B0]/10 text-[#1557B0] border border-[#1557B0]/20">
-                      {w.draw_level || 'BSM'}
+                      {levelLabel(w.draw_level || 'BSM')}
                     </span>
                   </td>
                   <td className="py-4 px-5 font-bold text-[#0B1F3A]">

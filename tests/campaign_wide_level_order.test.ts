@@ -57,40 +57,40 @@ function partA() {
     ZSM: { a: [pending(1)], b: [pending(2)] },
   };
   const r1 = lock(l, 'ASM');
-  assert(r1 === 'ASM locked: 1 BSM location pending (ZSM 2: 1)', 'A all BSM done + B 1 pending -> ASM locked (same reason for both ZSMs)', String(r1));
-  assert(lock(l, 'RSM')!.startsWith('RSM locked: 1 BSM location pending') && lock(l, 'ZSM')!.startsWith('ZSM locked: 1 BSM location pending'),
+  assert(r1 === 'Gold locked: 1 Silver location pending (Diamond 2: 1)', 'A all BSM done + B 1 pending -> ASM locked (same reason for both ZSMs)', String(r1));
+  assert(lock(l, 'RSM')!.startsWith('Platinum locked: 1 Silver location pending') && lock(l, 'ZSM')!.startsWith('Diamond locked: 1 Silver location pending'),
     'RSM and ZSM report the lowest blocking level (BSM)');
-  assert(progressOf(l).BSM.label === 'BSM: 3/4 completed (1: 2/2, 2: 1/2)', 'progress label (not-eligible scopes not counted)', progressOf(l).BSM.label);
+  assert(progressOf(l).BSM.label === 'Silver: 3/4 completed (1: 2/2, 2: 1/2)', 'progress label (not-eligible scopes not counted)', progressOf(l).BSM.label);
 
   l.BSM.b = [done(11), done(12)];
   assert(lock(l, 'ASM') === null, "after B's last BSM -> ASM unlocked for both");
-  assert(lock(l, 'RSM') === 'RSM locked: 2 ASM scopes pending (ZSM 1: 1; ZSM 2: 1)', 'RSM locked by ASMs of both ZSMs', String(lock(l, 'RSM')));
+  assert(lock(l, 'RSM') === 'Platinum locked: 2 Gold scopes pending (Diamond 1: 1; Diamond 2: 1)', 'RSM locked by ASMs of both ZSMs', String(lock(l, 'RSM')));
   l.ASM.a = [done(101)];
-  assert(lock(l, 'RSM') === 'RSM locked: 1 ASM scope pending (ZSM 2: 1)', 'ZSM A ASM done, B pending -> RSM still locked for both', String(lock(l, 'RSM')));
+  assert(lock(l, 'RSM') === 'Platinum locked: 1 Gold scope pending (Diamond 2: 1)', 'ZSM A ASM done, B pending -> RSM still locked for both', String(lock(l, 'RSM')));
   l.ASM.b = [done(111)];
   assert(lock(l, 'RSM') === null, "after B's last ASM -> RSM unlocked");
-  assert(lock(l, 'ZSM') === 'ZSM locked: 2 RSM scopes pending (ZSM 1: 1; ZSM 2: 1)', 'ZSM locked by RSMs', String(lock(l, 'ZSM')));
+  assert(lock(l, 'ZSM') === 'Diamond locked: 2 Platinum scopes pending (Diamond 1: 1; Diamond 2: 1)', 'ZSM locked by RSMs', String(lock(l, 'ZSM')));
   l.RSM.a = [done(201)];
   l.RSM.b = [inProgress(211)];
-  assert(lock(l, 'ZSM') === 'ZSM locked: 1 RSM scope pending (ZSM 2: 1)', 'an IN_PROGRESS batch counts as pending', String(lock(l, 'ZSM')));
+  assert(lock(l, 'ZSM') === 'Diamond locked: 1 Platinum scope pending (Diamond 2: 1)', 'an IN_PROGRESS batch counts as pending', String(lock(l, 'ZSM')));
   l.RSM.b = [done(211)];
   assert(lock(l, 'ZSM') === null, 'all RSMs done -> ZSM draws unlocked');
 
   // Revert = the batch no longer counts (assembleDrawScopes ignores REVERTED): the scope is pending again
   l.BSM.a = [done(1), pending(2), notEligible(3)];
-  assert(lock(l, 'ASM') === 'ASM locked: 1 BSM location pending (ZSM 1: 1)' && lock(l, 'RSM') !== null && lock(l, 'ZSM') !== null,
+  assert(lock(l, 'ASM') === 'Gold locked: 1 Silver location pending (Diamond 1: 1)' && lock(l, 'RSM') !== null && lock(l, 'ZSM') !== null,
     'a reverted BSM re-locks ASM, RSM and ZSM');
   l.BSM.a = [done(1), done(2), notEligible(3)];
 
   // Allocation missing blocks and is named
   l.ASM.b = [pending(111, { allocation_missing: true }), notEligible(112)];
-  assert(lock(l, 'RSM') === 'RSM locked: 1 ASM scope pending (ZSM 2: 1, 1 allocation missing)', 'allocation-missing scope blocks with "allocation missing"', String(lock(l, 'RSM')));
+  assert(lock(l, 'RSM') === 'Platinum locked: 1 Gold scope pending (Diamond 2: 1, 1 allocation missing)', 'allocation-missing scope blocks with "allocation missing"', String(lock(l, 'RSM')));
   l.ASM.b = [done(111), notEligible(112)];
   assert(lock(l, 'RSM') === null, 'not-eligible scopes never block');
 
   // Never-started campaign: BSM needs at least one completed location
   const empty: Lists = { BSM: { a: [notEligible(1)], b: [] }, ASM: { a: [], b: [] }, RSM: { a: [], b: [] }, ZSM: { a: [], b: [] } };
-  assert(lock(empty, 'ASM') === 'ASM locked: no BSM location has been completed yet', 'ASM stays locked until at least one BSM is completed');
+  assert(lock(empty, 'ASM') === 'Gold locked: no Silver location has been completed yet', 'ASM stays locked until at least one BSM is completed');
   assert(isScopePending(pending(1)) && !isScopePending(done(1)) && !isScopePending(notEligible(1)) && isScopePending(inProgress(1)), 'isScopePending');
 }
 
@@ -125,7 +125,7 @@ async function partB1(pool: any) {
   const allItems = [...st.bsm.allLocations, ...st.asm.scopes, ...st.rsm.scopes, ...st.zsm.scopes];
   assert(allItems.every((it: any) => it.zsm_id && it.zsm_name), 'every list item carries zsm_id + zsm_name');
   assert(new Set(st.asm.scopes.map((s: any) => s.zsm_id)).size === 2, 'the ASM list holds the scopes of both ZSMs');
-  assert(/^BSM: \d+\/\d+ completed \(472: \d+\/\d+, 589: \d+\/\d+\)$/.test(st.progress.BSM.label), 'progress label format', st.progress.BSM.label);
+  assert(/^Silver: \d+\/\d+ completed \(472: \d+\/\d+, 589: \d+\/\d+\)$/.test(st.progress.BSM.label), 'progress label format', st.progress.BSM.label);
 
   // The draw paths use the campaign-wide gate (no zsmIds restriction): same reason for every ZSM
   const reason = await gateMsg(pool, 'ASM');
@@ -243,27 +243,27 @@ async function partB2(pool: any) {
       'fixture: 2 eligible BSM locations per ZSM, 1 ASM / RSM / ZSM scope each', `${p.BSM.label} | ${p.ASM.label} | ${p.RSM.label} | ${p.ZSM.label}`);
     assert(p.ASM.by_zsm.find((z) => z.zsm_id === B.zsm)?.allocation_missing === 1 && p.ASM.by_zsm.find((z) => z.zsm_id === A.zsm)?.allocation_missing === 0,
       "ZSM B's ASM scope is eligible but has no prize allocation");
-    assert((await gate('ASM')) === `Progression Blocked: ASM locked: 4 BSM locations pending (ZSM ${A.zsm}: 2; ZSM ${B.zsm}: 2)`, 'nothing drawn: ASM locked, both ZSMs listed', String(await gate('ASM')));
+    assert((await gate('ASM')) === `Progression Blocked: Gold locked: 4 Silver locations pending (Diamond ${A.zsm}: 2; Diamond ${B.zsm}: 2)`, 'nothing drawn: ASM locked, both ZSMs listed', String(await gate('ASM')));
 
     // BSM: ZSM A complete, ZSM B one location pending -> ASM locked for BOTH
     await fake('BSM', A.zsm, A.locs[0]); await fake('BSM', A.zsm, A.locs[1]); await fake('BSM', B.zsm, B.locs[0]);
-    const bsmLock = `Progression Blocked: ASM locked: 1 BSM location pending (ZSM ${B.zsm}: 1)`;
+    const bsmLock = `Progression Blocked: Gold locked: 1 Silver location pending (Diamond ${B.zsm}: 1)`;
     assert((await gate('ASM', A.zsm)) === bsmLock && (await gate('ASM', B.zsm)) === bsmLock, 'ZSM A all BSM done + ZSM B 1 pending -> ASM locked for BOTH ZSMs');
     p = await progress();
-    assert(p.BSM.label === `BSM: 3/4 completed (${A.zsm}: 2/2, ${B.zsm}: 1/2)`, 'progress label', p.BSM.label);
+    assert(p.BSM.label === `Silver: 3/4 completed (${A.zsm}: 2/2, ${B.zsm}: 1/2)`, 'progress label', p.BSM.label);
     await fake('BSM', B.zsm, B.locs[1]);
     assert((await gate('ASM', A.zsm)) === null && (await gate('ASM', B.zsm)) === null, "after ZSM B's last BSM -> ASM unlocked for both");
 
     // ASM: ZSM A done, ZSM B pending + allocation missing -> RSM locked, message names the allocation
     await fake('ASM', A.zsm, A.asm);
-    const asmLock = `Progression Blocked: RSM locked: 1 ASM scope pending (ZSM ${B.zsm}: 1, 1 allocation missing)`;
+    const asmLock = `Progression Blocked: Platinum locked: 1 Gold scope pending (Diamond ${B.zsm}: 1, 1 allocation missing)`;
     assert((await gate('RSM', A.zsm)) === asmLock && (await gate('RSM', B.zsm)) === asmLock, 'allocation-blocked ASM of ZSM B locks RSM for both, message says "allocation missing"', String(await gate('RSM')));
     await fake('ASM', B.zsm, B.asm);
     assert((await gate('RSM')) === null, 'after the last ASM -> RSM unlocked');
 
     // RSM -> ZSM
     await fake('RSM', A.zsm, A.rsm);
-    assert((await gate('ZSM', A.zsm)) === `Progression Blocked: ZSM locked: 1 RSM scope pending (ZSM ${B.zsm}: 1)`, 'ZSM A RSM done, ZSM B pending -> ZSM draws locked for both', String(await gate('ZSM')));
+    assert((await gate('ZSM', A.zsm)) === `Progression Blocked: Diamond locked: 1 Platinum scope pending (Diamond ${B.zsm}: 1)`, 'ZSM A RSM done, ZSM B pending -> ZSM draws locked for both', String(await gate('ZSM')));
     await fake('RSM', B.zsm, B.rsm);
     assert((await gate('ZSM', A.zsm)) === null && (await gate('ZSM', B.zsm)) === null, 'after the last RSM -> ZSM draws unlocked (one per ZSM)');
 
@@ -271,7 +271,7 @@ async function partB2(pool: any) {
     const [[firstA]]: any = await pool.query("SELECT batch_id FROM draw_batches WHERE zsm_id = ? AND draw_level = 'BSM' ORDER BY id LIMIT 1", [A.zsm]);
     await pool.query("UPDATE draw_batches SET status = 'REVERTED', reverted_at = NOW() WHERE batch_id = ?", [firstA.batch_id]);
     const relock = await Promise.all((['ASM', 'RSM', 'ZSM'] as DrawLevel[]).map((l) => gate(l)));
-    const want = (l: DrawLevel) => `Progression Blocked: ${l} locked: 1 BSM location pending (ZSM ${A.zsm}: 1)`;
+    const want = (l: DrawLevel) => `Progression Blocked: ${l === 'ASM' ? 'Gold' : l === 'RSM' ? 'Platinum' : 'Diamond'} locked: 1 Silver location pending (Diamond ${A.zsm}: 1)`;
     assert(relock[0] === want('ASM') && relock[1] === want('RSM') && relock[2] === want('ZSM'), 'a REVERTED BSM batch re-locks ASM, RSM and ZSM', relock.join(' | '));
   } finally {
     const q = (sql: string, prm: any[]) => pool.query(sql, prm).catch((e: any) => console.error('cleanup:', sql.slice(0, 60), e.message));
