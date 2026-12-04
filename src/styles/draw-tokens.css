@@ -334,6 +334,22 @@
   animation: dl-card-in var(--dl-dur-enter) var(--dl-ease-out) both;
   animation-delay: var(--dl-delay, 0ms);
 }
+/* Wheel: pointer tick while spinning + glow on the winning segment when it lands */
+@keyframes dl-pointer-tick {
+  0%, 100% { transform: rotate(0deg); }
+  50% { transform: rotate(-7deg); }
+}
+.dl-pointer-tick {
+  animation: dl-pointer-tick 0.22s ease-in-out infinite;
+}
+@keyframes dl-win-glow {
+  0%, 100% { filter: drop-shadow(0 0 6px rgba(251, 241, 214, 0.55)); }
+  50% { filter: drop-shadow(0 0 18px rgba(251, 241, 214, 0.95)); }
+}
+.dl-win-glow {
+  animation: dl-win-glow 1.2s ease-in-out infinite;
+}
+
 @keyframes dl-shimmer {
   from {
     background-position: -400px 0;
@@ -350,7 +366,9 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .dl-enter,
-  .dl-skeleton {
+  .dl-skeleton,
+  .dl-pointer-tick,
+  .dl-win-glow {
     animation: none;
   }
 }

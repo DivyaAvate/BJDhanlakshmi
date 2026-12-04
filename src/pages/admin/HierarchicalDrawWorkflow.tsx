@@ -330,7 +330,7 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
       const w = window.innerWidth;
       const h = window.innerHeight;
       // Reserve extra vertical space ONLY when Thar slot-machine is displayed
-      const reservedVertical = isTharPrize ? 360 : 225;
+      const reservedVertical = isTharPrize ? 420 : 300;
       const availableHeight = Math.max(220, h - reservedVertical);
 
       if (w < 640) {
@@ -1193,6 +1193,15 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
           className="flex-1 min-h-0 flex flex-col items-center justify-center px-4 py-2 overflow-hidden"
         >
           <div className="flex flex-col items-center justify-center w-full max-w-4xl">
+            {/* Scope title (same height in every phase, so the wheel never moves) */}
+            <div className="text-center mb-4 shrink-0">
+              <span className="dl-eyebrow" style={{ color: 'var(--dl-accent)' }}>
+                {levelLabel(activeScope?.drawLevel || activeLevel)} Level &middot; Lucky Draw &middot; {activeBatch.totalWinnersCount} Gifts
+              </span>
+              <h2 className="dl-display dl-gold-text mt-1.5 truncate max-w-[80vw]" style={{ fontSize: 'clamp(26px, 2.6vw, 44px)' }}>
+                {activeScope?.scopeName}
+              </h2>
+            </div>
             <SpinWheel
               segments={wheelSegments}
               winningIndex={winningIndex}
@@ -1214,7 +1223,7 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
             {/* Single Centered DRAW Action Button.
                 While the wheel spins the button is hidden (no "drawing" label, no replacement) but keeps
                 its space, so the wheel and countdown stay centred. handleClickDraw keeps its own guards. */}
-            <div className="mt-5 flex flex-col items-center justify-center shrink-0">
+            <div className="mt-6 flex flex-col items-center justify-center shrink-0">
               <button
                 id="wheel-draw-button"
                 type="button"
@@ -1222,16 +1231,17 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                 disabled={isSpinning || actionLoading || isFinalizingDraw}
                 aria-hidden={isWheelSpinPhase}
                 tabIndex={isWheelSpinPhase ? -1 : undefined}
-                className={`px-14 py-3.5 sm:py-4 rounded-2xl font-black text-slate-950 bg-gradient-to-r from-amber-400 via-amber-300 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-lg sm:text-xl tracking-widest uppercase shadow-2xl shadow-amber-500/35 disabled:opacity-70 disabled:cursor-not-allowed cursor-pointer flex items-center justify-center gap-3 transition-transform active:scale-95${isWheelSpinPhase ? ' invisible pointer-events-none' : ''}`}
+                style={{ fontSize: 'var(--dl-fs-xl)', minWidth: 300 }}
+                className={`dl-btn-gold px-16 py-4 cursor-pointer flex items-center justify-center gap-3${isWheelSpinPhase ? ' invisible pointer-events-none' : ''}`}
               >
                 {isFinalizingDraw ? (
                   <>
-                    <RotateCw className="w-6 h-6 animate-spin text-slate-950" />
+                    <RotateCw className="w-7 h-7 animate-spin" />
                     <span>DECLARING ALL WINNERS...</span>
                   </>
                 ) : (
                   <>
-                    <Play className="w-6 h-6 fill-slate-950 text-slate-950" />
+                    <Play className="w-7 h-7" style={{ fill: 'currentColor' }} />
                     <span>DRAW</span>
                   </>
                 )}

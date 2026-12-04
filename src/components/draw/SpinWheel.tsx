@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { PlayCircle, RotateCw } from 'lucide-react';
 import LoanNumberSlotMachine from './LoanNumberSlotMachine';
 import { maskLoanNumber } from '../../utils/maskLoanNumber';
+import '../../styles/draw-tokens.css';
 
 export interface WheelSegment {
   id: string;
@@ -55,6 +56,10 @@ const DEFAULT_SEGMENTS: WheelSegment[] = [
   { id: '7', couponId: 'LUCKY-07', customerName: 'Dhanlakshmi', color: '#0f766e' },
   { id: '8', couponId: 'LUCKY-08', customerName: 'Dhanlakshmi', color: '#be185d' },
 ];
+
+// Broadcast (operator + live audience) skin: a restrained jewel-tone palette with gold separators.
+// Visual only: which segment wins and where the wheel stops do not depend on colour.
+const BROADCAST_PALETTE = ['#13284d', '#5a1426', '#0f4a3f', '#3b1f5c', '#123d5c', '#5b3a12', '#1b3a6b', '#4a1838'];
 
 export default function SpinWheel({
   segments: propSegments,
@@ -113,6 +118,7 @@ export default function SpinWheel({
   onSpinEndRef.current = onSpinEnd;
   segmentsRef.current = segments;
 
+  const isBroadcast = variant === 'broadcast';
   const numSlices = segments.length;
   const sliceAngle = 360 / numSlices;
 
@@ -307,19 +313,25 @@ export default function SpinWheel({
       >
         {/* Outer Circular Frame */}
         {variant === 'broadcast' ? (
-          <div className="absolute inset-[-14px] rounded-full border-2 border-[#D4AF37]/80 bg-gradient-to-b from-[#220307] via-[#100103] to-[#080002] shadow-[0_0_40px_rgba(212,175,55,0.35)] flex items-center justify-center">
-            {/* 24 Sleek Faceted Champagne Studs with Gentle Golden Luminescence */}
+          <div
+            className="absolute inset-[-18px] rounded-full flex items-center justify-center"
+            style={{
+              background: 'conic-gradient(from 210deg, #fbf1d6, #c5932f 18%, #f4dfa4 32%, #9f7420 50%, #ebc874 68%, #c5932f 84%, #fbf1d6)',
+              boxShadow: '0 0 0 1px rgba(0,0,0,0.6), 0 0 60px rgba(220,174,76,0.28), 0 30px 80px rgba(0,0,0,0.6)',
+            }}
+          >
+            {/* Inner dark bezel the studs sit on */}
+            <div className="absolute inset-[6px] rounded-full" style={{ background: 'radial-gradient(circle, #0b1222 70%, #04060c 100%)', boxShadow: 'inset 0 0 18px rgba(0,0,0,0.85)' }} />
+            {/* 24 gold studs; they brighten while spinning (no per-frame animation) */}
             {Array.from({ length: 24 }).map((_, i) => (
               <div
                 key={i}
-                className="absolute w-2.5 h-2.5 rounded-full transition-all"
+                className="absolute w-2.5 h-2.5 rounded-full"
                 style={{
-                  backgroundColor: internalSpinning ? (i % 2 === 0 ? '#FFE082' : '#F5D77F') : '#F5D77F',
-                  boxShadow: internalSpinning
-                    ? '0 0 8px rgba(255,224,130,0.9)'
-                    : '0 0 5px rgba(212,175,55,0.4)',
+                  background: 'radial-gradient(circle at 35% 30%, #fffaf0, #ebc874 45%, #9f7420)',
+                  boxShadow: internalSpinning ? '0 0 10px rgba(255,224,150,0.95)' : '0 0 4px rgba(220,174,76,0.45)',
                   transform: `rotate(${i * 15}deg) translateY(-${size / 2 + 6}px)`,
-                  opacity: internalSpinning ? (i % 3 === 0 ? 1 : 0.8) : 0.9,
+                  transition: 'box-shadow 400ms ease',
                 }}
               />
             ))}
@@ -346,15 +358,26 @@ export default function SpinWheel({
 
         {/* Top Pointer (Arrow at 12 o'clock) */}
         {variant === 'broadcast' ? (
-          <div className="absolute -top-6 sm:-top-7 left-1/2 -translate-x-1/2 z-10 flex flex-col items-center pointer-events-none">
-            {/* Sculpted Metallic Gold Arrow Needle */}
-            <div
-              className={`w-0 h-0 border-l-[13px] border-l-transparent border-r-[13px] border-r-transparent border-t-[28px] border-t-[#F5D77F] drop-shadow-[0_4px_8px_rgba(0,0,0,0.85)] filter transition-transform ${
-                internalSpinning ? 'animate-[bounce_0.25s_infinite]' : ''
-              }`}
-            />
-            {/* Polished Ruby & Gold Pivot Stud */}
-            <div className="w-3.5 h-3.5 rounded-full bg-gradient-to-br from-[#FFE082] via-[#C79A3B] to-[#785412] border-2 border-white shadow-lg -mt-5" />
+          <div className="absolute -top-9 left-1/2 -translate-x-1/2 z-10 flex flex-col items-center pointer-events-none">
+            {/* Sculpted gold pointer: gentle tick while the wheel turns */}
+            <svg
+              width="46"
+              height="58"
+              viewBox="0 0 46 58"
+              className={internalSpinning ? 'dl-pointer-tick' : ''}
+              style={{ filter: 'drop-shadow(0 6px 10px rgba(0,0,0,0.8))', transformOrigin: '23px 12px' }}
+              aria-hidden="true"
+            >
+              <defs>
+                <linearGradient id="dlPointerGold" x1="0" y1="0" x2="1" y2="1">
+                  <stop offset="0%" stopColor="#fffaf0" />
+                  <stop offset="45%" stopColor="#ebc874" />
+                  <stop offset="100%" stopColor="#9f7420" />
+                </linearGradient>
+              </defs>
+              <path d="M23 56 L4 16 A20 20 0 1 1 42 16 Z" fill="url(#dlPointerGold)" stroke="#2a1c05" strokeWidth="2" strokeLinejoin="round" />
+              <circle cx="23" cy="16" r="7" fill="#0b1222" stroke="#fbf1d6" strokeWidth="2.5" />
+            </svg>
           </div>
         ) : (
           <div className="absolute -top-7 sm:-top-8 left-1/2 -translate-x-1/2 z-10 flex flex-col items-center pointer-events-none">
@@ -376,11 +399,12 @@ export default function SpinWheel({
 
         {/* The Rotating Wheel */}
         <div 
-          className="w-full h-full rounded-full overflow-hidden relative border-4 border-[#C79A3B] shadow-[inset_0_0_50px_rgba(0,0,0,0.7)]"
+          className={`w-full h-full rounded-full overflow-hidden relative ${isBroadcast ? 'border-[3px] border-[#ebc874]' : 'border-4 border-[#C79A3B]'} shadow-[inset_0_0_50px_rgba(0,0,0,0.7)]`}
           style={{
             transform: `rotate(${rotationAngle}deg)`,
             transition: isTransitioning ? `transform ${durationSec}s cubic-bezier(0.12, 0.8, 0.2, 1)` : 'none',
-            filter: internalSpinning ? 'blur(0.8px)' : 'none',
+            filter: internalSpinning && !isBroadcast ? 'blur(0.8px)' : 'none',
+            willChange: 'transform',
           }}
         >
           <svg viewBox="0 0 500 500" className="w-full h-full">
@@ -410,16 +434,21 @@ export default function SpinWheel({
                 ? maskLoanNumber(segment.loanNumber)
                 : segment.couponId;
               const displayName = rawName.length > 14 ? rawName.slice(0, 12) + '..' : rawName;
+              // Broadcast: shrink only labels longer than a normal masked loan number so they stay inside the slice
+              const labelFontSize = isBroadcast ? Math.max(9, Math.min(16, Math.round((16 * 12) / Math.max(12, segmentLabel.length)))) : 13;
 
               return (
                 <g key={segment.id || i}>
                   <path 
                     d={getSectorPath(i)}
-                    fill={segment.color}
-                    stroke={isWinnerSegment ? '#fde047' : 'rgba(255,255,255,0.3)'}
+                    fill={isBroadcast ? BROADCAST_PALETTE[i % BROADCAST_PALETTE.length] : segment.color}
+                    stroke={isWinnerSegment ? (isBroadcast ? '#fbf1d6' : '#fde047') : isBroadcast ? 'rgba(235,200,116,0.55)' : 'rgba(255,255,255,0.3)'}
                     strokeWidth={isWinnerSegment ? '4' : '1.5'}
-                    className={isWinnerSegment ? 'filter drop-shadow-[0_0_15px_#fde047]' : ''}
+                    className={isWinnerSegment ? (isBroadcast ? 'dl-win-glow' : 'filter drop-shadow-[0_0_15px_#fde047]') : ''}
                   />
+                  {isWinnerSegment && isBroadcast && (
+                    <path d={getSectorPath(i)} fill="rgba(251,241,214,0.16)" pointerEvents="none" />
+                  )}
 
                   {/* Slice Text Content - radiating outward */}
                   <g transform={`rotate(${midAngle}, ${center}, ${center})`}>
@@ -430,7 +459,7 @@ export default function SpinWheel({
                         textAnchor="middle" 
                         fill="#ffffff" 
                         fontWeight="900" 
-                        fontSize="13"
+                        fontSize={labelFontSize}
                         letterSpacing="0.05em"
                         style={{ textShadow: '0 2px 4px rgba(0,0,0,0.9)' }}
                       >
@@ -440,9 +469,9 @@ export default function SpinWheel({
                         x="0" 
                         y="13" 
                         textAnchor="middle" 
-                        fill="#fef08a" 
+                        fill={isBroadcast ? '#f4dfa4' : '#fef08a'} 
                         fontWeight="700" 
-                        fontSize="10"
+                        fontSize={isBroadcast ? 11 : 10}
                         letterSpacing="0.02em"
                         style={{ textShadow: '0 1px 3px rgba(0,0,0,0.9)' }}
                       >
@@ -459,7 +488,7 @@ export default function SpinWheel({
           </svg>
 
           {/* Center Medallion (Official BJ Dhanlakshmi Logo) */}
-          <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-20 h-20 sm:w-24 sm:h-24 rounded-full bg-gradient-to-br from-[#ffec99] via-[#C79A3B] to-[#7c5415] border-4 border-white shadow-[0_0_25px_rgba(0,0,0,0.85)] z-20 flex items-center justify-center pointer-events-none select-none">
+          <div className={`absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-20 h-20 sm:w-24 sm:h-24 rounded-full bg-gradient-to-br from-[#ffec99] via-[#C79A3B] to-[#7c5415] ${isBroadcast ? 'border-[3px] border-[#fbf1d6]' : 'border-4 border-white'} shadow-[0_0_25px_rgba(0,0,0,0.85)] z-20 flex items-center justify-center pointer-events-none select-none`}>
             <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-full bg-white border-2 border-[#C79A3B] flex items-center justify-center p-1.5 shadow-[inset_0_2px_4px_rgba(0,0,0,0.2)] overflow-hidden">
               <img
                 src="/logo_dhanlakshmi_transparent.png"
@@ -472,14 +501,29 @@ export default function SpinWheel({
         </div>
       </div>
 
-      {/* 25-Second Countdown Status Badge during animation */}
-      {internalSpinning && (
+      {/* 25-Second Countdown Status Badge during animation.
+          Broadcast keeps the badge's space before/after the spin (hidden), so nothing moves when it appears. */}
+      {(internalSpinning || isBroadcast) && (
         <div 
           id="wheel-countdown-badge"
-          className="mt-8 sm:mt-9 px-4 py-1.5 bg-black/85 border border-[#C79A3B] rounded-full text-amber-300 font-black text-xs sm:text-sm tracking-widest shadow-[0_0_15px_rgba(212,175,55,0.4)] animate-pulse flex items-center gap-2 z-20"
+          aria-hidden={!internalSpinning}
+          className={isBroadcast
+            ? `mt-8 sm:mt-9 px-4 py-1.5 rounded-full flex items-center gap-3 z-20${internalSpinning ? '' : ' invisible'}`
+            : 'mt-8 sm:mt-9 px-4 py-1.5 bg-black/85 border border-[#C79A3B] rounded-full text-amber-300 font-black text-xs sm:text-sm tracking-widest shadow-[0_0_15px_rgba(212,175,55,0.4)] animate-pulse flex items-center gap-2 z-20'}
+          style={isBroadcast ? {
+            padding: '10px 26px',
+            background: 'linear-gradient(180deg, rgba(16,26,47,0.95), rgba(7,11,22,0.95))',
+            border: '1px solid rgba(220,174,76,0.45)',
+            boxShadow: '0 10px 30px rgba(0,0,0,0.5), 0 0 24px rgba(220,174,76,0.18)',
+            color: '#f4dfa4',
+            fontFamily: "'Montserrat', 'DL Devanagari', system-ui, sans-serif",
+            fontWeight: 800,
+            fontSize: 20,
+            letterSpacing: '0.08em',
+          } : undefined}
         >
-          <span className="w-2 h-2 rounded-full bg-amber-400 animate-ping" />
-          <span>Revealing winner in {countdownSeconds}s</span>
+          <span className={isBroadcast ? 'w-2.5 h-2.5 rounded-full bg-[#ebc874] animate-pulse' : 'w-2 h-2 rounded-full bg-amber-400 animate-ping'} />
+          <span>Revealing winner in {isBroadcast ? <span style={{ fontVariantNumeric: 'tabular-nums', color: '#fffaf0' }}>{countdownSeconds}</span> : countdownSeconds}s</span>
         </div>
       )}
 
