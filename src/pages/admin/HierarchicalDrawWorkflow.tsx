@@ -880,7 +880,7 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
   const totalDeclared = activeBatch?.revealedWinnersCount || winnersList.length;
   const totalAllocated = activeBatch?.totalWinnersCount || winnersList.length;
 
-  // Deterministic responsive grid modifier class matching viewport rules (2 cols @1280/1366, 3 @1600, 4 @1920)
+  // Deterministic responsive grid modifier class (1 col mobile, 2 cols @768px+, 3 cols @1280px+)
   const winnerGridClass =
     winnersList.length <= 1
       ? 'winners-card-grid winners-card-grid--single'
@@ -1007,15 +1007,15 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                   key={w.id || `${w.coupon_id}-${idx}`}
                   className="winner-card w-full min-w-0 h-full bg-gradient-to-br from-[#10223d] via-[#0c1a30] to-[#081120] border border-amber-500/40 rounded-2xl p-4 sm:p-5 shadow-xl flex flex-col justify-between gap-3"
                 >
-                  {/* Top Row: WINNER #Badge + Unwrapped Coupon ID */}
-                  <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-amber-500/20 min-w-0">
+                  {/* Top Row: WINNER #Badge + Coupon ID */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-amber-500/20 min-w-0">
                     <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-black tracking-wider bg-gradient-to-r from-amber-400 to-amber-500 text-slate-950 whitespace-nowrap shrink-0 shadow-sm">
                       WINNER #{w.reveal_order || idx + 1}
                     </span>
 
-                    <div className="px-3 py-1 rounded-xl bg-amber-500/15 border border-amber-400/40 text-amber-300 font-mono font-bold text-xs sm:text-sm whitespace-nowrap shrink-0 flex items-center gap-1.5">
+                    <div className="px-2.5 sm:px-3 py-1 rounded-xl bg-amber-500/15 border border-amber-400/40 text-amber-300 font-mono font-bold text-xs sm:text-sm min-w-0 max-w-full flex items-center gap-1.5">
                       <Ticket className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                      <span>{w.coupon_id}</span>
+                      <span className="truncate">{w.coupon_id}</span>
                     </div>
                   </div>
 
@@ -1023,7 +1023,7 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                   <div className="min-w-0 w-full space-y-1.5">
                     <h2
                       className="text-lg sm:text-xl font-black text-white leading-snug whitespace-normal"
-                      style={{ wordBreak: 'normal', overflowWrap: 'normal' }}
+                      style={{ wordBreak: 'normal', overflowWrap: 'anywhere' }}
                     >
                       {w.customer_name || 'Dhanlakshmi Customer'}
                     </h2>

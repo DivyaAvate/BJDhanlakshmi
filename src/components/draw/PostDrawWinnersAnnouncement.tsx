@@ -616,8 +616,8 @@ export default function PostDrawWinnersAnnouncement({
               </div>
             ) : (
               <>
-                {/* Responsive Cards Grid: 4 cols on XL, 3 cols on LG, 2 on MD, 1 on Mobile */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
+                {/* Responsive Cards Grid: 3 cols on XL, 2 on MD, 1 on Mobile */}
+                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
                   {paginatedWinners.map((w, idx) => (
                     <WinnerCard
                       key={w.id || idx}
@@ -712,7 +712,7 @@ export default function PostDrawWinnersAnnouncement({
                   </div>
 
                   {/* Winners Grid */}
-                  <div className="p-4 sm:p-6 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
+                  <div className="p-4 sm:p-6 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
                     {group.winners.map((w, idx) => (
                       <WinnerCard
                         key={w.id || idx}
@@ -992,10 +992,10 @@ export function WinnerCard({
 
       <div className="p-4 sm:p-5 flex-1 flex flex-col justify-between gap-3">
         {/* 1. Card Top Bar: Rank Badge + Level Pill + Coupon Badge */}
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
           {/* Winner Rank Badge */}
           <div
-            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-xl font-mono text-xs font-black shadow-2xs ${isGrandPrize
+            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-xl font-mono text-xs font-black shadow-2xs shrink-0 ${isGrandPrize
                 ? 'bg-gradient-to-r from-[#0B1F3A] to-[#1557B0] text-[#F5D77F] border border-[#C79A3B]/60'
                 : 'bg-[#0B1F3A] text-white'
               }`}
@@ -1009,14 +1009,14 @@ export function WinnerCard({
           </div>
 
           {/* Level / Category Pill */}
-          <span className="text-[10px] font-bold tracking-wider uppercase px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 border border-slate-200">
+          <span className="text-[10px] font-bold tracking-wider uppercase px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 border border-slate-200 shrink-0">
             {winner.draw_level || drawLevel || 'Draw'}
           </span>
 
           {/* Coupon ID Pill */}
-          <div className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-[#1557B0]/10 border border-[#1557B0]/25 text-[#1557B0] font-mono text-xs font-bold">
-            <Ticket className="w-3 h-3" />
-            <span>{winner.coupon_id}</span>
+          <div className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-[#1557B0]/10 border border-[#1557B0]/25 text-[#1557B0] font-mono text-xs font-bold min-w-0 max-w-full">
+            <Ticket className="w-3 h-3 shrink-0" />
+            <span className="truncate">{winner.coupon_id}</span>
           </div>
         </div>
 
