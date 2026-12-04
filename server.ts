@@ -1943,7 +1943,7 @@ async function startServer() {
       }
       if (!zsmId) zsmId = 472;
 
-      const preview = await previewDrawScope(pool, drawLevel, zsmId, scopeId);
+      const preview = await previewDrawScope(pool, drawLevel, zsmId, scopeId, undefined, (req.query.subDraw as string) || null);
       res.json({ success: true, preview });
     } catch (err: any) {
       console.error("GET /api/draw/preview-scope error:", err);
@@ -2003,7 +2003,8 @@ async function startServer() {
           drawLevel: drawLevel as DrawLevel,
           zsmId: Number(zsmId),
           scopeId: Number(scopeId),
-          adminUserId
+          adminUserId,
+          subDraw: req.body.subDraw ? String(req.body.subDraw) : null
         });
         // Emit complete draw event with all winners and grouped prizes (phones masked)
         io.emit('BATCH_DRAW_COMPLETED', maskPhonesDeep({
@@ -2039,7 +2040,8 @@ async function startServer() {
         drawLevel: drawLevel as DrawLevel,
         zsmId: Number(zsmId),
         scopeId: Number(scopeId),
-        adminUserId
+        adminUserId,
+        subDraw: req.body.subDraw ? String(req.body.subDraw) : null
       });
 
       // Emit socket event for live screen synchronization (phones masked)
@@ -2117,7 +2119,8 @@ async function startServer() {
         drawLevel: drawLevel as DrawLevel,
         zsmId: Number(zsmId),
         scopeId: Number(scopeId),
-        adminUserId
+        adminUserId,
+        subDraw: req.body.subDraw ? String(req.body.subDraw) : null
       });
 
       // Emit complete draw event with all winners and grouped prizes (phones masked)
@@ -2467,7 +2470,8 @@ async function startServer() {
       const activeBatch = await getActiveBatch(pool, {
         drawLevel,
         zsmId,
-        scopeId
+        scopeId,
+        subDraw: (req.query.subDraw as string) || null
       });
 
       res.json({ success: true, activeBatch });
@@ -2516,7 +2520,7 @@ async function startServer() {
       if (!zsmId) {
         return res.status(400).json({ success: false, message: `Cannot resolve the ${levelLabel('ZSM')} of ${levelLabel(drawLevel)} scope #${scopeId ?? '?'}.` });
       }
-      const data = await getScopePrizes(pool, drawLevel, zsmId, scopeId);
+      const data = await getScopePrizes(pool, drawLevel, zsmId, scopeId, (req.query.subDraw as string) || null);
       res.json({ success: true, ...data });
     } catch (err: any) {
       console.error("GET /api/draw/prizes error:", err);
@@ -2899,7 +2903,7 @@ async function startServer() {
 
   app.post("/api/draw/workflow/execute-draw", requireStrictSuperAdmin, async (req, res) => {
     try {
-      const { operator, drawLevel, scopeId, zsmId } = req.body;
+      const { operator, drawLevel, scopeId, zsmId, subDraw } = req.body;
       if (!operator || !drawLevel || !scopeId) {
         return res.status(400).json({ success: false, message: "Missing required parameters (operator, drawLevel, scopeId)" });
       }
@@ -2908,7 +2912,8 @@ async function startServer() {
         operator,
         drawLevel: drawLevel as DrawLevel,
         scopeId: Number(scopeId),
-        zsmId: zsmId ? Number(zsmId) : undefined
+        zsmId: zsmId ? Number(zsmId) : undefined,
+        subDraw: subDraw ? String(subDraw) : null
       });
 
       // Synchronize with broadcast screen via Socket.IO (phones masked)

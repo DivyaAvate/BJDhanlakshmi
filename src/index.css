@@ -841,6 +841,25 @@
   max-width: 680px;
 }
 
+/* Diamond separate draw (Thar): one big featured winner card */
+.winners-card-grid.winners-card-grid--featured {
+  max-width: 880px;
+  min-height: 100%;
+  align-content: center;
+}
+
+.winners-card-grid--featured .dl-winner-card--featured {
+  padding: clamp(24px, 3vw, 48px);
+  gap: 1.25rem;
+  text-align: center;
+  align-items: center;
+}
+
+.winners-card-grid--featured .dl-winner-card--featured .dl-winner-name {
+  font-size: clamp(40px, 5vw, 80px);
+  line-height: 1.05;
+}
+
 .winners-card-grid.winners-card-grid--two {
   max-width: 1120px;
 }

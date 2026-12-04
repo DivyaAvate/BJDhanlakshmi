@@ -245,6 +245,7 @@ export async function getWorkflowStatus(
   const mapUpperScopes = (raw: any[], prizeName: string) =>
     raw.map((s: any) => ({
       scope_id: s.scope_id,
+      sub_draw: s.sub_draw || 'MAIN',
       scope_name: s.scope_name,
       zsm_id: s.zsm_id,
       zsm_name: s.zsm_name,
@@ -256,13 +257,18 @@ export async function getWorkflowStatus(
       allocation_missing_prizes: s.allocation_missing_prizes || [],
       is_completed: Boolean(s.is_completed),
       is_eligible: isScopePending(s),
+      /** Diamond separate draw (e.g. Thar) locked until its main draw is completed */
+      is_locked: Boolean(s.waiting_on_previous_draw),
+      lock_reason: s.waiting_on_previous_draw ? s.lock_reason || null : null,
       active_batch: s.active_batch || null,
       completed_batch: s.completed_batch || null
     }));
 
   const asmScopes = mapUpperScopes(merged('ASM'), 'Honda Activa');
   const rsmScopes = mapUpperScopes(merged('RSM'), 'Maruti Alto Car');
-  const zsmScopes = mapUpperScopes(merged('ZSM'), 'Diamond Mega Draw (117 Prizes)');
+  const zsmScopes = mapUpperScopes(merged('ZSM'), 'Diamond Mega Draw (117 Prizes)').map((s: any) =>
+    s.sub_draw && s.sub_draw !== 'MAIN' ? { ...s, prize_name: String(s.scope_name || '').replace(/^.*?:\s*/, '') } : s
+  );
   const pendingOf = (list: any[]) => list.filter((s: any) => s.is_eligible && !s.is_completed);
   const completedOf = (list: any[]) => list.filter((s: any) => s.is_completed);
 
@@ -344,6 +350,8 @@ export async function executeWorkflowDraw(
     drawLevel: DrawLevel;
     scopeId: number;
     zsmId?: number;
+    /** Diamond only: 'MAIN' (default) or a separate draw key such as 'THAR' */
+    subDraw?: string | null;
   }
 ) {
   const { operator, drawLevel, scopeId } = params;
@@ -360,6 +368,7 @@ export async function executeWorkflowDraw(
     drawLevel,
     zsmId,
     scopeId,
-    adminUserId: operator.id
+    adminUserId: operator.id,
+    subDraw: params.subDraw ?? null
   });
 }

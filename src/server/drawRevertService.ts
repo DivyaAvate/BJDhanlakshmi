@@ -635,7 +635,7 @@ async function loadLevelResetTargets(
     `SELECT batch_id, draw_level, zsm_id, scope_id, scope_name, status
        FROM draw_batches
       WHERE draw_level IN (?) AND status IN ('COMPLETED', 'IN_PROGRESS')${zsmFilter}
-      ORDER BY FIELD(draw_level, 'ZSM', 'RSM', 'ASM', 'BSM'), zsm_id, batch_id${forUpdate ? ' FOR UPDATE' : ''}`,
+      ORDER BY FIELD(draw_level, 'ZSM', 'RSM', 'ASM', 'BSM'), zsm_id, created_at DESC, batch_id${forUpdate ? ' FOR UPDATE' : ''}`,
     params
   );
   return (rows || []).map((r: any) => ({

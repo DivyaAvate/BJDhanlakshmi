@@ -41,6 +41,17 @@ import { maskMobile } from '../utils/maskMobile';
 import { maskWheelSegments } from '../utils/maskLoanNumber';
 import { getCampaignGateEligibility } from './drawListSnapshot';
 import { levelLabel } from '../utils/levelLabels';
+import {
+  MAIN_SUB_DRAW,
+  hasSubDrawColumn,
+  loadZsmBatchesWithSubDraw,
+  normalizeSubDraw,
+  resolveSubDrawStates,
+  separateDrawLockReason,
+  splitZsmBreakdown,
+  subDrawScopeName,
+  subDrawWhere,
+} from './zsmSubDraw';
 
 export {
   verifyTestEnvironmentSafety,
@@ -1435,7 +1446,9 @@ export function evalUpperBaseEligibility(
 
 /** A scope that must still be drawn: eligible (or a batch is open) and not fully completed. */
 export const isScopePending = (s: any): boolean =>
-  Boolean(s) && !s.is_completed && (Boolean(s.is_eligible) || Boolean(s.active_batch));
+  Boolean(s) &&
+  !s.is_completed &&
+  (Boolean(s.is_eligible) || Boolean(s.active_batch) || Boolean(s.waiting_on_previous_draw));
 
 /** Scopes counted in progress totals: eligible, in progress or completed (not-eligible scopes never count). */
 export const isScopeCounted = (s: any): boolean =>
@@ -2128,33 +2141,83 @@ export async function assembleDrawScopes(
     ZSM: { condition: `${levelLabel('ZSM')} Draw (117 Prizes)`, gifts: 117 },
   };
   const fallback = fallbackNames[drawLevel];
-  const requiredGifts = Number(levelRule?.total_gifts || fallback.gifts);
+  const fullRequiredGifts = Number(levelRule?.total_gifts || fallback.gifts);
+
+  // Diamond split into separate draws (e.g. 116 prizes + Thar): one list item per draw
+  const subPlans = drawLevel === 'ZSM' && levelRule ? splitZsmBreakdown(levelRule.gift_breakdown) : [];
+  if (subPlans.length > 1 && (await hasSubDrawColumn(pool))) {
+    const states = resolveSubDrawStates(subPlans, await loadZsmBatchesWithSubDraw(pool, zsmId));
+    return (scopeUsers || []).flatMap((u: any) =>
+      subPlans.map((plan) => {
+        const st = states.get(plan.key)!;
+        return buildUpperScopeItem(u, {
+          requiredGifts: plan.total,
+          gifts: plan.gifts,
+          activeBatch: st.active,
+          completedBatch: st.active ? null : st.completed,
+          orderLock: separateDrawLockReason(zsmId, plan, subPlans, states),
+          scopeName: subDrawScopeName(zsmId, plan),
+          subDraw: plan.key,
+        });
+      })
+    );
+  }
 
   return (scopeUsers || []).map((u: any) => {
+    const sid = Number(u.scope_id);
+    const activeBatch = activeBatchMap.get(sid) || null;
+    const completedBatch = !activeBatch ? (completedBatchMap.get(sid) || null) : null;
+    return buildUpperScopeItem(u, {
+      requiredGifts: fullRequiredGifts,
+      gifts: levelRule?.gift_breakdown || [],
+      activeBatch,
+      completedBatch,
+      orderLock: null,
+      scopeName: null,
+      subDraw: MAIN_SUB_DRAW,
+    });
+  });
+
+  function buildUpperScopeItem(
+    u: any,
+    cfg: {
+      requiredGifts: number;
+      gifts: any[];
+      activeBatch: any;
+      completedBatch: any;
+      orderLock: string | null;
+      scopeName: string | null;
+      subDraw: string;
+    }
+  ) {
+    const { requiredGifts, activeBatch, completedBatch } = cfg;
     const sid = Number(u.scope_id);
     const counts = countsByScope.get(sid) || {};
     const built = builtByScope.get(sid);
     const eligible = built ? built.eligible_entries : 0;
-    const activeBatch = activeBatchMap.get(sid) || null;
-    const completedBatch = !activeBatch ? (completedBatchMap.get(sid) || null) : null;
     const isCompleted = isBatchFullyCompleted(completedBatch);
 
-    const isLocked = !levelRule || eligible === 0 || eligible < requiredGifts || isCompleted;
+    const orderLocked = Boolean(cfg.orderLock) && !isCompleted && !activeBatch;
+    const isLocked = !levelRule || orderLocked || eligible === 0 || eligible < requiredGifts || isCompleted;
     const lockReason = !levelRule
       ? `No rules configured for ${levelLabel(drawLevel)} level`
       : (isCompleted
           ? `Draw already completed on ${new Date(completedBatch.completed_at || completedBatch.created_at).toLocaleDateString('en-IN')}`
-          : (eligible === 0
+          : (orderLocked
+              ? cfg.orderLock
+              : (eligible === 0
               ? 'No eligible participants (all previous winners or unassigned coupons)'
               : (eligible < requiredGifts
                   ? `Insufficient eligible loan numbers: Found ${eligible} eligible unique loan number(s), but ${requiredGifts} prizes are configured.`
-                  : null)));
+                  : null))));
 
     let exclusionReason: string | null = null;
     if (isCompleted) {
       exclusionReason = `Draw already completed (Batch: ${completedBatch.batch_id} with ${completedBatch.total_winners_count} winners)`;
     } else if (!levelRule) {
       exclusionReason = `No applicable rule configured for ${levelLabel(drawLevel)} level`;
+    } else if (orderLocked) {
+      exclusionReason = lockReason;
     } else if (eligible === 0) {
       exclusionReason = 'No eligible customer-assigned coupons (all previous winners or unassigned)';
     } else if (eligible < requiredGifts) {
@@ -2163,13 +2226,14 @@ export async function assembleDrawScopes(
 
     const allocation = allocationCheck(
       (!isLocked && !isCompleted) || Boolean(activeBatch),
-      levelRule?.gift_breakdown || [],
+      cfg.gifts,
       allocatedByPrize
     );
 
     return {
       scope_id: u.scope_id,
-      scope_name: `${u.scope_name || levelLabel(drawLevel)} (${u.full_name || levelLabel(drawLevel)})`,
+      sub_draw: cfg.subDraw,
+      scope_name: cfg.scopeName || `${u.scope_name || levelLabel(drawLevel)} (${u.full_name || levelLabel(drawLevel)})`,
       issued_coupons: Number(counts.issued_coupons || 0),
       customer_assigned_coupons: Number(counts.customer_assigned_coupons || 0),
       total_retailer_coupons: Number(counts.total_retailer_coupons || 0),
@@ -2183,16 +2247,18 @@ export async function assembleDrawScopes(
       is_locked: isLocked,
       is_completed: isCompleted,
       is_eligible: !isLocked && !isCompleted,
+      /** Diamond separate draw (e.g. Thar) waiting for its main draw: still pending for the level */
+      waiting_on_previous_draw: orderLocked,
       lock_reason: lockReason,
       exclusion_reason: exclusionReason,
-      condition_name: levelRule?.condition_name || fallback.condition,
+      condition_name: cfg.scopeName || levelRule?.condition_name || fallback.condition,
       total_gifts: requiredGifts,
       allocation_missing: allocation.missing,
       allocation_missing_prizes: allocation.missingPrizes,
       active_batch: activeBatch,
       completed_batch: completedBatch
     };
-  });
+  }
 }
 
 /**
@@ -2203,8 +2269,10 @@ export async function previewDrawScope(
   drawLevel: DrawLevel,
   zsmId: number,
   scopeId: number,
-  preloadedConflicts?: Map<string, GlobalLoanMapping>
+  preloadedConflicts?: Map<string, GlobalLoanMapping>,
+  subDrawRaw?: string | null
 ): Promise<any> {
+  const subDraw = normalizeSubDraw(drawLevel, subDrawRaw);
   // 1. Validate scope belongs to authorized ZSM hierarchy
   const validation = await validateScopeBelongsToZsm(pool, drawLevel, zsmId, scopeId);
   if (!validation.valid) {
@@ -2236,7 +2304,7 @@ export async function previewDrawScope(
       rule: null
     };
   }
-  const scopeName = validation.scopeName;
+  let scopeName = validation.scopeName;
   const loanExpr = loanKeySql('cc', 'c');
 
   // 2. Count customer-assigned coupons + load unified loan pool (excludes missing/junk/conflict/previous winners)
@@ -2283,16 +2351,45 @@ export async function previewDrawScope(
     lockReason = 'No eligible participants (all previous winners, invalid/conflicting loans, or unassigned coupons)';
   }
 
-  // 3b. Check if completed batch already exists for this scope
+  // 3a. Diamond split into separate draws: this draw's gifts only, its own batches, MAIN first
+  const subCol = await hasSubDrawColumn(pool);
+  const subFilter = subDrawWhere(subCol, drawLevel, subDraw);
+  const subPlans = drawLevel === 'ZSM' && ruleCheck.rule ? splitZsmBreakdown(ruleCheck.rule.gift_breakdown) : [];
+  const isSplit = subCol && subPlans.length > 1;
+  const subPlan = isSplit ? subPlans.find((p) => p.key === subDraw) || null : null;
+  let subStates: ReturnType<typeof resolveSubDrawStates> | null = null;
+  if (isSplit) {
+    subStates = resolveSubDrawStates(subPlans, await loadZsmBatchesWithSubDraw(pool, zsmId));
+    if (subPlan) scopeName = subDrawScopeName(zsmId, subPlan);
+    if (!subPlan) {
+      isLocked = true;
+      lockReason = `Unknown ${levelLabel('ZSM')} draw "${subDraw}".`;
+    } else if (!isLocked) {
+      const orderLock = separateDrawLockReason(zsmId, subPlan, subPlans, subStates);
+      if (orderLock) {
+        isLocked = true;
+        lockReason = orderLock;
+      }
+    }
+  } else if (subDraw !== MAIN_SUB_DRAW) {
+    isLocked = true;
+    lockReason = `${levelLabel('ZSM')} draw "${subDraw}" is not configured.`;
+  }
+
+  // 3b. Check if completed batch already exists for this scope (and Diamond draw)
   const [completedBatches]: any = await pool.query(
     `SELECT batch_id, total_winners_count, revealed_winners_count, status, created_at, completed_at
      FROM draw_batches
-     WHERE zsm_id = ? AND draw_level = ? AND scope_id = ? AND status = 'COMPLETED'
+     WHERE zsm_id = ? AND draw_level = ? AND scope_id = ? AND status = 'COMPLETED'${subFilter.sql}
      ORDER BY created_at DESC
      LIMIT 1`,
-    [zsmId, drawLevel, scopeId]
+    [zsmId, drawLevel, scopeId, ...subFilter.params]
   );
-  const completedBatch = completedBatches?.[0] || null;
+  let completedBatch = completedBatches?.[0] || null;
+  // legacy single Diamond batch that already drew this separate draw's gifts
+  if (!completedBatch && subPlan && subStates?.get(subPlan.key)?.legacy) {
+    completedBatch = subStates.get(subPlan.key)!.completed;
+  }
   const isCompleted = Boolean(completedBatch);
   if (isCompleted) {
     isLocked = true;
@@ -2300,7 +2397,7 @@ export async function previewDrawScope(
   }
 
   // 4. Check inventory for the gift breakdown
-  let giftBreakdown = ruleCheck.rule?.gift_breakdown || [];
+  let giftBreakdown = subPlan ? subPlan.gifts : (ruleCheck.rule?.gift_breakdown || []);
   if (isDiamond1 && drawLevel === 'BSM') {
     let running = 0;
     const capped = [];
@@ -2377,8 +2474,8 @@ export async function previewDrawScope(
   const [activeBatches]: any = await pool.query(
     `SELECT batch_id, total_winners_count, revealed_winners_count, status, created_at
      FROM draw_batches
-     WHERE zsm_id = ? AND draw_level = ? AND scope_id = ? AND status = 'IN_PROGRESS'`,
-    [zsmId, drawLevel, scopeId]
+     WHERE zsm_id = ? AND draw_level = ? AND scope_id = ? AND status = 'IN_PROGRESS'${subFilter.sql}`,
+    [zsmId, drawLevel, scopeId, ...subFilter.params]
   );
 
   if (isDiamond1 && drawLevel === 'BSM' && activeBatches?.[0] && activeBatches[0].total_winners_count > 141) {
@@ -2387,7 +2484,7 @@ export async function previewDrawScope(
   }
 
   // 6. Block partial draws on every path (eligible unique loan entries < configured gifts)
-  let totalGifts = ruleCheck.rule?.total_gifts || 0;
+  let totalGifts = subPlan ? subPlan.total : (ruleCheck.rule?.total_gifts || 0);
   if (isDiamond1 && drawLevel === 'BSM') {
     totalGifts = Math.min(totalGifts, 141);
   }
@@ -2436,7 +2533,9 @@ export async function previewDrawScope(
     is_completed: isCompleted,
     completed_batch: completedBatch,
     undersubscribed_warning: undersubscribedWarning,
-    applicable_condition: ruleCheck.rule?.condition_name || null,
+    applicable_condition: subPlan ? scopeName : (ruleCheck.rule?.condition_name || null),
+    sub_draw: subDraw,
+    is_split_draw: isSplit,
     total_gifts: totalGifts,
     gift_breakdown: giftBreakdown,
     inventory_status: inventoryStatus,
@@ -2610,6 +2709,11 @@ async function executePoolSelectionAndInsert(
   }
 ) {
   const { drawLevel, zsmId, scopeId, adminUserId, preview, isDiamond1, conflicts, completeImmediately } = params;
+  const subDraw = normalizeSubDraw(drawLevel, preview?.sub_draw);
+  const subCol = await hasSubDrawColumn(connection);
+  const subColSql = subCol ? ', sub_draw' : '';
+  const subValSql = subCol ? ', ?' : '';
+  const subVal = subCol ? [subDraw] : [];
 
   const [[zsmInfo]]: any = await connection.query(
     "SELECT id, name, full_name FROM hierarchy_users WHERE id = ? AND role = 'ZSM'",
@@ -2709,8 +2813,11 @@ async function executePoolSelectionAndInsert(
     );
   }
 
-  const batchId = `BATCH_${drawLevel}_${scopeId}_${Date.now()}`;
+  const batchId = subDraw === MAIN_SUB_DRAW
+    ? `BATCH_${drawLevel}_${scopeId}_${Date.now()}`
+    : `BATCH_${drawLevel}_${scopeId}_${subDraw}_${Date.now()}`;
   const ruleSnapshot = {
+    sub_draw: subDraw,
     rule_id: preview.rule?.id || null,
     condition_name: preview.applicable_condition,
     min_coupons: preview.rule?.min_coupons ?? null,
@@ -2722,21 +2829,21 @@ async function executePoolSelectionAndInsert(
   if (completeImmediately) {
     await connection.query(
       `INSERT INTO draw_batches 
-       (batch_id, draw_level, zsm_id, scope_id, scope_name, rule_snapshot, total_coupons, eligible_customers_count, total_winners_count, revealed_winners_count, status, completed_at, created_by_admin_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'COMPLETED', NOW(), ?)`,
+       (batch_id, draw_level, zsm_id, scope_id, scope_name, rule_snapshot, total_coupons, eligible_customers_count, total_winners_count, revealed_winners_count, status, completed_at, created_by_admin_id${subColSql})
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'COMPLETED', NOW(), ?${subValSql})`,
       [
         batchId, drawLevel, zsmId, scopeId, preview.scope_name, JSON.stringify(ruleSnapshot),
-        preview.issued_coupons, poolResult.entries.length, totalWinnersToAward, totalWinnersToAward, adminUserId
+        preview.issued_coupons, poolResult.entries.length, totalWinnersToAward, totalWinnersToAward, adminUserId, ...subVal
       ]
     );
   } else {
     await connection.query(
       `INSERT INTO draw_batches 
-       (batch_id, draw_level, zsm_id, scope_id, scope_name, rule_snapshot, total_coupons, eligible_customers_count, total_winners_count, revealed_winners_count, status, created_by_admin_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'IN_PROGRESS', ?)`,
+       (batch_id, draw_level, zsm_id, scope_id, scope_name, rule_snapshot, total_coupons, eligible_customers_count, total_winners_count, revealed_winners_count, status, created_by_admin_id${subColSql})
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'IN_PROGRESS', ?${subValSql})`,
       [
         batchId, drawLevel, zsmId, scopeId, preview.scope_name, JSON.stringify(ruleSnapshot),
-        preview.issued_coupons, poolResult.entries.length, totalWinnersToAward, adminUserId
+        preview.issued_coupons, poolResult.entries.length, totalWinnersToAward, adminUserId, ...subVal
       ]
     );
   }
@@ -2822,11 +2929,14 @@ export async function createDrawBatch(
     zsmId: number;
     scopeId: number;
     adminUserId: number;
+    /** Diamond only: 'MAIN' (default) or a separate draw key such as 'THAR' */
+    subDraw?: string | null;
   }
 ): Promise<{
   success: boolean;
   recovered: boolean;
   batch_id: string;
+  sub_draw?: string;
   scope_name?: string | null;
   candidates_hash?: string | null;
   winners_hash?: string | null;
@@ -2842,8 +2952,12 @@ export async function createDrawBatch(
   message: string;
 }> {
   const { drawLevel, zsmId, scopeId, adminUserId } = params;
+  const subDraw = normalizeSubDraw(drawLevel, params.subDraw);
+  const subFilter = subDrawWhere(await hasSubDrawColumn(pool), drawLevel, subDraw);
 
-  const lockKey = `dhanlakshmi_draw_batch_${drawLevel}_${scopeId}`;
+  const lockKey = subDraw === MAIN_SUB_DRAW
+    ? `dhanlakshmi_draw_batch_${drawLevel}_${scopeId}`
+    : `dhanlakshmi_draw_batch_${drawLevel}_${scopeId}_${subDraw}`;
   const lockConn = await pool.getConnection();
   let lockAcquired = false;
   let globalLockHeld = false;
@@ -2869,9 +2983,9 @@ export async function createDrawBatch(
     // Idempotency Check (under lock): Does an active batch already exist for this scope?
     const [existingBatches]: any = await lockConn.query(
       `SELECT * FROM draw_batches 
-       WHERE zsm_id = ? AND draw_level = ? AND scope_id = ? AND status = 'IN_PROGRESS' 
+       WHERE zsm_id = ? AND draw_level = ? AND scope_id = ? AND status = 'IN_PROGRESS'${subFilter.sql}
        LIMIT 1`,
-      [zsmId, drawLevel, scopeId]
+      [zsmId, drawLevel, scopeId, ...subFilter.params]
     );
 
     const isDiamond1 = await isDiamond1Zsm(pool, zsmId);
@@ -2915,6 +3029,7 @@ export async function createDrawBatch(
           success: true,
           recovered: true,
           batch_id: existing.batch_id,
+          sub_draw: subDraw,
           scope_name: existing.scope_name,
           total_winners_count: existing.total_winners_count,
           revealed_winners_count: existing.revealed_winners_count,
@@ -2930,7 +3045,7 @@ export async function createDrawBatch(
     }
 
     // Preview & Eligibility Checks
-    const preview = await previewDrawScope(pool, drawLevel, zsmId, scopeId, conflicts);
+    const preview = await previewDrawScope(pool, drawLevel, zsmId, scopeId, conflicts, subDraw);
     if (preview.is_locked) {
       throw new Error(preview.lock_reason || 'This scope is locked for lucky draw.');
     }
@@ -2972,6 +3087,7 @@ export async function createDrawBatch(
         success: true,
         recovered: false,
         batch_id: batchId,
+        sub_draw: subDraw,
         scope_name: preview.scope_name,
         candidates_hash: proof.candidates_hash,
         winners_hash: proof.winners_hash,
@@ -3023,11 +3139,14 @@ export async function executeCompleteDrawBatch(
      * gates on every active ZSM.
      */
     testOnlyCampaignZsmIds?: number[];
+    /** Diamond only: 'MAIN' (default) or a separate draw key such as 'THAR' */
+    subDraw?: string | null;
   }
 ): Promise<{
   success: boolean;
   recovered: boolean;
   batch_id: string;
+  sub_draw?: string;
   draw_level: DrawLevel;
   scope_id: number;
   scope_name: string;
@@ -3051,8 +3170,12 @@ export async function executeCompleteDrawBatch(
   message: string;
 }> {
   const { drawLevel, zsmId, scopeId, adminUserId } = params;
+  const subDraw = normalizeSubDraw(drawLevel, params.subDraw);
+  const subFilter = subDrawWhere(await hasSubDrawColumn(pool), drawLevel, subDraw);
 
-  const lockKey = `dhanlakshmi_draw_batch_${drawLevel}_${scopeId}`;
+  const lockKey = subDraw === MAIN_SUB_DRAW
+    ? `dhanlakshmi_draw_batch_${drawLevel}_${scopeId}`
+    : `dhanlakshmi_draw_batch_${drawLevel}_${scopeId}_${subDraw}`;
   const lockConn = await pool.getConnection();
   let lockAcquired = false;
   let globalLockHeld = false;
@@ -3077,9 +3200,9 @@ export async function executeCompleteDrawBatch(
 
     const [existingBatches]: any = await lockConn.query(
       `SELECT * FROM draw_batches 
-       WHERE zsm_id = ? AND draw_level = ? AND scope_id = ? AND status = 'IN_PROGRESS' 
+       WHERE zsm_id = ? AND draw_level = ? AND scope_id = ? AND status = 'IN_PROGRESS'${subFilter.sql}
        ORDER BY created_at DESC LIMIT 1`,
-      [zsmId, drawLevel, scopeId]
+      [zsmId, drawLevel, scopeId, ...subFilter.params]
     );
 
     const isDiamond1 = await isDiamond1Zsm(pool, zsmId);
@@ -3118,9 +3241,10 @@ export async function executeCompleteDrawBatch(
         success: true,
         recovered: true,
         batch_id: existing.batch_id,
+        sub_draw: subDraw,
         draw_level: drawLevel,
         scope_id: scopeId,
-        scope_name: validation.scopeName,
+        scope_name: existing.scope_name || validation.scopeName,
         total_winners_count: allWinners.length,
         revealed_winners_count: allWinners.length,
         winners: allWinners,
@@ -3134,9 +3258,9 @@ export async function executeCompleteDrawBatch(
 
     const [completedBatches]: any = await lockConn.query(
       `SELECT * FROM draw_batches 
-       WHERE zsm_id = ? AND draw_level = ? AND scope_id = ? AND status = 'COMPLETED' 
+       WHERE zsm_id = ? AND draw_level = ? AND scope_id = ? AND status = 'COMPLETED'${subFilter.sql}
        ORDER BY created_at DESC LIMIT 1`,
-      [zsmId, drawLevel, scopeId]
+      [zsmId, drawLevel, scopeId, ...subFilter.params]
     );
     if (completedBatches && completedBatches.length > 0) {
       const existing = completedBatches[0];
@@ -3166,9 +3290,10 @@ export async function executeCompleteDrawBatch(
         success: true,
         recovered: true,
         batch_id: existing.batch_id,
+        sub_draw: subDraw,
         draw_level: drawLevel,
         scope_id: scopeId,
-        scope_name: validation.scopeName,
+        scope_name: existing.scope_name || validation.scopeName,
         total_winners_count: allWinners.length,
         revealed_winners_count: allWinners.length,
         winners: allWinners,
@@ -3181,7 +3306,7 @@ export async function executeCompleteDrawBatch(
     }
 
     // Preview & Validation Checks
-    const preview = await previewDrawScope(pool, drawLevel, zsmId, scopeId, conflicts);
+    const preview = await previewDrawScope(pool, drawLevel, zsmId, scopeId, conflicts, subDraw);
     if (preview.is_locked) {
       throw new Error(preview.lock_reason || 'This scope is locked for lucky draw.');
     }
@@ -3256,6 +3381,7 @@ export async function executeCompleteDrawBatch(
         success: true,
         recovered: false,
         batch_id: batchId,
+        sub_draw: subDraw,
         draw_level: drawLevel,
         scope_id: scopeId,
         scope_name: preview.scope_name,
@@ -3576,9 +3702,11 @@ export async function getActiveBatch(
     drawLevel: DrawLevel;
     zsmId: number;
     scopeId: number;
+    subDraw?: string | null;
   }
 ): Promise<any | null> {
   const { drawLevel, zsmId, scopeId } = params;
+  const subFilter = subDrawWhere(await hasSubDrawColumn(pool), drawLevel, normalizeSubDraw(drawLevel, params.subDraw));
 
   // Validate scope belongs to authorized ZSM hierarchy
   const validation = await validateScopeBelongsToZsm(pool, drawLevel, zsmId, scopeId);
@@ -3588,9 +3716,9 @@ export async function getActiveBatch(
 
   const [batches]: any = await pool.query(
     `SELECT * FROM draw_batches
-     WHERE zsm_id = ? AND draw_level = ? AND scope_id = ? AND status = 'IN_PROGRESS'
+     WHERE zsm_id = ? AND draw_level = ? AND scope_id = ? AND status = 'IN_PROGRESS'${subFilter.sql}
      LIMIT 1`,
-    [zsmId, drawLevel, scopeId]
+    [zsmId, drawLevel, scopeId, ...subFilter.params]
   );
 
   if (!batches || batches.length === 0) return null;
@@ -3919,7 +4047,8 @@ export async function getScopePrizes(
   pool: Pool,
   drawLevel: DrawLevel,
   zsmId: number,
-  scopeId: number | null = null
+  scopeId: number | null = null,
+  subDrawRaw: string | null = null
 ): Promise<any> {
   // Resolve authoritative ZSM from location if BSM scope provided
   let effectiveZsmId = zsmId;
@@ -4401,16 +4530,30 @@ export async function getScopePrizes(
     'SELECT name, full_name FROM hierarchy_users WHERE id = ?',
     [zsmId]
   );
-  const scopeName = zsmUser ? `${zsmUser.name} (${zsmUser.full_name || levelLabel('ZSM')})` : `${levelLabel('ZSM')} #${zsmId}`;
+  let scopeName = zsmUser ? `${zsmUser.name} (${zsmUser.full_name || levelLabel('ZSM')})` : `${levelLabel('ZSM')} #${zsmId}`;
+
+  // Diamond split into separate draws (e.g. 116 prizes + Thar): this draw's gifts and batches only
+  const zsmSubDraw = normalizeSubDraw('ZSM', subDrawRaw);
+  const zsmSubCol = await hasSubDrawColumn(pool);
+  const zsmPlans = zsmSubCol && rules[0] ? splitZsmBreakdown(rules[0].gift_breakdown) : [];
+  const zsmPlan = zsmPlans.length > 1 ? zsmPlans.find((p) => p.key === zsmSubDraw) || null : null;
+  let zsmOrderLock: string | null = null;
+  let zsmStates: ReturnType<typeof resolveSubDrawStates> | null = null;
+  if (zsmPlan) {
+    zsmStates = resolveSubDrawStates(zsmPlans, await loadZsmBatchesWithSubDraw(pool, zsmId));
+    zsmOrderLock = separateDrawLockReason(zsmId, zsmPlan, zsmPlans, zsmStates);
+    scopeName = subDrawScopeName(zsmId, zsmPlan);
+  }
+  const zsmSubFilter = subDrawWhere(zsmSubCol, 'ZSM', zsmSubDraw);
 
   const [completedBatches]: any = await pool.query(
     `SELECT batch_id, total_winners_count, status, completed_at, created_at
      FROM draw_batches
-     WHERE zsm_id = ? AND draw_level = 'ZSM' AND status = 'COMPLETED'
+     WHERE zsm_id = ? AND draw_level = 'ZSM' AND status = 'COMPLETED'${zsmSubFilter.sql}
      ORDER BY created_at DESC LIMIT 1`,
-    [zsmId]
+    [zsmId, ...zsmSubFilter.params]
   );
-  const completedBatch = completedBatches?.[0] || null;
+  const completedBatch = completedBatches?.[0] || (zsmPlan && zsmStates?.get(zsmPlan.key)?.legacy ? zsmStates.get(zsmPlan.key)!.completed : null);
   let isCompleted = Boolean(completedBatch);
 
   const scopeCond = buildScopeCondition('ZSM', zsmId, zsmId);
@@ -4447,9 +4590,10 @@ export async function getScopePrizes(
   const previouslyExcluded = Number(counts?.previously_excluded_winners || 0);
 
   const zsmRule = rules[0] || null;
+  const zsmGifts: any[] = zsmPlan ? zsmPlan.gifts : (zsmRule?.gift_breakdown || []);
   let isEligible = !isCompleted && Boolean(zsmRule);
   let lockReason: string | null = null;
-  let applicableCondition = zsmRule?.condition_name || `${levelLabel('ZSM')} Draw (117 Prizes)`;
+  let applicableCondition = zsmPlan ? scopeName : (zsmRule?.condition_name || `${levelLabel('ZSM')} Draw (117 Prizes)`);
 
   if (scopeId) {
     if (isCompleted) {
@@ -4457,6 +4601,10 @@ export async function getScopePrizes(
       const completedDate = new Date(completedBatch.completed_at || completedBatch.created_at).toLocaleDateString('en-IN');
       lockReason = `Draw already completed on ${completedDate} (Batch: ${completedBatch.batch_id} with ${completedBatch.total_winners_count} winners).`;
       applicableCondition = 'Draw Completed';
+    } else if (zsmOrderLock) {
+      isEligible = false;
+      lockReason = zsmOrderLock;
+      applicableCondition = 'Locked';
     } else if (eligibleUniqueCustomers === 0) {
       isEligible = false;
       lockReason = 'No eligible customer participants available for this draw (all previous winners or unassigned coupons).';
@@ -4468,7 +4616,7 @@ export async function getScopePrizes(
     isCompleted = false;
   }
 
-  const prizes = (isEligible || !scopeId) ? (zsmRule?.gift_breakdown || []).map((g: any, idx: number) => {
+  const prizes = (isEligible || !scopeId) ? zsmGifts.map((g: any, idx: number) => {
     const cat = prizeCatalogMap.get(g.prize_id);
     return {
       prize_id: g.prize_id,
@@ -4487,7 +4635,8 @@ export async function getScopePrizes(
     draw_level: drawLevel,
     zsm_id: zsmId,
     scope_id: scopeId || null,
-    scope_name: scopeId ? scopeName : `${levelLabel('ZSM')} Draw (117 Grand Prizes)`,
+    scope_name: scopeId || zsmPlan ? scopeName : `${levelLabel('ZSM')} Draw (117 Grand Prizes)`,
+    sub_draw: zsmPlan ? zsmPlan.key : MAIN_SUB_DRAW,
     issued_coupons: issuedCoupons,
     customer_assigned_coupons: issuedCoupons,
     total_retailer_coupons: Number(counts?.total_retailer_coupons || 0),
@@ -4499,7 +4648,7 @@ export async function getScopePrizes(
     lock_reason: lockReason,
     applicable_condition: applicableCondition,
     condition_name: applicableCondition,
-    total_gifts: (isEligible || !scopeId) ? (zsmRule?.total_gifts || 117) : 0,
+    total_gifts: (isEligible || !scopeId) ? (zsmPlan ? zsmPlan.total : (zsmRule?.total_gifts || 117)) : 0,
     prizes
   };
 }
@@ -4628,6 +4777,7 @@ export async function ensureDrawRevertSchema(pool: Pool): Promise<void> {
 export type RevertDrawBatchResult = {
   success: boolean;
   batch_id: string;
+  sub_draw?: string;
   draw_level: DrawLevel;
   scope_id: number;
   scope_name: string;
@@ -4901,8 +5051,26 @@ export async function revertDrawBatch(
     throw new Error(`Draw batch "${batchId}" has status FAILED and cannot be reverted.`);
   }
 
-  // 2. Acquire application lock on draw level and scope
-  const lockKey = `dhanlakshmi_draw_batch_${batch.draw_level}_${batch.scope_id}`;
+  // 1b. Diamond separate draws (e.g. Thar) come after the main draw: revert them first
+  const batchSubDraw = normalizeSubDraw(batch.draw_level, batch.sub_draw);
+  if (batch.draw_level === 'ZSM' && batchSubDraw === MAIN_SUB_DRAW && (await hasSubDrawColumn(pool))) {
+    const [laterDraws]: any = await pool.query(
+      `SELECT batch_id, scope_name FROM draw_batches
+        WHERE zsm_id = ? AND draw_level = 'ZSM' AND sub_draw <> 'MAIN' AND status IN ('IN_PROGRESS', 'COMPLETED')
+        ORDER BY created_at DESC LIMIT 1`,
+      [batch.zsm_id]
+    );
+    if (laterDraws?.[0]) {
+      throw new Error(
+        `Revert "${laterDraws[0].scope_name || laterDraws[0].batch_id}" (batch ${laterDraws[0].batch_id}) first: it was drawn after this ${levelLabel('ZSM')} draw.`
+      );
+    }
+  }
+
+  // 2. Acquire application lock on draw level and scope (same key as the draw itself)
+  const lockKey = batchSubDraw === MAIN_SUB_DRAW
+    ? `dhanlakshmi_draw_batch_${batch.draw_level}_${batch.scope_id}`
+    : `dhanlakshmi_draw_batch_${batch.draw_level}_${batch.scope_id}_${batchSubDraw}`;
   const lockConn = await pool.getConnection();
   let lockAcquired = false;
 

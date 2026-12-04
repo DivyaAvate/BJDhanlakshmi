@@ -41,6 +41,7 @@ const TS_SUITES = [
   'tests/no_internal_level_labels_in_ui.test.ts',
   'tests/diamond_independent_stock.test.ts',
   'tests/draw_sync_and_audio.test.ts',
+  'tests/diamond_two_draws.test.ts',
 ];
 
 function readEnvDbUrl() {

@@ -65,6 +65,11 @@ export interface LocationItem {
 
 export interface ScopeItem {
   scope_id: number;
+  /** Diamond only: 'MAIN' (e.g. 116 prizes) or a separate draw such as 'THAR' */
+  sub_draw?: string;
+  /** Diamond separate draw waiting for its main draw */
+  is_locked?: boolean;
+  lock_reason?: string | null;
   scope_name: string;
   zsm_id?: number;
   zsm_name?: string;
@@ -174,8 +179,24 @@ const getPendingForLevel = (wf: WorkflowStatus | null, level: DrawLevel): any[] 
   return wf.zsm?.pendingScopes || [];
 };
 
-const getIdForLevelItem = (item: any, level: DrawLevel): number =>
-  Number(level === 'BSM' ? item?.location_id : item?.scope_id);
+/**
+ * List key of one draw: the location id (Silver) or scope id, plus ":<SUB_DRAW>" for a separate
+ * Diamond draw (e.g. "472:THAR"), so a Diamond's 116-prize draw and its Thar draw are distinct items.
+ */
+const getIdForLevelItem = (item: any, level: DrawLevel): string => {
+  const id = String(Number(level === 'BSM' ? item?.location_id : item?.scope_id) || '');
+  const sub = level === 'ZSM' ? String(item?.sub_draw || 'MAIN').toUpperCase() : 'MAIN';
+  return id && sub !== 'MAIN' ? `${id}:${sub}` : id;
+};
+
+/** Numeric scope id and sub-draw of a list key. */
+const parseDrawKey = (key: string | number | null | undefined): { scopeId: number; subDraw: string } => {
+  const [id, sub] = String(key ?? '').split(':');
+  return { scopeId: Number(id) || 0, subDraw: (sub || 'MAIN').toUpperCase() };
+};
+
+const getActiveScopeKey = (scope: { scopeId: number; subDraw?: string } | null): string | null =>
+  scope?.scopeId ? (scope.subDraw && scope.subDraw !== 'MAIN' ? `${scope.scopeId}:${scope.subDraw}` : String(scope.scopeId)) : null;
 
 /** The winner's drawn loan number (winners.loan_number), trimmed; '' when absent. */
 const getWinnerLoanNumber = (w: any): string => {
@@ -194,7 +215,8 @@ const getNameForLevelItem = (item: any, level: DrawLevel): string =>
  * Local copy of the status with the just-drawn scope marked Completed, shown right after NEXT while
  * the server copy is refreshed in the background (the server copy replaces it as soon as it arrives).
  */
-const markScopeCompletedLocally = (wf: WorkflowStatus, level: DrawLevel, scopeId: number): WorkflowStatus => {
+const markScopeCompletedLocally = (wf: WorkflowStatus, level: DrawLevel, drawKey: string): WorkflowStatus => {
+  const scopeId = parseDrawKey(drawKey).scopeId;
   const done = <T extends { is_completed: boolean; is_eligible: boolean }>(item: T): T => ({
     ...item,
     is_completed: true,
@@ -222,7 +244,7 @@ const markScopeCompletedLocally = (wf: WorkflowStatus, level: DrawLevel, scopeId
   }
   const key = level === 'ASM' ? 'asm' : level === 'RSM' ? 'rsm' : 'zsm';
   const lvl = wf[key];
-  const match = (s: ScopeItem) => Number(s.scope_id) === scopeId;
+  const match = (s: ScopeItem) => getIdForLevelItem(s, level) === drawKey;
   const drawn = lvl.scopes.find(match);
   if (!drawn) return wf;
   return {
@@ -263,7 +285,7 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
 
   // --- POPUP & SELECTION STATE ---
   const [showLocationPopup, setShowLocationPopup] = useState<boolean>(false);
-  const [selectedScopeId, setSelectedScopeId] = useState<number | null>(null);
+  const [selectedScopeId, setSelectedScopeId] = useState<string | null>(null);
   const [popupPrizesPreview, setPopupPrizesPreview] = useState<any[]>([]);
   const [startingBatch, setStartingBatch] = useState<boolean>(false);
 
@@ -271,6 +293,8 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
   const [activeScope, setActiveScope] = useState<{
     drawLevel: DrawLevel;
     scopeId: number;
+    /** Diamond only: 'MAIN' or a separate draw such as 'THAR' */
+    subDraw?: string;
     scopeName: string;
     bsmName?: string | null;
   } | null>(null);
@@ -603,7 +627,9 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
     );
     const previewZsmId = getZsmIdForLevelItem(previewItem);
     const zsmParam = previewZsmId ? `&zsmId=${previewZsmId}` : '';
-    fetch(`/api/draw/prizes?drawLevel=${activeLevel}${zsmParam}&scopeId=${selectedScopeId}`, {
+    const previewKey = parseDrawKey(selectedScopeId);
+    const subParam = previewKey.subDraw !== 'MAIN' ? `&subDraw=${encodeURIComponent(previewKey.subDraw)}` : '';
+    fetch(`/api/draw/prizes?drawLevel=${activeLevel}${zsmParam}&scopeId=${previewKey.scopeId}${subParam}`, {
       headers: token ? { Authorization: `Bearer ${token}` } : {}
     })
       .then((r) => r.json())
@@ -1065,9 +1091,10 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
   // --- SHARED SCOPE/LOCATION INITIALIZER FOR WHEEL-ONLY DRAW ---
   const initializeScopeDraw = async (
     targetLevel: DrawLevel,
-    targetScopeId: number,
+    targetKey: string,
     workflowSnapshot?: WorkflowStatus | null
   ) => {
+    const { scopeId: targetScopeId, subDraw: targetSubDraw } = parseDrawKey(targetKey);
     if (!operator || !targetScopeId) {
       setErrorMessage('Please select an eligible location or scope before starting the draw.');
       return;
@@ -1106,7 +1133,10 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
 
       // Resolve display metadata for selected scope
       const pendingAtLevel = getPendingForLevel(wf, targetLevel);
-      const matchedItem = pendingAtLevel.find((it) => getIdForLevelItem(it, targetLevel) === targetScopeId);
+      const matchedItem = pendingAtLevel.find((it) => getIdForLevelItem(it, targetLevel) === targetKey);
+      if (matchedItem?.is_locked) {
+        throw new Error(matchedItem.lock_reason || 'This draw is locked.');
+      }
       // The scope's own ZSM (campaign-wide list); the server resolves it from the scope when absent
       const zsmId = getZsmIdForLevelItem(matchedItem);
       const zsmParam = zsmId ? `&zsmId=${zsmId}` : '';
@@ -1115,7 +1145,7 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
 
       // 1. Fetch allocated prizes for this location/scope (needed to detect Thar exception and prizes)
       const prizesRes = await fetch(
-        `/api/draw/prizes?drawLevel=${targetLevel}${zsmParam}&scopeId=${targetScopeId}`,
+        `/api/draw/prizes?drawLevel=${targetLevel}${zsmParam}&scopeId=${targetScopeId}${targetSubDraw !== 'MAIN' ? `&subDraw=${encodeURIComponent(targetSubDraw)}` : ''}`,
         { headers }
       );
       const prizesData = await prizesRes.json();
@@ -1133,6 +1163,7 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
           drawLevel: targetLevel,
           ...(zsmId ? { zsmId } : {}),
           scopeId: targetScopeId,
+          ...(targetSubDraw !== 'MAIN' ? { subDraw: targetSubDraw } : {}),
           scopeName,
           bsmName
         })
@@ -1153,10 +1184,11 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
       setSpinStartedAtLocalMs(null);
       stopTickAudio();
       setActiveLevel(targetLevel);
-      setSelectedScopeId(targetScopeId);
+      setSelectedScopeId(targetKey);
       setActiveScope({
         drawLevel: targetLevel,
         scopeId: targetScopeId,
+        subDraw: targetSubDraw,
         scopeName,
         bsmName
       });
@@ -1352,7 +1384,7 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
   const handleNextAfterWinners = async () => {
     if (loadingNext) return;
     const drawnLevel = activeLevel;
-    const drawnScopeId = activeScope?.scopeId ? Number(activeScope.scopeId) : null;
+    const drawnScopeId = getActiveScopeKey(activeScope);
     const wasController = Boolean(
       activeBatch?.batchId && activeBatch.batchId === controllerBatchIdRef.current
     );
@@ -1499,8 +1531,13 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
   );
 
   // Deterministic responsive grid modifier class (1 col mobile, 2 cols @768px+, 3 cols @1280px+)
-  const winnerGridClass =
-    winnersList.length <= 1
+  // Separate Diamond draw (Thar): ONE big featured winner card instead of the grid
+  const isFeaturedWinnerDraw =
+    (activeScope?.drawLevel || activeLevel) === 'ZSM' &&
+    ((activeScope?.subDraw && activeScope.subDraw !== 'MAIN') || winnersList.length === 1);
+  const winnerGridClass = isFeaturedWinnerDraw
+    ? 'winners-card-grid winners-card-grid--single winners-card-grid--featured'
+    : winnersList.length <= 1
       ? 'winners-card-grid winners-card-grid--single'
       : winnersList.length === 2
         ? 'winners-card-grid winners-card-grid--two'
@@ -1643,7 +1680,8 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
               {winnersList.map((w: any, idx: number) => (
                 <div
                   key={w.id || `${w.coupon_id}-${idx}`}
-                  className="winner-card dl-card dl-winner-card dl-enter w-full min-w-0 h-full px-5 py-4 lg:px-6 flex flex-col gap-2.5"
+                  data-testid={isFeaturedWinnerDraw ? 'featured-winner-card' : undefined}
+                  className={`winner-card dl-card dl-winner-card dl-enter w-full min-w-0 h-full px-5 py-4 lg:px-6 flex flex-col gap-2.5${isFeaturedWinnerDraw ? ' dl-winner-card--featured' : ''}`}
                   style={{ ['--dl-delay' as any]: `${Math.min(idx, 24) * 40}ms` }}
                 >
                   {/* Winner # */}
@@ -2052,7 +2090,7 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                       <select
                         value={selectedScopeId || getIdForLevelItem(pendingItems[0], activeLevel)}
                         onChange={(e) => {
-                          setSelectedScopeId(Number(e.target.value));
+                          setSelectedScopeId(e.target.value);
                           setErrorMessage('');
                         }}
                         className="dl-select"
@@ -2063,6 +2101,7 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                           const zsmTag = item.zsm_name ? ` — ${levelLabel('ZSM')}: ${item.zsm_name}` : '';
                           const bsmTag = activeLevel === 'BSM' && item.bsm_name ? ` — ${levelLabel('BSM')}: ${item.bsm_name}` : '';
                           const allocTag = !item.is_completed && item.allocation_missing ? ' — allocation missing' : '';
+                          const lockTag = !item.is_completed && item.is_locked ? ' — locked until the main draw is completed' : '';
                           const prog = item.is_completed
                             ? ` — Completed (${item.total_gifts} Gifts)`
                             : item.active_batch
@@ -2075,6 +2114,7 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                               {bsmTag} — {item.customer_assigned_coupons} Coupons
                               {prog}
                               {allocTag}
+                              {lockTag}
                             </option>
                           );
                         })}
@@ -2188,11 +2228,12 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                     <button
                       type="button"
                       onClick={handleStartSelectedDraw}
-                      disabled={startingBatch || statusRefreshing || !selectedItem || Boolean(allocationError) || Boolean(isRemoteDrawRunning)}
+                      disabled={startingBatch || statusRefreshing || !selectedItem || Boolean(selectedItem?.is_locked) || Boolean(allocationError) || Boolean(isRemoteDrawRunning)}
                       title={
                         isRemoteDrawRunning
                           ? `Draw in progress — ${activeRemoteDraw?.scopeName}`
-                          : allocationError || (statusRefreshing ? 'Refreshing the list…' : undefined)
+                          : (selectedItem?.is_locked ? selectedItem.lock_reason || 'Locked' : allocationError) ||
+                            (statusRefreshing ? 'Refreshing the list…' : undefined)
                       }
                       className="dl-btn-gold w-full py-4 px-6 cursor-pointer flex items-center justify-center gap-3 disabled:opacity-50 disabled:cursor-not-allowed"
                       style={{ fontSize: 'var(--dl-fs-md)' }}
