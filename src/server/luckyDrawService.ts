@@ -3968,7 +3968,13 @@ export async function getScopePrizes(
           });
         }
       }
-    } catch (e) {}
+    } catch (e: any) {
+      // Fail closed: never show the global prizes stock as if it were this Diamond's own stock.
+      console.error(`[getScopePrizes] zsm_prize_inventory read failed for ZSM ${effectiveZsmId}: ${e?.message || e}`);
+      for (const [pid, existing] of prizeCatalogMap.entries()) {
+        prizeCatalogMap.set(pid, { ...existing, total_quantity: 0, drawn_quantity: 0, remaining_quantity: 0, missing_allocation: true });
+      }
+    }
   }
 
   const isDiamond1 = await isDiamond1Zsm(pool, effectiveZsmId);

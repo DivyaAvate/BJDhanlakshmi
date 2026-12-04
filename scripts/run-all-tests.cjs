@@ -39,6 +39,7 @@ const TS_SUITES = [
   'tests/draw_screen_fullscreen_and_cheer.test.ts',
   'tests/campaign_wide_level_order.test.ts',
   'tests/no_internal_level_labels_in_ui.test.ts',
+  'tests/diamond_independent_stock.test.ts',
 ];
 
 function readEnvDbUrl() {

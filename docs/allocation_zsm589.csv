@@ -1,6 +1,6 @@
 # ZSM 589 (Diamond1) prize allocation — CONFIRMED by business 2026-12-04: same BSM tier gifts as ZSM 472 + Honda Activa x1 per ASM (Gold) + Alto x1 per RSM (Platinum) + 117-gift ZSM list.
 # Computed 2026-12-04 on dhanlakshmi_live_local: 77 eligible BSM locations (46 x 250-tier, 24 x 500, 7 x 1000, 0 x 2000+; 32 more below 250 coupons), 15 active ASMs, 5 active RSMs. Total 3008.
-# Needs prizes.total_quantity raised for 12 prizes first (business confirmed the stock): release/allocation_zsm589.sql does both. buffer_10pct is informational only and ignored by the importer.
+# Own independent stock per Diamond; the importer / release/allocation_zsm589.sql raise prizes.total_quantity to the sum of both Diamonds. buffer_10pct is informational only and ignored by the importer.
 # Validate: $env:DOTENV_CONFIG_PATH=".env.live-local"; npx tsx scripts/import-zsm-allocation.ts docs/allocation_zsm589.csv
 zsm_id,prize_id,prize_name,allocated_quantity,levels_used,buffer_10pct
 589,42,Thar,1,ZSM,2

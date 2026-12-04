@@ -19,8 +19,10 @@
  * Validation (any error => nothing is written):
  *   - zsm_id is an existing ZSM, prize_id an existing prize
  *   - allocated_quantity is a non-negative integer
- *   - allocated_quantity >= quantity already drawn for that ZSM/prize
- *   - for every prize: SUM(allocations across all ZSMs after import) <= prizes.total_quantity
+ *   - allocated_quantity >= quantity already drawn for that ZSM/prize (per Diamond; other Diamonds play no part)
+ * Stock: each Diamond (ZSM) has its own independent stock. prizes.total_quantity is only the sum of all
+ * Diamonds' allocations: when that sum goes above it, the import RAISES it to the sum (never lowers it,
+ * never touches drawn_quantity) instead of rejecting. See src/server/zsmStockPlan.ts.
  * Report: per ZSM, the quantity the CURRENT data would need (BSM locations per tier x tier
  * composition + one ASM/RSM draw per scope + the ZSM draw) versus what is allocated, and a
  * WARNING (non-fatal) for every ZSM whose allocation is below that requirement.
@@ -28,6 +30,7 @@
 import 'dotenv/config';
 import fs from 'fs';
 import mysql from 'mysql2/promise';
+import { planZsmStock } from '../src/server/zsmStockPlan';
 
 type Row = { line: number; zsm_id: number; prize_id: number; qty: number | null };
 
@@ -141,21 +144,17 @@ async function main() {
     for (const r of toApply) {
       if (!zsmName.has(r.zsm_id)) errors.push(`line ${r.line}: zsm_id ${r.zsm_id} is not an existing ZSM`);
       if (!prizeById.has(r.prize_id)) errors.push(`line ${r.line}: prize_id ${r.prize_id} does not exist`);
-      const cur = current.get(`${r.zsm_id}:${r.prize_id}`);
-      if (cur && r.qty! < cur.drawn) errors.push(`line ${r.line}: allocated_quantity ${r.qty} is below the ${cur.drawn} already drawn for ZSM ${r.zsm_id} / prize ${r.prize_id}`);
     }
 
-    // Final allocation map after import, then global stock check per prize.
-    const finalAlloc = new Map<string, number>();
-    for (const [k, v] of current) finalAlloc.set(k, v.alloc);
-    for (const r of toApply) finalAlloc.set(`${r.zsm_id}:${r.prize_id}`, r.qty!);
-    const perPrize = new Map<number, number>();
-    for (const [k, v] of finalAlloc) { const p = Number(k.split(':')[1]); perPrize.set(p, (perPrize.get(p) || 0) + v); }
-    for (const r of toApply) {
-      const p = prizeById.get(r.prize_id); if (!p) continue;
-      const total = Number(p.total_quantity || 0); const sum = perPrize.get(r.prize_id) || 0;
-      if (sum > total) errors.push(`line ${r.line}: prize ${r.prize_id} "${p.name}" would be allocated ${sum} across all ZSMs, exceeding its global total_quantity ${total} (remaining for this ZSM: ${Math.max(0, total - (sum - r.qty!))})`);
-    }
+    // Per-Diamond stock: allocated >= drawn for THAT Diamond; prizes.total_quantity is raised to the
+    // sum of all Diamonds' allocations (never lowered), so one Diamond never blocks another.
+    const plan = planZsmStock(
+      inv.map((r: any) => ({ zsm_id: Number(r.zsm_id), prize_id: Number(r.prize_id), allocated_quantity: Number(r.allocated_quantity), drawn_quantity: Number(r.drawn_quantity) })),
+      toApply.map((r) => ({ line: r.line, zsm_id: r.zsm_id, prize_id: r.prize_id, qty: r.qty! })),
+      prizes.map((p: any) => ({ id: Number(p.id), name: String(p.name), total_quantity: Number(p.total_quantity || 0) }))
+    );
+    errors.push(...plan.errors);
+    const finalAlloc = plan.finalAlloc;
 
     // ----- Requirement report from CURRENT data -----
     const [rules]: any = await pool.query('SELECT zsm_id, tier_level, min_coupons, max_coupons, total_gifts, gift_breakdown FROM zsm_draw_rules ORDER BY zsm_id, tier_level, min_coupons');
@@ -226,6 +225,12 @@ async function main() {
     }
 
     console.log(`\nRows with a quantity: ${toApply.length}   Rows left empty (skipped): ${skipped.length}`);
+    if (plan.totalRaises.length) {
+      console.log(`\nprizes.total_quantity raised to the sum of all Diamonds' allocations (${plan.totalRaises.length} prize(s); never lowered):`);
+      for (const t of plan.totalRaises) console.log(`  ${String(t.prize_id).padEnd(4)} ${t.name.padEnd(23)} ${String(t.from).padStart(6)} -> ${t.to}`);
+    } else {
+      console.log("\nprizes.total_quantity: already >= the sum of all Diamonds' allocations for every prize (no change).");
+    }
     if (errors.length) {
       console.error(`\n${errors.length} VALIDATION ERROR(S) — nothing written:\n  - ${errors.join('\n  - ')}`);
       process.exitCode = 1;
@@ -260,8 +265,12 @@ async function main() {
           [r.zsm_id, r.prize_id, r.qty]
         );
       }
+      for (const t of plan.totalRaises) {
+        // raise only: the WHERE keeps a value that is already higher
+        await conn.query('UPDATE prizes SET total_quantity = ? WHERE id = ? AND total_quantity < ?', [t.to, t.prize_id, t.to]);
+      }
       await conn.commit();
-      console.log(`\nAPPLIED: ${toApply.length} allocation row(s) upserted into zsm_prize_inventory.`);
+      console.log(`\nAPPLIED: ${toApply.length} allocation row(s) upserted into zsm_prize_inventory; ${plan.totalRaises.length} prizes.total_quantity raise(s).`);
     } catch (e) {
       await conn.rollback();
       throw e;

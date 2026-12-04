@@ -4,11 +4,11 @@
 `zsm_prize_inventory`. Approved files live in `docs/`: `allocation_zsm472.csv` and
 `allocation_zsm589.csv` (confirmed 2026-12-04).
 
-ZSM 589 needs more stock than `prizes.total_quantity` allowed for 12 prizes. The business confirmed
-the physical stock, so `release/allocation_zsm589.sql` first raises those totals to the combined need
-of 472 + 589 (raise-only), then loads the 589 allocation (raise-only). On production run
-`release/allocation_zsm472.sql` before `release/allocation_zsm589.sql`. Running the 589 CSV through the
-importer alone fails the stock check unless the totals were raised first.
+Each Diamond (ZSM) has its own independent prize stock (its `zsm_prize_inventory` rows); draws only
+read and consume their own Diamond's rows. `prizes.total_quantity` is just the sum of all Diamonds'
+allocations: the importer raises it to that sum automatically (never lowers it, never touches
+`drawn_quantity`), so one Diamond's allocation never blocks another's. `release/allocation_zsm589.sql`
+does the same on the live server; run `release/allocation_zsm472.sql` first if 472 is not loaded yet.
 
 The database comes from `DATABASE_URL` in the env file named by `DOTENV_CONFIG_PATH` (default `.env`).
 Every run prints the host and database name first.
@@ -44,7 +44,11 @@ $env:DOTENV_CONFIG_PATH=".env.production"; npx tsx scripts/import-zsm-allocation
 - A non-local host without `--confirm-production`.
 - An unknown ZSM or prize, a quantity that isn't a non-negative integer, or a duplicate ZSM/prize row.
 - A quantity below what has already been drawn for that ZSM/prize.
-- Any prize whose allocations across all ZSMs would exceed `prizes.total_quantity`.
+
+## What it changes besides zsm_prize_inventory
+
+- `prizes.total_quantity`, raised to the sum of all Diamonds' allocations for every prize where that sum is
+  higher. It is never lowered. The dry run lists these raises.
 
 ## What it only warns about
 
