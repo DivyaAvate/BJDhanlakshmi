@@ -30,7 +30,7 @@ for (const p of ['/', '/index.html', '/admin/draws', '/assets/index-DPQ4y-ZP.js'
 console.log('--- the guard is mounted before express.static(dist) ---');
 const src = fs.readFileSync(path.join(process.cwd(), 'server.ts'), 'utf8');
 const guard = src.indexOf('if (isServerBundlePath(req.path)) return res.status(404)');
-const staticDist = src.indexOf('app.use(express.static(distPath))');
+const staticDist = src.indexOf('app.use(express.static(distPath');
 assert(guard > 0 && staticDist > guard, 'guard registered before express.static(distPath)');
 
 console.log(`\nRESULTS: ${passed} passed, ${failed} failed`);

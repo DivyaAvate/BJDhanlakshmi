@@ -62,6 +62,7 @@ import {
   executeCompleteDrawBatch,
   getScopeParticipants,
   generateWheelSegments,
+  generateInProgressWheel,
   fisherYatesShuffle,
   notPreviousWinnerSql,
   getDrawDataIssues,
@@ -2435,7 +2436,12 @@ async function startServer() {
         [batchId]
       );
       const topWinner = winners[0] || null;
-      const wheelData = topWinner ? generateWheelSegments(topWinner, winners) : { segments: [], winningIndex: 0 };
+      // An IN_PROGRESS batch opened on the wheel (?view=wheel): winners plus the scope pool, not a one-slice wheel
+      const wheelData = !topWinner
+        ? { segments: [], winningIndex: 0 }
+        : batchDetails?.status === 'IN_PROGRESS'
+          ? await generateInProgressWheel(pool, batchDetails, topWinner, winners)
+          : generateWheelSegments(topWinner, winners);
       res.json({
         success: true,
         batchId,
@@ -11215,6 +11221,20 @@ ${prize.name}`;
   // Mount BSM-wise Retailer Registration & Revenue Report Routes
   setupBsmRetailerReportRoutes(app, pool);
 
+  // Which build this server runs: compare frontendBundle with dist/assets/index-*.js of the deployed release
+  const serverStartedAt = new Date().toISOString();
+  app.get('/api/build-info', (_req, res) => {
+    let frontendBundle: string | null = null;
+    try {
+      const html = fs.readFileSync(path.join(process.cwd(), 'dist', 'index.html'), 'utf8');
+      frontendBundle = html.match(/assets\/(index-[\w-]+\.js)/)?.[1] || null;
+    } catch {
+      frontendBundle = null;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ success: true, frontendBundle, serverStartedAt, mode: process.env.NODE_ENV === 'production' ? 'production' : 'development' });
+  });
+
   // Explicit API 404 handler: guarantees that any unmatched API request returns JSON, NEVER index.html
   app.all('/api/*', (req, res) => {
     res.status(404).json({
@@ -11266,11 +11286,19 @@ ${prize.name}`;
     if (fs.existsSync(publicAssetsPath)) {
       app.use('/assets', express.static(publicAssetsPath, { maxAge: 0 }));
     }
-    app.use(express.static(distPath));
+    // index.html is never cached (browsers / proxies re-check it), so a deploy shows at once; the hashed
+    // bundles it points to change name on every build and may be cached.
+    const noCacheHtml = (res: any) => res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+    app.use(express.static(distPath, {
+      setHeaders: (res, filePath) => {
+        if (filePath.endsWith('.html')) noCacheHtml(res);
+      }
+    }));
     app.use(['/assets', '/images'], (req, res) => {
       res.status(404).send('Static asset not found');
     });
     app.get('*', (req, res) => {
+      noCacheHtml(res);
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }

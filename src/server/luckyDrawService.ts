@@ -706,6 +706,34 @@ export async function verifyDrawBatchProof(
  * (so a loan with multiple coupons never appears multiple times), placing the true winner
  * at a random winningIndex.
  */
+/**
+ * Wheel for a batch that is still IN_PROGRESS (recovered on reload, opened on another device or by URL):
+ * the batch's winners plus the scope's eligible pool, like a brand-new batch. Winners alone gave a
+ * one-slice wheel for a 1-gift draw (Gold / Platinum). Falls back to the winners if the pool cannot load.
+ */
+export async function generateInProgressWheel(
+  db: Pool | PoolConnection,
+  batch: { batch_id?: string; draw_level: DrawLevel | string; scope_id: number | string; zsm_id: number | string },
+  winner: any,
+  winners: any[],
+  preloadedConflicts?: Map<string, GlobalLoanMapping>
+): Promise<{ segments: WheelSegment[]; winningIndex: number }> {
+  let wheelPool: any[] = winners || [];
+  try {
+    const poolResult = await loadScopeLoanPool(
+      db,
+      String(batch.draw_level).toUpperCase() as DrawLevel,
+      Number(batch.scope_id),
+      Number(batch.zsm_id),
+      preloadedConflicts
+    );
+    wheelPool = [...wheelPool, ...poolResult.entries];
+  } catch (err: any) {
+    console.warn(`[draw] wheel pool for batch ${batch.batch_id || ''} unavailable: ${err?.message || err}`);
+  }
+  return generateWheelSegments(winner, wheelPool);
+}
+
 export function generateWheelSegments(
   winner: any,
   candidatePool: any[],
@@ -3097,7 +3125,8 @@ export async function createDrawBatch(
           [existing.batch_id]
         );
       } else {
-        const { segments, winningIndex } = generateWheelSegments(nextWinner, winners);
+        // Recovered batch: winners plus the scope's eligible pool (not a one-slice wheel)
+        const { segments, winningIndex } = await generateInProgressWheel(pool, existing, nextWinner, winners, conflicts);
         return {
           success: true,
           recovered: true,
@@ -3821,7 +3850,7 @@ export async function getActiveBatch(
 
   let wheelData = null;
   if (nextWinner) {
-    wheelData = generateWheelSegments(nextWinner, winners);
+    wheelData = await generateInProgressWheel(pool, batch, nextWinner, winners);
   }
 
   return {

@@ -47,6 +47,7 @@ const TS_SUITES = [
   'tests/wheel_labels.test.ts',
   'tests/draw_any_level_order.test.ts',
   'tests/draw_next_returns_to_list.test.ts',
+  'tests/draw_screen_every_path.test.ts',
   'tests/previous_winner_rule_in_code.test.ts',
   'tests/prize_videos_and_diamond_names.test.ts',
   'tests/winners_export_hierarchy.test.ts',

@@ -26,6 +26,7 @@ import { useFitScale } from '../components/draw/useFitScale';
 import { getSpinDurationMs } from '../utils/spinDuration';
 import { estimateClockOffsetMs, computeSpinTiming } from '../utils/spinSync';
 import { acknowledgeBatch, isBatchAcknowledged } from '../utils/acknowledgedBatches';
+import { livePrizeTitle } from '../utils/livePrizeTitle';
 import GoldenAmbientParticles from '../components/draw/GoldenAmbientParticles';
 import PrizeVideoBackdrop from '../components/draw/PrizeVideoBackdrop';
 import { prizeVideoFor } from '../utils/prizeVideos';
@@ -351,9 +352,7 @@ export default function LiveScreen() {
     if (typeof state.remainingCount === 'number') setRemainingCount(state.remainingCount);
 
     const targetWinner = state.featuredWinner || state.currentWinner || (state.revealedWinners ? state.revealedWinners[0] : null);
-    const prizeTitle = state.scopeName
-      ? `${state.scopeName} Lucky Draw`
-      : state.prize?.name || targetWinner?.prize_name || 'Mahindra Thar 4×4';
+    const prizeTitle = livePrizeTitle(state.prizeName, targetWinner?.prize_name, state.prize?.name);
     const prizeObj = {
       name: prizeTitle,
       image_url: resolvePrizeImage(prizeTitle, state.prize?.image_url || targetWinner?.prize_image),
@@ -616,9 +615,7 @@ export default function LiveScreen() {
         data.remainingCount !== undefined ? data.remainingCount : data.totalWinnersCount || 0
       );
 
-      const prizeName = data.scopeName
-        ? `${data.scopeName} Lucky Draw`
-        : data.currentWinner?.prize_name || 'Grand Lucky Draw';
+      const prizeName = livePrizeTitle(data.prizeName, data.currentWinner?.prize_name);
       const prizeObj = {
         name: prizeName,
         image_url: resolvePrizeImage(prizeName, data.currentWinner?.prize_image),
@@ -666,9 +663,7 @@ export default function LiveScreen() {
         if (data.wheelSegments && data.wheelSegments.length > 0) {
           const winningIdx = typeof data.winningIndex === 'number' ? data.winningIndex : 0;
           const targetWinner = data.featuredWinner || data.wheelSegments[winningIdx] || null;
-          const prizeName = data.scopeName
-            ? `${data.scopeName} Lucky Draw`
-            : targetWinner?.prize_name || 'Grand Lucky Draw';
+          const prizeName = livePrizeTitle(data.prizeName, targetWinner?.prize_name);
           const prizeObj = {
             name: prizeName,
             image_url: resolvePrizeImage(prizeName, targetWinner?.prize_image),
@@ -712,9 +707,7 @@ export default function LiveScreen() {
       if (data.wheelSegments && data.wheelSegments.length > 0) {
         const winningIdx = typeof data.winningIndex === 'number' ? data.winningIndex : 0;
         const targetWinner = topWinner || data.wheelSegments[winningIdx] || null;
-        const prizeName = data.scopeName
-          ? `${data.scopeName} Lucky Draw`
-          : targetWinner?.prize_name || targetWinner?.prizeName || 'Grand Lucky Draw';
+        const prizeName = livePrizeTitle(data.prizeName, targetWinner?.prize_name, targetWinner?.prizeName);
         const prizeObj = {
           name: prizeName,
           image_url: resolvePrizeImage(prizeName, targetWinner?.prize_image || targetWinner?.prizeImage),
@@ -1310,7 +1303,7 @@ export default function LiveScreen() {
 
                 {/* Grand Prize Title Typography */}
                 <h2 className="dl-display dl-gold-text text-xl sm:text-2xl lg:text-3xl xl:text-[56px] uppercase tracking-wider mt-1 sm:mt-2 max-w-full" style={{ fontSize: 'clamp(20px, min(2.9vw, 5.2vh), 56px)', overflowWrap: 'anywhere' }}>
-                  {currentPrize?.name || (scopeName ? `${scopeName} Grand Prize` : 'Mahindra Thar 4×4')}
+                  {currentPrize?.name || 'Grand Lucky Draw'}
                 </h2>
 
                 {/* Live Stage Announcement Pill */}

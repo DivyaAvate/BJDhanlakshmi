@@ -36,9 +36,13 @@ import {
   List,
   Ticket,
   Crown,
-  ChevronDown
+  ChevronDown,
+  MapPin,
+  Play
 } from 'lucide-react';
 import SpinWheel, { WheelSegment } from '../../components/draw/SpinWheel';
+import { useWheelFit } from '../../components/draw/useWheelFit';
+import '../../styles/draw-tokens.css';
 import LoanNumberSlotMachine from '../../components/draw/LoanNumberSlotMachine';
 import Confetti from '../../components/draw/Confetti';
 import PostDrawWinnersAnnouncement from '../../components/draw/PostDrawWinnersAnnouncement';
@@ -1967,6 +1971,21 @@ export function AdminDrawsDashboard() {
     );
   };
 
+  // Declared before the early return below: a hook after it changed the hook count when a batch
+  // opened ("Rendered fewer hooks than expected"), which crashed ?batchId=..&view=wheel.
+  const [workflowMode, setWorkflowMode] = useState<boolean>(() => {
+    return searchParams.get('mode') !== 'legacy';
+  });
+
+  // Full-viewport wheel stage (same grid as the operator draw screen): wheel = largest circle that fits
+  const legacyWheelStageRef = useRef<HTMLElement | null>(null);
+  const legacyWheelContentRef = useRef<HTMLDivElement | null>(null);
+  const { size: legacyWheelSize, layout: legacyWheelLayout } = useWheelFit(legacyWheelStageRef, legacyWheelContentRef, {
+    active: Boolean(activeBatch) && !batchCompleted,
+    allowSide: true,
+    initial: 440,
+  });
+
   // Render Draw Execution & Completed Winners Screen if batch is active
   if (activeBatch) {
     const allWinners = (revealedWinnersList && revealedWinnersList.length > 0)
@@ -2006,6 +2025,147 @@ export function AdminDrawsDashboard() {
       return Array.from(groupsMap.values());
     })();
 
+    // WHEEL STAGE: full viewport (header / wheel / action bar), no page scroll, scope name once (header)
+    if (!batchCompleted) {
+      const needsResume = !isSpinning && winnersCount === 0;
+      return (
+        <div
+          className="dl-stage dl-stage-bg dl-screen-grid fixed inset-0 w-full text-white overflow-hidden select-none"
+          data-level={activeBatch.draw_level}
+          data-testid="legacy-wheel-stage"
+        >
+          {winnerRevealed && <Confetti />}
+
+          <header className="dl-topbar h-16 shrink-0 px-3 sm:px-5 lg:px-10 flex items-center justify-between gap-2 sm:gap-4">
+            <div className="flex items-center gap-2 sm:gap-4 min-w-0">
+              <span className="dl-badge dl-badge-accent shrink-0">
+                {levelLabel(activeBatch.draw_level, 'upper')}<span className="hidden sm:inline">&nbsp;LEVEL</span>
+              </span>
+              <div className="flex items-center gap-2 min-w-0" style={{ color: 'var(--dl-text-hi)' }}>
+                <MapPin className="w-5 h-5 shrink-0" style={{ color: 'var(--dl-gold-300)' }} />
+                <span className="dl-display truncate" style={{ fontSize: 'var(--dl-fs-md)', fontWeight: 800 }} title={activeBatch.scope_name}>
+                  {activeBatch.scope_name}
+                </span>
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+              {!isSpinning && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => handleOpenRevert(activeBatch)}
+                    className="dl-badge dl-badge-outline cursor-pointer h-10"
+                    title="Undo and revert this draw batch"
+                  >
+                    <RotateCcw className="w-4 h-4" />
+                    <span className="hidden sm:inline">Revert Draw</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleClearActiveBatch}
+                    className="dl-badge dl-badge-outline cursor-pointer h-10"
+                  >
+                    <span>Back to Scopes</span>
+                  </button>
+                </>
+              )}
+            </div>
+          </header>
+
+          {toastMessage && (
+            <div className="fixed top-20 left-1/2 -translate-x-1/2 z-40 bg-emerald-600 text-white px-5 py-3 rounded-2xl shadow-lg flex items-center gap-3">
+              <CheckCircle2 className="w-5 h-5 text-emerald-200 shrink-0" />
+              <span className="text-sm font-bold">{toastMessage}</span>
+              <button type="button" onClick={() => setToastMessage('')} className="p-1 rounded-lg hover:bg-white/20" aria-label="Close">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
+
+          <main
+            ref={legacyWheelStageRef}
+            className="dl-screen-content min-h-0 flex flex-col items-center justify-center px-4 py-2 overflow-hidden"
+          >
+            <div
+              ref={legacyWheelContentRef}
+              className={`flex flex-col items-center justify-center w-full ${legacyWheelLayout === 'side' ? 'max-w-[1600px]' : 'max-w-4xl'}`}
+            >
+              <div className="text-center mb-2 shrink-0 max-w-full">
+                <span className="dl-eyebrow" style={{ color: 'var(--dl-accent)' }}>
+                  {levelLabel(activeBatch.draw_level)} Level &middot; One Spin Draws All {totalCount} Winners
+                </span>
+              </div>
+              {needsResume ? (
+                <div className="dl-panel p-6 text-center max-w-xl">
+                  <p style={{ color: 'var(--dl-text-md)', fontSize: 'var(--dl-fs-sm)' }}>
+                    This draw was interrupted before completion. Complete it in one safe transaction: all {totalCount} prizes
+                    go to unique eligible customers and the wheel spins once.
+                  </p>
+                </div>
+              ) : wheelSegments.length > 0 ? (
+                <SpinWheel
+                  segments={wheelSegments}
+                  winningIndex={winningIndex}
+                  isSpinning={isSpinning}
+                  onSpinEnd={handleSpinEnd}
+                  size={legacyWheelSize}
+                  layout={legacyWheelLayout}
+                  variant="broadcast"
+                  prizeName={activeBatch.scope_name}
+                  spinDurationMs={25000}
+                  showSpinButton={false}
+                  hideWinnerCallout={true}
+                  showSlotMachine={true}
+                  winningLoanNumber={wheelSegments[winningIndex]?.loanNumber || activeBatch?.winners?.[0]?.loan_number || null}
+                  candidateLoanNumbers={wheelSegments.map(s => s.loanNumber).filter((num): num is string => Boolean(num))}
+                  winnerCustomerName={wheelSegments[winningIndex]?.customerName || activeBatch?.winners?.[0]?.customer_name || null}
+                />
+              ) : (
+                <div className="flex items-center justify-center" style={{ height: legacyWheelSize }}>
+                  <RotateCw className="w-10 h-10 animate-spin" style={{ color: 'var(--dl-gold-300)' }} />
+                </div>
+              )}
+            </div>
+          </main>
+
+          <div className="dl-action-bar dl-topbar">
+            <div className="flex flex-col items-center justify-center shrink-0">
+              {needsResume ? (
+                <button
+                  id="legacy-complete-draw-button"
+                  type="button"
+                  onClick={() => handleResumeOrCompleteBatch(activeBatch.scope_id)}
+                  disabled={loading}
+                  style={{ fontSize: 'var(--dl-fs-lg)', minWidth: 300 }}
+                  className="dl-btn-gold px-12 py-4 cursor-pointer flex items-center justify-center gap-3"
+                >
+                  <PlayCircle className="w-7 h-7" />
+                  <span>SPIN WHEEL &amp; COMPLETE DRAW</span>
+                </button>
+              ) : (
+                <button
+                  id="legacy-draw-button"
+                  type="button"
+                  onClick={handleTriggerBatchSpin}
+                  disabled={isSpinning || wheelSegments.length === 0}
+                  aria-hidden={isSpinning}
+                  tabIndex={isSpinning ? -1 : undefined}
+                  style={{ fontSize: 'var(--dl-fs-xl)', minWidth: 300 }}
+                  className={`dl-btn-gold px-16 py-4 cursor-pointer flex items-center justify-center gap-3${isSpinning ? ' invisible pointer-events-none' : ''}`}
+                >
+                  <Play className="w-7 h-7" style={{ fill: 'currentColor' }} />
+                  <span>DRAW</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {renderPreviousDrawsModal()}
+          {renderRevertModal()}
+        </div>
+      );
+    }
+
     return (
       <div className="min-h-screen w-full bg-[#f4f5f9] p-4 sm:p-6 lg:p-8 space-y-6">
         <div className="max-w-[1280px] mx-auto space-y-6 pb-12">
@@ -2022,91 +2182,6 @@ export function AdminDrawsDashboard() {
               >
                 <X className="w-4 h-4" />
               </button>
-            </div>
-          )}
-
-          {!batchCompleted && winnerRevealed && <Confetti />}
-
-          {/* Top Header & Navigation (Shown only during wheel stage / before completion) */}
-          {!batchCompleted && (
-            <div className="ld-card p-6 flex flex-col md:flex-row md:items-center justify-between gap-4">
-              <div>
-                <div className="flex items-center gap-2">
-                  <span className="px-2.5 py-1 text-xs font-bold rounded-lg bg-[#f0f5fe] text-[#1a5fb4] border border-[#d0e1fd]">
-                    {levelLabel(activeBatch.draw_level)} Level Draw
-                  </span>
-                  <span className="text-xs text-[#6b7280] font-mono">{activeBatch.batch_id}</span>
-                  {isSpinning ? (
-                    <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-800 border border-amber-200 flex items-center gap-1">
-                      <RotateCw className="w-3 h-3 animate-spin text-amber-600" /> Spinning Wheel
-                    </span>
-                  ) : null}
-                </div>
-                <h2 className="text-2xl font-black text-[#0f2040] mt-1.5 flex items-center gap-2">
-                  <Trophy className="w-6 h-6 text-[#c8962e]" />
-                  <span>{activeBatch.scope_name} — Lucky Draw</span>
-                </h2>
-              </div>
-
-              <div className="flex items-center gap-3">
-                <button
-                  onClick={() => handleOpenRevert(activeBatch)}
-                  className="ld-btn-danger"
-                  title="Undo and revert this draw batch"
-                >
-                  <RotateCcw className="w-4 h-4 text-red-600" />
-                  <span>Revert Draw</span>
-                </button>
-                <button
-                  onClick={handleClearActiveBatch}
-                  className="ld-btn-secondary"
-                >
-                  Back to Scopes
-                </button>
-              </div>
-            </div>
-          )}
-
-          {/* 1. WHEEL DRAW STAGE: Stationary before spin, animated during 25s spin */}
-          {!batchCompleted && (
-            <div className="ld-card p-4 sm:p-6 flex flex-col items-center justify-center space-y-3 sm:space-y-4 text-center">
-              <div className="space-y-1.5">
-                <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-[#f0f5fe] text-[#1a5fb4] border border-[#d0e1fd] rounded-full text-xs font-bold uppercase tracking-wider">
-                  <Sparkles className="w-3.5 h-3.5 text-[#c8962e]" />
-                  <span>One Spin Draws All {totalCount} Winners</span>
-                </div>
-                <h3 className="text-xl sm:text-2xl font-black text-[#0f2040]">
-                  {isSpinning ? '🎯 Spinning Wheel for' : '🎡 Ready to Draw Winners for'} {activeBatch.scope_name}
-                </h3>
-              </div>
-
-              {wheelSegments.length > 0 ? (
-                <div className="relative flex flex-col items-center justify-center w-full">
-                  <SpinWheel
-                    segments={wheelSegments}
-                    winningIndex={winningIndex}
-                    isSpinning={isSpinning}
-                    onSpinEnd={handleSpinEnd}
-                    size={440}
-                    prizeName={activeBatch.scope_name}
-                    spinDurationMs={25000}
-                    showSpinButton={!batchCompleted}
-                    onSpinClick={handleTriggerBatchSpin}
-                    disabled={isSpinning}
-                    spinButtonLabel="SPIN TO REVEAL WINNER"
-                    spinningButtonLabel="REVEALING WINNER..."
-                    hideWinnerCallout={true}
-                    showSlotMachine={true}
-                    winningLoanNumber={wheelSegments[winningIndex]?.loanNumber || activeBatch?.winners?.[0]?.loan_number || null}
-                    candidateLoanNumbers={wheelSegments.map(s => s.loanNumber).filter((num): num is string => Boolean(num))}
-                    winnerCustomerName={wheelSegments[winningIndex]?.customerName || activeBatch?.winners?.[0]?.customer_name || null}
-                  />
-                </div>
-              ) : (
-                <div className="h-80 flex items-center justify-center text-[#6b7280]">
-                  <RotateCw className="w-10 h-10 animate-spin text-[#1a5fb4]" />
-                </div>
-              )}
             </div>
           )}
 
@@ -2134,40 +2209,6 @@ export function AdminDrawsDashboard() {
             />
           )}
 
-          {/* 3. IN-PROGRESS RECOVERY (If interrupted before completion) */}
-          {!batchCompleted && !isSpinning && winnersCount === 0 && (
-            <div className="ld-card p-8 text-center space-y-6 max-w-xl mx-auto">
-              <div className="w-16 h-16 rounded-full bg-amber-50 border border-amber-200 flex items-center justify-center mx-auto text-amber-600">
-                <RotateCw className="w-8 h-8" />
-              </div>
-              <div className="space-y-2">
-                <h3 className="text-2xl font-black text-[#0f2040]">
-                  Ready to Complete Draw: {activeBatch.scope_name}
-                </h3>
-                <p className="text-sm text-[#4b5563]">
-                  Click the button below to execute the complete draw in one safe transaction. All {totalCount} prizes will be allocated to unique eligible customers, and the wheel will spin once to celebrate.
-                </p>
-              </div>
-
-              <div className="flex flex-col sm:flex-row items-center justify-center gap-3">
-                <button
-                  onClick={() => handleResumeOrCompleteBatch(activeBatch.scope_id)}
-                  disabled={loading}
-                  className="w-full sm:w-auto px-8 py-3.5 bg-[#1a5fb4] hover:bg-[#154e96] text-white font-black text-base rounded-xl shadow-md transition flex items-center justify-center gap-2"
-                >
-                  <PlayCircle className="w-5 h-5 text-[#c8962e]" />
-                  <span>Spin Wheel & Complete Draw</span>
-                </button>
-                <button
-                  onClick={() => handleOpenRevert(activeBatch)}
-                  className="w-full sm:w-auto ld-btn-danger"
-                >
-                  <RotateCcw className="w-4 h-4 text-red-600" />
-                  <span>Revert Batch</span>
-                </button>
-              </div>
-            </div>
-          )}
         </div>
 
         {/* Previous Draws & Revert Modals for active batch screens */}
@@ -2179,10 +2220,6 @@ export function AdminDrawsDashboard() {
 
   // Normal Dashboard Overview
   // --- Hierarchical Location-Wise Workflow (Default Primary Mode) ---
-  const [workflowMode, setWorkflowMode] = useState<boolean>(() => {
-    return searchParams.get('mode') !== 'legacy';
-  });
-
   if (workflowMode) {
     return (
       <HierarchicalDrawWorkflow
