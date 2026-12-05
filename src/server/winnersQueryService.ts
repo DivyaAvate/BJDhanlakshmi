@@ -8,11 +8,17 @@
  *  - Silver (BSM): shops assigned to that user;
  *  - Gold / Platinum / Diamond (ASM / RSM / ZSM): shops whose Silver user is anywhere in their subtree;
  *  - admin: everything (optionally narrowed with the Diamond filter).
+ *
+ * Hierarchy of each winner (Silver / Gold / Platinum / Diamond + location): from the SNAPSHOT saved on
+ * the winner row at draw time (winners.location_id / bsm_id / asm_id / rsm_id / zsm_id), so it shows
+ * where the customer won even if mappings changed later. An old winner without a snapshot falls back
+ * to the retailer's current mapping, marked "(current)".
  */
 import ExcelJS from 'exceljs';
 import { buildRetailerSearchClause, normalizeRetailerSearch } from './retailerSearch';
 import { buildISTDateFilter, formatISTDateTime, getTodayIST } from '../utils/timezone';
 import { levelLabel } from '../utils/levelLabels';
+import { diamondDisplayName } from '../utils/diamondName';
 
 export type WinnersScope =
   | { kind: 'admin' }
@@ -69,7 +75,49 @@ export function maskMobile(mobile: string): string {
   return m.slice(0, 2) + 'X'.repeat(m.length - 4) + m.slice(-2);
 }
 
-function buildBase(scope: WinnersScope, filters: WinnersFilters, opts: { withFilters: boolean } = { withFilters: true }) {
+/** Snapshot hierarchy (h*) and the retailer's current chain (f*), for the winner's hierarchy names. */
+const HIERARCHY_JOINS = `
+    LEFT JOIN hierarchy_users hb ON hb.id = w.bsm_id
+    LEFT JOIN hierarchy_users ha ON ha.id = w.asm_id
+    LEFT JOIN hierarchy_users hr ON hr.id = w.rsm_id
+    LEFT JOIN hierarchy_users hz ON hz.id = w.zsm_id
+    LEFT JOIN hierarchy_users fb ON fb.id = r.bsm_id
+    LEFT JOIN hierarchy_users fa ON fa.id = fb.parent_id
+    LEFT JOIN hierarchy_users fr ON fr.id = fa.parent_id
+    LEFT JOIN hierarchy_users fz ON fz.id = fr.parent_id`;
+
+const HIERARCHY_COLUMNS = `,
+    w.bsm_id AS snap_bsm_id, hb.name AS snap_bsm_name, hb.full_name AS snap_bsm_full,
+    w.asm_id AS snap_asm_id, ha.name AS snap_asm_name, ha.full_name AS snap_asm_full,
+    w.rsm_id AS snap_rsm_id, hr.name AS snap_rsm_name, hr.full_name AS snap_rsm_full,
+    w.zsm_id AS snap_zsm_id, hz.name AS snap_zsm_name, hz.full_name AS snap_zsm_full,
+    fb.name AS cur_bsm_name, fb.full_name AS cur_bsm_full,
+    fa.name AS cur_asm_name, fa.full_name AS cur_asm_full,
+    fr.name AS cur_rsm_name, fr.full_name AS cur_rsm_full,
+    fz.name AS cur_zsm_name, fz.full_name AS cur_zsm_full,
+    (w.location_id IS NULL) AS location_is_current`;
+
+const CURRENT_MARK = ' (current)';
+
+/**
+ * "Silver1 — Ramesh Patil" / "Diamond — Sandip Karale" from the snapshot id; without a snapshot, the
+ * retailer's current mapping + " (current)"; '' when neither is known.
+ */
+export function hierarchyCell(
+  snapId: unknown, snapName: unknown, snapFull: unknown, curName: unknown, curFull: unknown
+): string {
+  if (snapId !== null && snapId !== undefined && String(snapId) !== '') {
+    return snapName || snapFull ? diamondDisplayName(snapName, snapFull) : `#${snapId}`;
+  }
+  if (curName || curFull) return diamondDisplayName(curName, curFull) + CURRENT_MARK;
+  return '';
+}
+
+function buildBase(
+  scope: WinnersScope,
+  filters: WinnersFilters,
+  opts: { withFilters: boolean; withHierarchy?: boolean } = { withFilters: true }
+) {
   const params: any[] = [];
   let scopeJoin = '';
   let where = `w.announced = 1
@@ -118,7 +166,7 @@ function buildBase(scope: WinnersScope, filters: WinnersFilters, opts: { withFil
     ${scopeJoin}
     LEFT JOIN coupons cou ON cou.id = w.coupon_id
     LEFT JOIN customer_coupons cc ON cc.coupon_id = w.coupon_id
-    LEFT JOIN locations loc ON loc.id = COALESCE(w.location_id, r.location_id)
+    LEFT JOIN locations loc ON loc.id = COALESCE(w.location_id, r.location_id)${opts.withHierarchy ? HIERARCHY_JOINS : ''}
    WHERE ${where}`;
   return { from, params };
 }
@@ -147,8 +195,20 @@ const SELECT_COLUMNS = `
 
 function mapRow(row: any, maskMobiles: boolean) {
   const declared = row.declared_at ? new Date(row.declared_at) : null;
-  return {
+  const hier =
+    'snap_bsm_id' in row
+      ? {
+          silver_name: hierarchyCell(row.snap_bsm_id, row.snap_bsm_name, row.snap_bsm_full, row.cur_bsm_name, row.cur_bsm_full),
+          gold_name: hierarchyCell(row.snap_asm_id, row.snap_asm_name, row.snap_asm_full, row.cur_asm_name, row.cur_asm_full),
+          platinum_name: hierarchyCell(row.snap_rsm_id, row.snap_rsm_name, row.snap_rsm_full, row.cur_rsm_name, row.cur_rsm_full),
+          diamond_name: hierarchyCell(row.snap_zsm_id, row.snap_zsm_name, row.snap_zsm_full, row.cur_zsm_name, row.cur_zsm_full),
+          location_name:
+            Number(row.location_is_current) === 1 && row.location_name ? `${row.location_name}${CURRENT_MARK}` : row.location_name,
+        }
+      : {};
+  const out: any = {
     ...row,
+    ...hier,
     customer_mobile: maskMobiles ? maskMobile(row.customer_mobile) : String(row.customer_mobile || ''),
     loan_number: String(row.loan_number || ''),
     coupon_code: String(row.coupon_id || ''),
@@ -156,6 +216,8 @@ function mapRow(row: any, maskMobiles: boolean) {
     declared_at_ist: declared ? formatISTDateTime(declared) : '',
     won_at: declared ? declared.toISOString() : '',
   };
+  for (const k of Object.keys(out)) if (k.startsWith('snap_') || k.startsWith('cur_') || k === 'location_is_current') delete out[k];
+  return out;
 }
 
 function pageArgs(page: unknown, limit: unknown, def = 25) {
@@ -185,8 +247,9 @@ export async function listWinners(
   const { page, limit, offset } = pageArgs(options.page, options.limit);
   const { from, params } = buildBase(scope, filters);
   const sum = await summary(pool, from, params);
+  const withH = buildBase(scope, filters, { withFilters: true, withHierarchy: true });
   const [rows]: any = await pool.query(
-    `SELECT ${SELECT_COLUMNS} ${from} ORDER BY ${DECLARED_AT} DESC, w.id DESC LIMIT ? OFFSET ?`,
+    `SELECT ${SELECT_COLUMNS}${HIERARCHY_COLUMNS} ${withH.from} ORDER BY ${DECLARED_AT} DESC, w.id DESC LIMIT ? OFFSET ?`,
     [...params, limit, offset]
   );
   const total = sum.total_winners;
@@ -241,9 +304,9 @@ export async function getWinnerFilterOptions(pool: any, scope: WinnersScope) {
   let zsms: any[] = [];
   if (scope.kind === 'admin') {
     const [z]: any = await pool.query(
-      "SELECT id, COALESCE(NULLIF(TRIM(full_name), ''), name) AS name FROM hierarchy_users WHERE role = 'ZSM' ORDER BY id ASC"
+      "SELECT id, name, full_name FROM hierarchy_users WHERE role = 'ZSM' ORDER BY id ASC"
     );
-    zsms = z;
+    zsms = z.map((r: any) => ({ id: r.id, name: diamondDisplayName(r.name, r.full_name) }));
   }
   const present = new Set(levels.map((l: any) => l.level));
   return {
@@ -257,6 +320,20 @@ export async function getWinnerFilterOptions(pool: any, scope: WinnersScope) {
 
 const EXPORT_MAX_ROWS = 50000;
 
+/** Export columns, in order (visible level names only). */
+export const WINNERS_EXPORT_HEADERS = [
+  'Winner #', 'Customer Name', 'Mobile', 'Loan Number', 'Coupon Code', 'Prize', 'Draw Level', 'Shop (Retailer)',
+  'Location', 'Silver', 'Gold', 'Platinum', 'Diamond', 'Batch ID', 'Declared Date/Time (IST)',
+];
+
+export function winnerExportRow(w: any, i: number): (string | number)[] {
+  return [
+    i + 1, w.customer_name || '', w.customer_mobile || '', w.loan_number || '', w.coupon_code || '', w.prize_name || '',
+    levelLabel(w.draw_level), w.shop_name || '', w.location_name || '', w.silver_name || '', w.gold_name || '',
+    w.platinum_name || '', w.diamond_name || '', w.batch_id || '', w.declared_at_ist || '',
+  ];
+}
+
 export async function exportWinnersWorkbook(
   pool: any,
   scope: WinnersScope,
@@ -264,24 +341,28 @@ export async function exportWinnersWorkbook(
   options: { maskMobiles: boolean; title: string }
 ): Promise<{ buffer: Buffer; filename: string; count: number }> {
   const { from, params } = buildBase(scope, filters);
+  const withH = buildBase(scope, filters, { withFilters: true, withHierarchy: true });
   const [rows]: any = await pool.query(
-    `SELECT ${SELECT_COLUMNS} ${from} ORDER BY ${DECLARED_AT} DESC, w.id DESC LIMIT ?`,
-    [...params, EXPORT_MAX_ROWS]
+    `SELECT ${SELECT_COLUMNS}${HIERARCHY_COLUMNS} ${withH.from} ORDER BY ${DECLARED_AT} DESC, w.id DESC LIMIT ?`,
+    [...withH.params, EXPORT_MAX_ROWS]
   );
   const winners = rows.map((r: any) => mapRow(r, options.maskMobiles));
   const sum = await summary(pool, from, params);
 
+  const headers = WINNERS_EXPORT_HEADERS;
+  const lastCol = String.fromCharCode(64 + headers.length);
+  const HEADER_ROW = 4;
   const wb = new ExcelJS.Workbook();
   wb.creator = 'B.J. Dhanlakshmi Mahaevents';
   wb.created = new Date();
-  const ws = wb.addWorksheet('Winners', { views: [{ state: 'frozen', ySplit: 4 }] });
-  ws.mergeCells('A1:J1');
+  const ws = wb.addWorksheet('Winners', { views: [{ state: 'frozen', ySplit: HEADER_ROW }] });
+  ws.mergeCells(`A1:${lastCol}1`);
   ws.getCell('A1').value = options.title;
   ws.getCell('A1').font = { size: 14, bold: true, color: { argb: 'FFFFFFFF' } };
   ws.getCell('A1').fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0B1F3A' } };
   ws.getCell('A1').alignment = { horizontal: 'center', vertical: 'middle' };
   ws.getRow(1).height = 28;
-  ws.mergeCells('A2:J2');
+  ws.mergeCells(`A2:${lastCol}2`);
   const filterBits = [
     `Generated: ${formatISTDateTime(new Date())}`,
     `Winners: ${sum.total_winners}`,
@@ -295,19 +376,23 @@ export async function exportWinnersWorkbook(
   ws.getCell('A2').alignment = { wrapText: true, vertical: 'middle' };
   ws.getRow(2).height = 30;
 
-  const headers = ['#', 'Customer Name', 'Mobile', 'Loan Number', 'Coupon Code', 'Prize', 'Draw Level', 'Location', 'Shop', 'Declared (IST)'];
-  const head = ws.getRow(4);
+  const head = ws.getRow(HEADER_ROW);
   headers.forEach((h, i) => {
     const cell = head.getCell(i + 1);
     cell.value = h;
     cell.font = { bold: true, color: { argb: 'FFFFFFFF' } };
     cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1557B0' } };
+    cell.alignment = { vertical: 'middle' };
   });
-  winners.forEach((w: any, i: number) => {
-    ws.addRow([i + 1, w.customer_name, w.customer_mobile, w.loan_number, w.coupon_code, w.prize_name,
-      levelLabel(w.draw_level), w.location_name, w.shop_name, w.declared_at_ist]);
+  const dataRows = winners.map((w: any, i: number) => winnerExportRow(w, i));
+  dataRows.forEach((r: (string | number)[]) => ws.addRow(r));
+  // filter on the header row
+  ws.autoFilter = { from: { row: HEADER_ROW, column: 1 }, to: { row: HEADER_ROW, column: headers.length } };
+  // auto-fit: longest of header (+ filter button) and values, 8..60 characters
+  headers.forEach((h, i) => {
+    const longest = dataRows.reduce((m: number, r: (string | number)[]) => Math.max(m, String(r[i] ?? '').length), h.length + 3);
+    ws.getColumn(i + 1).width = Math.min(60, Math.max(8, longest + 2));
   });
-  [6, 26, 14, 22, 16, 20, 12, 22, 26, 20].forEach((width, i) => { ws.getColumn(i + 1).width = width; });
 
   const buffer = Buffer.from(await wb.xlsx.writeBuffer());
   return { buffer, filename: `winners_${getTodayIST()}.xlsx`, count: winners.length };

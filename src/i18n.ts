@@ -2945,6 +2945,7 @@ const resources = {
         "colPrize": "Prize",
         "colLevel": "Level",
         "colLocation": "Location",
+        "colDiamond": "Diamond",
         "colShop": "Shop",
         "colDate": "Declared"
       },
@@ -3907,6 +3908,7 @@ const resources = {
         "colPrize": "इनाम",
         "colLevel": "स्तर",
         "colLocation": "स्थान",
+        "colDiamond": "डायमंड",
         "colShop": "दुकान",
         "colDate": "घोषित"
       },
@@ -4869,6 +4871,7 @@ const resources = {
         "colPrize": "बक्षीस",
         "colLevel": "स्तर",
         "colLocation": "ठिकाण",
+        "colDiamond": "डायमंड",
         "colShop": "दुकान",
         "colDate": "घोषित"
       },

@@ -25,6 +25,8 @@ export interface WinnerRow {
   shop_id: number;
   shop_name: string;
   declared_at_ist: string;
+  /** "Diamond — Sandip Karale" (from the winner's draw-time snapshot) */
+  diamond_name?: string;
 }
 interface PrizeCount { prize_id: number; prize_name: string; count: number }
 interface ShopRow { shop_id: number; shop_name: string; location_name: string; winner_count: number }
@@ -329,7 +331,7 @@ export default function WinnersExplorer(props: WinnersExplorerProps) {
             <ShopWinners key={shopId} apiBase={props.apiBase} authFetch={authFetch} params={buildParams({ ...filters, shopId: String(shopId) }, search.activeSearch, {})} />
           )} />
         ) : (
-          <WinnersTable rows={rows} />
+          <WinnersTable rows={rows} showDiamond={props.showZsmFilter} />
         )}
 
         <RetailerPager page={page} totalPages={totalPages} onPage={setPage} />
@@ -451,7 +453,7 @@ function ShopWinners(props: { apiBase: string; authFetch: (url: string) => Promi
   );
 }
 
-function WinnersTable(props: { rows: WinnerRow[]; hideShop?: boolean }) {
+function WinnersTable(props: { rows: WinnerRow[]; hideShop?: boolean; showDiamond?: boolean }) {
   const { t } = useTranslation();
   const cell = 'py-3 px-3 align-top';
   return (
@@ -471,6 +473,7 @@ function WinnersTable(props: { rows: WinnerRow[]; hideShop?: boolean }) {
               <span>{t('winnersExplorer.colCoupon')}: <b className="font-mono text-gray-800 break-all">{w.coupon_code}</b></span>
               <span>{t('winnersExplorer.colLocation')}: <b className="text-gray-800">{w.location_name || '—'}</b></span>
               {!props.hideShop && <span className="col-span-2">{t('winnersExplorer.colShop')}: <b className="text-gray-800">{w.shop_name}</b></span>}
+              {props.showDiamond && <span className="col-span-2">{t('winnersExplorer.colDiamond')}: <b className="text-gray-800">{w.diamond_name || '—'}</b></span>}
               <span className="col-span-2">{t('winnersExplorer.colDate')}: <b className="text-gray-800">{w.declared_at_ist}</b></span>
             </div>
           </div>
@@ -489,6 +492,8 @@ function WinnersTable(props: { rows: WinnerRow[]; hideShop?: boolean }) {
               <th className={`${cell} font-bold`}>{t('winnersExplorer.colLevel')}</th>
               <th className={`${cell} font-bold`}>{t('winnersExplorer.colLocation')}</th>
               {!props.hideShop && <th className={`${cell} font-bold`}>{t('winnersExplorer.colShop')}</th>}
+              {/* optional column: only where there is room */}
+              {props.showDiamond && <th className={`${cell} font-bold hidden lg:table-cell`} data-testid="winners-col-diamond">{t('winnersExplorer.colDiamond')}</th>}
               <th className={`${cell} font-bold whitespace-nowrap`}>{t('winnersExplorer.colDate')}</th>
             </tr>
           </thead>
@@ -503,6 +508,7 @@ function WinnersTable(props: { rows: WinnerRow[]; hideShop?: boolean }) {
                 <td className={`${cell} whitespace-nowrap`}><span className="px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200 text-[11px] font-bold">{levelLabel(w.draw_level)}</span></td>
                 <td className={`${cell} text-gray-700`}>{w.location_name || '—'}</td>
                 {!props.hideShop && <td className={`${cell} text-gray-700`}>{w.shop_name}</td>}
+                {props.showDiamond && <td className={`${cell} text-gray-700 hidden lg:table-cell`}>{w.diamond_name || '—'}</td>}
                 <td className={`${cell} text-xs text-gray-600 whitespace-nowrap`}>{w.declared_at_ist}</td>
               </tr>
             ))}
