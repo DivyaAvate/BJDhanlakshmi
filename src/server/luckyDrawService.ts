@@ -37,6 +37,7 @@ import {
   GlobalLoanMapping,
   LoanCandidate
 } from './drawPool';
+import { loadPreviousWinnerSets, isPreviousWinnerRow, sqlLoanKey, type PreviousWinnerSets } from './previousWinners';
 import { maskMobile } from '../utils/maskMobile';
 import { maskWheelSegments } from '../utils/maskLoanNumber';
 import { getCampaignGateEligibility } from './drawListSnapshot';
@@ -1688,11 +1689,12 @@ export async function loadScopeLoanPool(
   drawLevel: DrawLevel,
   scopeId: number,
   zsmId: number,
-  preloadedConflicts?: Map<string, GlobalLoanMapping>
-): Promise<BuiltPool & { conflicts: Map<string, GlobalLoanMapping> }> {
+  preloadedConflicts?: Map<string, GlobalLoanMapping>,
+  preloadedWinners?: PreviousWinnerSets
+): Promise<BuiltPool & { conflicts: Map<string, GlobalLoanMapping>; previouslyExcludedWinners: number }> {
   const conflicts = preloadedConflicts ?? (await loadConflictingLoans(db));
   const scopeCond = buildScopeCondition(drawLevel, scopeId, zsmId);
-  const [rows]: any = await db.query(
+  const [allRows]: any = await db.query(
     `SELECT
        cc.coupon_id,
        cc.customer_id,
@@ -1710,15 +1712,30 @@ export async function loadScopeLoanPool(
      JOIN coupons cou ON cc.coupon_id = cou.id
      JOIN retailers r ON cou.retailer_id = r.id
      ${scopeCond.joinSql}
+ *
+ * The previous-winner rule is applied in code (previousWinners.ts): the winner sets are loaded once
+ * on `db` (inside a draw: the transaction connection, after the global draw lock) instead of the
+ * per-row NOT IN subquery. Same rows as notPreviousWinnerSql().
+ * previouslyExcludedWinners = distinct loans of this scope's previous-winner rows (shown in previews).
      WHERE c.is_disqualified = FALSE
-       AND ${scopeCond.whereSql}
-       AND ${NOT_PREVIOUS_WINNER_SQL}`,
+       AND ${scopeCond.whereSql}`,
     scopeCond.params
   );
-  const built = buildLoanEntries(rows || [], conflicts);
-  return { ...built, conflicts };
+  const rows: any[] = [];
+  const excludedLoanKeys = new Set<string>();
+  for (const row of allRows || []) {
+    if (isPreviousWinnerRow(row, winners)) {
+      const key = sqlLoanKey(row.cc_loan_number, row.customer_loan_number);
+      if (key) excludedLoanKeys.add(key);
+    } else {
+      rows.push(row);
+    }
+  }
+  const built = buildLoanEntries(rows, conflicts);
+  return { ...built, conflicts, previouslyExcludedWinners: excludedLoanKeys.size };
 }
 
+  const winners = preloadedWinners ?? (await loadPreviousWinnerSets(db));
 /**
  * Returns excluded data issues (missing loan, junk loan, multi-customer/retailer/branch conflicts)
  * for a ZSM or specific scope, enriched with customer/retailer/location/BSM names for admin display & export.
@@ -1913,7 +1930,8 @@ async function loadScopeAggregatesSql(
   zsmId: number,
   conflicts: Map<string, GlobalLoanMapping>
 ): Promise<ScopeAggregates> {
-  const loanExpr = loanKeySql('cc', 'c');
+  // Previous-winner rule applied in code (previousWinners.ts): winner sets loaded once per call
+  const winners = await loadPreviousWinnerSets(pool);
 
   // 1. Compute unified participant & coupon counts using buildScopeCondition() across ALL 4 levels
   const scopeCond = buildScopeCondition(drawLevel, null, zsmId);
@@ -1923,14 +1941,7 @@ async function loadScopeAggregatesSql(
        COUNT(DISTINCT CASE WHEN c.id IS NOT NULL THEN cc.coupon_id ELSE NULL END) AS issued_coupons,
        COUNT(DISTINCT CASE WHEN c.id IS NOT NULL THEN cc.coupon_id ELSE NULL END) AS customer_assigned_coupons,
        COUNT(DISTINCT cou.id) AS total_retailer_coupons,
-       COUNT(DISTINCT c.id) AS total_customers,
-       COUNT(DISTINCT CASE
-         WHEN c.id IS NOT NULL
-           AND ${loanExpr} IS NOT NULL
-           AND ${IS_PREVIOUS_WINNER_SQL}
-         THEN ${loanExpr}
-         ELSE NULL
-       END) AS previously_excluded_winners
+       COUNT(DISTINCT c.id) AS total_customers
      FROM coupons cou
      JOIN retailers r ON cou.retailer_id = r.id
      ${scopeCond.joinSql}
@@ -1941,9 +1952,10 @@ async function loadScopeAggregatesSql(
     scopeCond.params
   );
 
-  // Fetch non-previous-winner customer-assigned rows once for this ZSM+level to compute exact
-  // unique valid loan entries + excluded issue counts via buildLoanEntries().
-  const [poolRows]: any = await pool.query(
+  // Fetch the customer-assigned rows once for this ZSM+level; previous-winner rows are split off in
+  // code, the rest give the exact unique valid loan entries + excluded issue counts via buildLoanEntries().
+  const [assignedRows]: any = await pool.query(
+  //    (previously_excluded_winners is added below from the customer-assigned rows)
     `SELECT
        ${scopeCond.scopeGroupExpr} AS scope_id,
        cc.coupon_id,
@@ -1959,13 +1971,13 @@ async function loadScopeAggregatesSql(
      JOIN retailers r ON cou.retailer_id = r.id
      ${scopeCond.joinSql}
      WHERE c.is_disqualified = FALSE
-       AND ${scopeCond.whereSql}
-       AND ${NOT_PREVIOUS_WINNER_SQL}`,
+       AND ${scopeCond.whereSql}`,
     scopeCond.params
   );
 
   const rowsByScope = new Map<number, any[]>();
-  for (const row of poolRows || []) {
+  const excludedLoansByScope = new Map<number, Set<string>>();
+  for (const row of assignedRows || []) {
     const sid = Number(row.scope_id || 0);
     if (!sid) continue;
     if (!rowsByScope.has(sid)) rowsByScope.set(sid, []);
@@ -1996,6 +2008,14 @@ export async function assembleDrawScopes(
   pool: Pool,
   drawLevel: DrawLevel,
   zsmId: number,
+    if (isPreviousWinnerRow(row, winners)) {
+      const key = sqlLoanKey(row.cc_loan_number, row.customer_loan_number);
+      if (key) {
+        if (!excludedLoansByScope.has(sid)) excludedLoansByScope.set(sid, new Set());
+        excludedLoansByScope.get(sid)!.add(key);
+      }
+      continue;
+    }
   countsByScope: Map<number, any>,
   builtByScope: Map<number, PoolSummary>
 ): Promise<any[]> {
@@ -2008,6 +2028,7 @@ export async function assembleDrawScopes(
     [zsmId, drawLevel]
   );
   // ZSM prize allocation (zsm_prize_inventory) for the allocation check of pending scopes
+      row.previously_excluded_winners = excludedLoansByScope.get(Number(row.scope_id))?.size ?? 0;
   const [invRows]: any = await pool.query(
     'SELECT prize_id, allocated_quantity FROM zsm_prize_inventory WHERE zsm_id = ?',
     [zsmId]
@@ -2310,23 +2331,16 @@ export async function previewDrawScope(
     };
   }
   let scopeName = validation.scopeName;
-  const loanExpr = loanKeySql('cc', 'c');
 
-  // 2. Count customer-assigned coupons + load unified loan pool (excludes missing/junk/conflict/previous winners)
+  // 2. Count customer-assigned coupons + load unified loan pool (excludes missing/junk/conflict/previous winners).
+  //    previously_excluded_winners comes from the pool load (previous-winner rule applied in code).
   const scopeCond = buildScopeCondition(drawLevel, scopeId, zsmId);
   const [[[counts]], builtPool] = await Promise.all([
     pool.query(
-      `SELECT 
+      `SELECT
          COUNT(DISTINCT CASE WHEN c.id IS NOT NULL THEN cc.coupon_id ELSE NULL END) AS issued_coupons,
          COUNT(DISTINCT CASE WHEN c.id IS NOT NULL THEN cc.coupon_id ELSE NULL END) AS customer_assigned_coupons,
-         COUNT(DISTINCT cou.id) AS total_retailer_coupons,
-         COUNT(DISTINCT CASE 
-           WHEN c.id IS NOT NULL 
-             AND ${loanExpr} IS NOT NULL
-             AND ${IS_PREVIOUS_WINNER_SQL}
-           THEN ${loanExpr}
-           ELSE NULL 
-         END) AS previously_excluded_winners
+         COUNT(DISTINCT cou.id) AS total_retailer_coupons
        FROM coupons cou
        JOIN retailers r ON cou.retailer_id = r.id
        ${scopeCond.joinSql}
@@ -2342,7 +2356,7 @@ export async function previewDrawScope(
   const eligibleUniqueCustomers = builtPool.entries.length;
   const totalTickets = eligibleUniqueCustomers;
   const excludedNoLoanNumberCount = builtPool.stats.excluded_missing_loan_rows;
-  const previouslyExcluded = Number(counts?.previously_excluded_winners || 0);
+  const previouslyExcluded = Number(builtPool.previouslyExcludedWinners || 0);
 
   const isDiamond1 = await isDiamond1Zsm(pool, zsmId);
 
