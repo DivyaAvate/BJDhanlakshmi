@@ -21,6 +21,8 @@ import {
 } from 'lucide-react';
 import Confetti from '../components/draw/Confetti';
 import SpinWheel, { WheelSegment } from '../components/draw/SpinWheel';
+import { useWheelFit } from '../components/draw/useWheelFit';
+import { useFitScale } from '../components/draw/useFitScale';
 import { getSpinDurationMs } from '../utils/spinDuration';
 import { estimateClockOffsetMs, computeSpinTiming } from '../utils/spinSync';
 import GoldenAmbientParticles from '../components/draw/GoldenAmbientParticles';
@@ -129,8 +131,6 @@ export default function LiveScreen() {
   const lastProcessedDrawIdRef = useRef<string>('');
   const pendingWinnersRef = useRef<any[] | null>(null);
 
-  // Responsive Wheel Sizing for stage presentation (Zero Clipping Formula)
-  const [wheelSize, setWheelSize] = useState<number>(460);
 
   // Audio, Fullscreen & Auto-hiding Cursor
   const [isMuted, setIsMuted] = useState<boolean>(false);
@@ -230,34 +230,21 @@ export default function LiveScreen() {
     };
   }, []);
 
-  // Responsive Wheel Sizing Formula: Prevents clipping across 1080p, 900p, 768p, 720p
-  useEffect(() => {
-    const updateSize = () => {
-      if (typeof window !== 'undefined') {
-        const w = window.innerWidth;
-        const h = window.innerHeight;
-        
-        // Exact height ceilings based on viewport height to guarantee zero slot machine overflow:
-        let maxWheelFromH = 500;
-        if (h <= 720) {
-          maxWheelFromH = 290;
-        } else if (h <= 768) {
-          maxWheelFromH = 330;
-        } else if (h <= 900) {
-          maxWheelFromH = 400;
-        } else {
-          maxWheelFromH = 500;
-        }
-        
-        const maxWheelFromW = Math.max(240, Math.min(w * 0.35, 520));
-        setWheelSize(Math.max(240, Math.min(maxWheelFromH, maxWheelFromW)));
-      }
-    };
-
-    updateSize();
-    window.addEventListener('resize', updateSize);
-    return () => window.removeEventListener('resize', updateSize);
-  }, []);
+  // Wheel sized from the space its column really has (slot machine and countdown keep their size,
+  // the wheel takes the rest), so nothing is cut off at any screen size.
+  const liveWheelStageRef = useRef<HTMLDivElement | null>(null);
+  const liveWheelContentRef = useRef<HTMLDivElement | null>(null);
+  const { size: wheelSize } = useWheelFit(liveWheelStageRef, liveWheelContentRef, {
+    active: authStatus !== 'CHECKING' && authStatus !== 'UNAUTHENTICATED' && authStatus !== 'FORBIDDEN_NON_ADMIN' && isBroadcastLaunched,
+    initial: 460,
+    max: 760,
+  });
+  // The announcement panel beside the wheel shrinks a little on very short windows instead of being cut off.
+  const liveInfoBoxRef = useRef<HTMLDivElement | null>(null);
+  const liveInfoRef = useRef<HTMLDivElement | null>(null);
+  const liveInfoScale = useFitScale(liveInfoBoxRef, liveInfoRef, {
+    active: authStatus !== 'CHECKING' && authStatus !== 'UNAUTHENTICATED' && authStatus !== 'FORBIDDEN_NON_ADMIN' && isBroadcastLaunched,
+  });
 
   const playAudio = useCallback((audio: HTMLAudioElement | null, loop = false) => {
     if (!audio || isMuted) return;
@@ -942,7 +929,7 @@ export default function LiveScreen() {
   // ══════════════════════════════════════════════════════════════════════════
   return (
     <div
-      className={`dl-stage h-screen w-screen overflow-hidden flex flex-col justify-between bg-[#04060c] select-none text-white relative ${
+      className={`dl-stage dl-screen-grid w-full overflow-hidden bg-[#04060c] select-none text-white relative ${
         !cursorVisible ? 'cursor-none' : ''
       }`}
       data-level={drawLevel || 'ASM'}
@@ -1031,7 +1018,7 @@ export default function LiveScreen() {
             {scopeName && (
               <>
                 <span className="text-[#D4AF37]/60">•</span>
-                <span className="dl-display text-[9px] sm:text-[10px] xl:text-[17px] uppercase tracking-wider" style={{ color: 'var(--dl-accent)', fontWeight: 800 }}>
+                <span className="dl-display text-xs sm:text-sm xl:text-[17px] 2xl:text-xl uppercase tracking-wider" style={{ color: 'var(--dl-accent)', fontWeight: 800 }}>
                   {scopeName}
                 </span>
               </>
@@ -1090,7 +1077,7 @@ export default function LiveScreen() {
       {/* ══════════════════════════════════════════════════════════════════════
           2. MAIN STAGE CONTENT (Balanced 2-Column Responsive Layout)
           ══════════════════════════════════════════════════════════════════════ */}
-      <main className="flex-1 min-h-0 relative z-20 flex flex-col justify-center px-4 sm:px-6 lg:px-10 xl:px-14 overflow-hidden py-2">
+      <main className="dl-screen-content min-h-0 relative z-20 flex flex-col justify-center px-4 sm:px-6 lg:px-10 xl:px-14 overflow-hidden py-2">
         {/* COUNTDOWN OVERLAY */}
         {countdown !== null && (
           <div className="absolute inset-0 z-40 flex flex-col items-center justify-center bg-black/80 backdrop-blur-md animate-in zoom-in duration-300 pointer-events-none">
@@ -1124,7 +1111,11 @@ export default function LiveScreen() {
         {/* 16:9 CENTER STAGE CONTAINER (Two Balanced Columns) */}
         <div className="w-full h-full flex flex-row items-center justify-between gap-6 lg:gap-10 xl:gap-14 max-w-[1780px] mx-auto">
           {/* LEFT: THE MAGNIFICENT PRIZE WHEEL & INTEGRATED SLOT MACHINE */}
-          <div className="flex flex-col items-center justify-center shrink-0 w-[46%] lg:w-[48%] max-w-[620px]">
+          <div
+            ref={liveWheelStageRef}
+            className="flex flex-col items-center justify-center shrink-0 self-stretch min-h-0 w-[46%] lg:w-[48%] max-w-[620px] 2xl:max-w-[760px]"
+          >
+            <div ref={liveWheelContentRef} className="flex flex-col items-center w-full">
             <SpinWheel
               segments={displaySegments}
               winningIndex={effectiveWinningIndex}
@@ -1142,31 +1133,37 @@ export default function LiveScreen() {
               slotMachineIdleMessage={isSpinning ? 'SPINNING WHEEL...' : 'OFFICIAL LOAN NUMBER REVEAL'}
               variant="broadcast"
             />
+            </div>
           </div>
 
           {/* RIGHT: DYNAMIC STAGE PRESENTATION (Prize Showcase OR Winner Announcement) */}
-          <div className="flex-1 min-h-0 flex flex-col items-center justify-center text-center relative px-2 sm:px-4 py-1">
+          <div ref={liveInfoBoxRef} className="flex-1 min-w-0 min-h-0 self-stretch flex flex-col items-center justify-center text-center relative px-2 sm:px-4 py-1">
             {/* Ambient Radial Spotlight */}
             <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[540px] h-[360px] bg-[radial-gradient(ellipse_at_center,_rgba(212,175,55,0.14)_0%,_rgba(36,51,84,0.35)_45%,_transparent_75%)] blur-2xl pointer-events-none" />
 
+            <div
+              ref={liveInfoRef}
+              className="w-full flex flex-col items-center justify-center z-10"
+              style={liveInfoScale < 1 ? { transform: `scale(${liveInfoScale})`, transformOrigin: 'center center' } : undefined}
+            >
             {/* If Winner is Landed & Announced: GLORIOUS WINNER SPOTLIGHT */}
             {isBatchCompleted && spotlightWinner ? (
               <div className="w-full max-w-xl xl:max-w-3xl flex flex-col items-center justify-center z-10 animate-in zoom-in-95 duration-500 my-auto">
                 {/* Congratulations Header */}
-                <div className="inline-flex items-center gap-2.5 sm:gap-3 mb-1 sm:mb-2">
-                  <Trophy className="w-6 h-6 sm:w-8 sm:h-8 text-[#F5D77F] animate-bounce" />
-                  <h2 className="dl-display dl-gold-text text-2xl sm:text-4xl lg:text-5xl xl:text-[44px] uppercase tracking-[0.14em]">
+                <div className="inline-flex items-center gap-2.5 sm:gap-3 mb-1 sm:mb-2 max-w-full">
+                  <Trophy className="w-6 h-6 sm:w-8 sm:h-8 text-[#F5D77F] animate-bounce shrink-0" />
+                  <h2 className="dl-display dl-gold-text text-2xl sm:text-4xl lg:text-5xl xl:text-[44px] uppercase tracking-[0.14em] min-w-0" style={{ fontSize: 'clamp(22px, min(2.6vw, 4.6vh), 44px)' }}>
                     CONGRATULATIONS!
                   </h2>
                   <Trophy className="w-6 h-6 sm:w-8 sm:h-8 text-[#F5D77F] animate-bounce" />
                 </div>
 
-                <span className="dl-eyebrow mb-2" style={{ color: 'var(--dl-text-md)', fontSize: 'clamp(10px, 0.95vw, 18px)' }}>
+                <span className="dl-eyebrow mb-2" style={{ color: 'var(--dl-text-md)', fontSize: 'clamp(14px, 1.05vw, 20px)' }}>
                   Official Lucky Draw Winner Announced
                 </span>
 
                 {/* WINNER CUSTOMER NAME */}
-                <h1 className="dl-display text-3xl sm:text-4xl lg:text-5xl xl:text-[68px] uppercase tracking-wide max-w-xl xl:max-w-3xl break-words my-1 sm:my-2" style={{ color: 'var(--dl-text-hi)', textShadow: '0 0 36px var(--dl-accent-glow), 0 6px 24px rgba(0,0,0,0.8)' }}>
+                <h1 className="dl-display text-3xl sm:text-4xl lg:text-5xl xl:text-[68px] uppercase tracking-wide max-w-xl xl:max-w-3xl break-words my-1 sm:my-2" style={{ fontSize: 'clamp(28px, min(4.4vw, 7.5vh), 68px)', overflowWrap: 'anywhere', color: 'var(--dl-text-hi)', textShadow: '0 0 36px var(--dl-accent-glow), 0 6px 24px rgba(0,0,0,0.8)' }}>
                   {spotlightWinner.customer_name || 'Valued Customer'}
                 </h1>
 
@@ -1174,10 +1171,10 @@ export default function LiveScreen() {
                 <div className="flex flex-wrap items-center justify-center gap-3 sm:gap-4 w-full my-2">
                   {/* Badge 1: Official Loan Number */}
                   <div className="dl-card rounded-xl sm:rounded-2xl py-2 px-4 sm:px-5 xl:py-3 xl:px-7" style={{ borderColor: 'var(--dl-line-strong)', boxShadow: 'var(--dl-shadow-gold)' }}>
-                    <span className="dl-eyebrow block mb-0.5" style={{ color: 'var(--dl-gold-300)', fontSize: 'clamp(9px, 0.75vw, 14px)' }}>
+                    <span className="dl-eyebrow block mb-0.5" style={{ color: 'var(--dl-gold-300)', fontSize: 'clamp(14px, 1.05vw, 20px)' }}>
                       Official Loan Number
                     </span>
-                    <span className="font-mono text-base sm:text-xl xl:text-3xl font-black tracking-widest text-[#FFFDD0]">
+                    <span className="font-mono text-base sm:text-xl xl:text-3xl font-black tracking-widest text-[#FFFDD0]" style={{ fontSize: 'clamp(16px, min(1.6vw, 2.9vh), 30px)' }}>
                       {spotlightWinner.loan_number && String(spotlightWinner.loan_number).trim()
                         ? `LN: ${String(spotlightWinner.loan_number).trim()}`
                         : 'Loan: Verified'}
@@ -1186,10 +1183,10 @@ export default function LiveScreen() {
 
                   {/* Badge 2: Lucky Coupon Code */}
                   <div className="dl-card rounded-xl sm:rounded-2xl py-2 px-4 sm:px-5 xl:py-3 xl:px-7" style={{ borderColor: 'var(--dl-line)' }}>
-                    <span className="dl-eyebrow block mb-0.5" style={{ fontSize: 'clamp(9px, 0.75vw, 14px)' }}>
+                    <span className="dl-eyebrow block mb-0.5" style={{ fontSize: 'clamp(14px, 1.05vw, 20px)' }}>
                       Lucky Coupon Code
                     </span>
-                    <span className="font-mono text-base sm:text-xl xl:text-3xl font-black tracking-widest text-[#F5D77F]">
+                    <span className="font-mono text-base sm:text-xl xl:text-3xl font-black tracking-widest text-[#F5D77F]" style={{ fontSize: 'clamp(16px, min(1.6vw, 2.9vh), 30px)' }}>
                       {spotlightWinner.coupon_id}
                     </span>
                   </div>
@@ -1207,7 +1204,7 @@ export default function LiveScreen() {
                     className="h-10 sm:h-12 xl:h-20 w-auto object-contain filter drop-shadow-[0_4px_12px_rgba(0,0,0,0.9)]"
                   />
                   <div className="text-left">
-                    <span className="dl-eyebrow block" style={{ fontSize: 'clamp(9px, 0.75vw, 14px)' }}>
+                    <span className="dl-eyebrow block" style={{ fontSize: 'clamp(14px, 1.05vw, 20px)' }}>
                       Grand Prize Won
                     </span>
                     <span className="dl-display text-sm sm:text-base xl:text-[30px] uppercase" style={{ color: 'var(--dl-gold-300)', fontWeight: 800 }}>
@@ -1236,12 +1233,12 @@ export default function LiveScreen() {
                 {/* Multi-Winner Roster Progress (if applicable) */}
                 {totalWinnersCount > 1 && (
                   <div className="mt-2.5 flex items-center gap-2">
-                    <span className="text-[11px] xl:text-lg font-bold text-[#F5D77F] bg-black/50 border border-[#D4AF37]/40 px-3 py-1 xl:px-4 xl:py-1.5 rounded-full">
+                    <span className="text-sm xl:text-lg 2xl:text-xl font-bold text-[#F5D77F] bg-black/50 border border-[#D4AF37]/40 px-3 py-1 xl:px-4 xl:py-1.5 rounded-full">
                       {revealedCount} of {totalWinnersCount} Prizes Awarded
                     </span>
                     <button
                       onClick={() => setShowWinnerOverlay(true)}
-                      className="text-[11px] xl:text-lg font-bold text-white/80 hover:text-white bg-white/10 hover:bg-white/15 px-3 py-1 xl:px-4 xl:py-1.5 rounded-full transition cursor-pointer flex items-center gap-1"
+                      className="text-sm xl:text-lg 2xl:text-xl font-bold text-white/80 hover:text-white bg-white/10 hover:bg-white/15 px-3 py-1 xl:px-4 xl:py-1.5 rounded-full transition cursor-pointer flex items-center gap-1"
                     >
                       <Eye className="w-3 h-3 xl:w-5 xl:h-5 text-[#F5D77F]" />
                       <span>Full Roster</span>
@@ -1255,7 +1252,7 @@ export default function LiveScreen() {
                 {/* Decorative Wing Title */}
                 <div className="inline-flex items-center gap-2 mb-2">
                   <div className="h-[1px] w-8 sm:w-12 bg-gradient-to-r from-transparent to-[#F5D77F]/60" />
-                  <span className="dl-eyebrow" style={{ color: 'var(--dl-gold-300)', fontSize: 'clamp(10px, 1.05vw, 20px)' }}>
+                  <span className="dl-eyebrow" style={{ color: 'var(--dl-gold-300)', fontSize: 'clamp(14px, 1.05vw, 20px)' }}>
                     Featured Grand Prize
                   </span>
                   <div className="h-[1px] w-8 sm:w-12 bg-gradient-to-l from-transparent to-[#F5D77F]/60" />
@@ -1269,6 +1266,7 @@ export default function LiveScreen() {
                   <img
                     src={currentPrize?.image_url || resolvePrizeImage(currentPrize?.name) || '/images/prizes/thar.png'}
                     alt={currentPrize?.name || 'Grand Prize'}
+                    style={{ maxHeight: 'min(320px, 30vh)' }}
                     className={`relative max-h-36 sm:max-h-48 lg:max-h-56 xl:max-h-80 w-auto object-contain filter drop-shadow-[0_20px_35px_rgba(0,0,0,0.95)] transition-all duration-700 ${
                       isSpinning ? 'scale-105 animate-pulse' : 'hover:scale-102'
                     }`}
@@ -1276,7 +1274,7 @@ export default function LiveScreen() {
                 </div>
 
                 {/* Grand Prize Title Typography */}
-                <h2 className="dl-display dl-gold-text text-xl sm:text-2xl lg:text-3xl xl:text-[56px] uppercase tracking-wider mt-1 sm:mt-2">
+                <h2 className="dl-display dl-gold-text text-xl sm:text-2xl lg:text-3xl xl:text-[56px] uppercase tracking-wider mt-1 sm:mt-2 max-w-full" style={{ fontSize: 'clamp(20px, min(2.9vw, 5.2vh), 56px)', overflowWrap: 'anywhere' }}>
                   {currentPrize?.name || (scopeName ? `${scopeName} Grand Prize` : 'Mahindra Thar 4×4')}
                 </h2>
 
@@ -1307,6 +1305,7 @@ export default function LiveScreen() {
                 )}
               </div>
             )}
+            </div>
           </div>
         </div>
       </main>
@@ -1434,7 +1433,7 @@ export default function LiveScreen() {
         {/* Center: Horizontal Scrollable Strip of Latest Winners */}
         <div className="flex-1 mx-3 sm:mx-6 overflow-hidden flex items-center justify-center">
           {currentWinners.length > 0 ? (
-            <div className="flex items-center gap-2.5 overflow-x-auto no-scrollbar py-1">
+            <div className="flex items-center gap-2.5 overflow-hidden py-1" style={{ WebkitMaskImage: "linear-gradient(90deg, #000 92%, transparent)", maskImage: "linear-gradient(90deg, #000 92%, transparent)" }}>
               {currentWinners.slice(0, 5).map((w, idx) => {
                 const isLatest = idx === 0;
                 return (
@@ -1461,12 +1460,12 @@ export default function LiveScreen() {
                           New
                         </span>
                       )}
-                      <span className="text-[10px] xl:text-lg font-mono text-[#F5D77F] font-bold">
+                      <span className="text-xs xl:text-lg 2xl:text-xl font-mono text-[#F5D77F] font-bold">
                         {w.loan_number && String(w.loan_number).trim()
                           ? `LN: ${String(w.loan_number).trim()}`
                           : w.coupon_id}
                       </span>
-                      <span className="text-[10px] xl:text-lg text-[#FAF0D7]/70 truncate max-w-[110px] xl:max-w-[150px]">
+                      <span className="text-xs xl:text-lg 2xl:text-xl text-[#FAF0D7]/70 truncate max-w-[110px] xl:max-w-[150px]">
                         {w.prize_name || currentPrize?.name}
                       </span>
                     </div>

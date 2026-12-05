@@ -1,7 +1,8 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { PlayCircle, RotateCw } from 'lucide-react';
 import LoanNumberSlotMachine from './LoanNumberSlotMachine';
 import { maskLoanNumber } from '../../utils/maskLoanNumber';
+import { fitWheelLabel, pickVisibleSegments, WHEEL_HUB_GAP, WHEEL_RIM_GAP } from './wheelLabels';
 // Broadcast-variant styles (draw-tokens.css) are imported by the pages that render it.
 
 export interface WheelSegment {
@@ -47,6 +48,11 @@ export interface SpinWheelProps {
 
   // Visual Styling Variant
   variant?: 'broadcast' | 'controlRoom' | 'default';
+
+  // Layout only: 'stack' = wheel above badge / slot machine (default); 'side' = wheel left, the rest
+  // (plus sideContent, e.g. the page's DRAW button) in a column on the right, for short wide screens.
+  layout?: 'stack' | 'side';
+  sideContent?: React.ReactNode;
 }
 
 const DEFAULT_SEGMENTS: WheelSegment[] = [
@@ -66,7 +72,7 @@ const BROADCAST_PALETTE = ['#13284d', '#5a1426', '#0f4a3f', '#3b1f5c', '#123d5c'
 
 export default function SpinWheel({
   segments: propSegments,
-  winningIndex = 0,
+  winningIndex: rawWinningIndex = 0,
   isSpinning = false,
   onSpinEnd,
   prizeName,
@@ -88,9 +94,11 @@ export default function SpinWheel({
   winnerCustomerName: propWinnerCustomerName,
   slotMachineIdleMessage = 'READY FOR THE REVEAL',
   variant = 'default',
+  layout = 'stack',
+  sideContent = null,
 }: SpinWheelProps) {
   // Normalize segments (supports new WheelSegment[] or legacy prizes prop)
-  const segments: WheelSegment[] = (propSegments && propSegments.length > 0)
+  const allSegments: WheelSegment[] = (propSegments && propSegments.length > 0)
     ? propSegments
     : (prizes && prizes.length > 0)
       ? prizes.map((p, i) => ({
@@ -100,6 +108,14 @@ export default function SpinWheel({
           color: p.color || (i % 2 === 0 ? '#b91c1c' : '#1d4ed8')
         }))
       : DEFAULT_SEGMENTS;
+
+  // Readability: at most 16 segments are drawn. The winner is always one of them and the wheel lands
+  // on it (its index is mapped into the visible list); onSpinEnd still reports the same segment.
+  const { segments, winningIndex } = useMemo(
+    () => pickVisibleSegments(allSegments, rawWinningIndex),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [propSegments, prizes, rawWinningIndex],
+  );
 
   const [rotationAngle, setRotationAngle] = useState(0);
   const [internalSpinning, setInternalSpinning] = useState(false);
@@ -342,10 +358,26 @@ export default function SpinWheel({
     }
   };
 
+  const isSide = layout === 'side';
+  // Broadcast pointer + medallion scale with the wheel (46x58 pointer and 96px medallion at 500px).
+  const pointerW = Math.round(Math.min(60, Math.max(30, size * 0.092)));
+  const pointerH = Math.round((pointerW * 58) / 46);
+  const medallionPx = Math.round(Math.min(112, Math.max(56, size * 0.19)));
+  // Centre hub radius in wheel units (labels start outside it). Non-broadcast medallion is up to 96px.
+  const hubRadiusUnits = (((isBroadcast ? medallionPx : 96) / 2 + 4) * 500) / Math.max(1, size);
+
   return (
-    <div className="flex flex-col items-center select-none pt-7 sm:pt-8 relative w-full overflow-visible">
+    <div
+      className={isSide
+        ? 'flex flex-row items-center justify-center select-none relative w-full overflow-visible'
+        : 'flex flex-col items-center select-none pt-7 sm:pt-8 relative w-full overflow-visible'}
+      style={isSide ? { gap: 'clamp(28px, 3.5vw, 72px)' } : undefined}
+      data-wheel-layout={layout}
+    >
+      <div className={isSide ? 'pt-7 sm:pt-8 shrink-0' : 'contents'}>
       {/* Main Container */}
       <div 
+        data-wheel-box
         className="relative"
         style={{ width: `${size}px`, height: `${size}px`, maxWidth: '85vw', maxHeight: '85vw' }}
       >
@@ -396,11 +428,11 @@ export default function SpinWheel({
 
         {/* Top Pointer (Arrow at 12 o'clock) */}
         {variant === 'broadcast' ? (
-          <div className="absolute -top-9 left-1/2 -translate-x-1/2 z-10 flex flex-col items-center pointer-events-none">
+          <div className="absolute left-1/2 -translate-x-1/2 z-10 flex flex-col items-center pointer-events-none" style={{ top: -Math.round(pointerH * 0.62) }}>
             {/* Sculpted gold pointer: gentle tick while the wheel turns */}
             <svg
-              width="46"
-              height="58"
+              width={pointerW}
+              height={pointerH}
               viewBox="0 0 46 58"
               className={internalSpinning ? 'dl-pointer-tick' : ''}
               style={{ filter: 'drop-shadow(0 6px 10px rgba(0,0,0,0.8))', transformOrigin: '23px 12px' }}
@@ -465,16 +497,19 @@ export default function SpinWheel({
               const isWinnerSegment = hasLanded && i === winningIndex;
               const midAngle = i * sliceAngle + sliceAngle / 2;
 
-              // Abbreviate name to fit comfortably on slice
-              const rawName = segment.customerName || '';
               // Segments show the MASKED loan number (server already masks; masking again is a no-op).
               // Placeholder segments without a loan number fall back to their label.
               const segmentLabel = segment.loanNumber && String(segment.loanNumber).trim()
                 ? maskLoanNumber(segment.loanNumber)
                 : segment.couponId;
-              const displayName = rawName.length > 14 ? rawName.slice(0, 12) + '..' : rawName;
-              // Broadcast: shrink only labels longer than a normal masked loan number so they stay inside the slice
-              const labelFontSize = isBroadcast ? Math.max(9, Math.min(16, Math.round((16 * 12) / Math.max(12, segmentLabel.length)))) : 13;
+              const fit = fitWheelLabel({
+                label: segmentLabel,
+                name: segment.customerName,
+                sliceDeg: sliceAngle,
+                rInner: hubRadiusUnits + WHEEL_HUB_GAP,
+                rOuter: radius - WHEEL_RIM_GAP,
+                pxPerUnit: size / 500,
+              });
 
               return (
                 <g key={segment.id || i}>
@@ -489,33 +524,37 @@ export default function SpinWheel({
                     <path d={getSectorPath(i)} fill="rgba(251,241,214,0.16)" pointerEvents="none" />
                   )}
 
-                  {/* Slice Text Content - radiating outward */}
+                  {/* Slice label: along the slice centre line, from the hub outward, ending inside the rim */}
                   <g transform={`rotate(${midAngle}, ${center}, ${center})`}>
-                    <g transform={`translate(${center}, 115) rotate(-90)`}>
-                      <text 
-                        x="0" 
-                        y="-4" 
-                        textAnchor="middle" 
-                        fill="#ffffff" 
-                        fontWeight="900" 
-                        fontSize={labelFontSize}
-                        letterSpacing="0.05em"
+                    <g transform={`translate(${center}, ${center}) rotate(-90)`} className="dl-wheel-label" data-slice-deg={sliceAngle.toFixed(3)}>
+                      <text
+                        x={radius - WHEEL_RIM_GAP}
+                        y={fit.loanY}
+                        textAnchor="end"
+                        dominantBaseline="central"
+                        fill="#ffffff"
+                        fontWeight="900"
+                        fontSize={fit.fontSize}
+                        letterSpacing="0.04em"
                         style={{ textShadow: '0 2px 4px rgba(0,0,0,0.9)' }}
                       >
                         {segmentLabel}
                       </text>
-                      <text 
-                        x="0" 
-                        y="13" 
-                        textAnchor="middle" 
-                        fill={isBroadcast ? '#f4dfa4' : '#fef08a'} 
-                        fontWeight="700" 
-                        fontSize={isBroadcast ? 11 : 10}
-                        letterSpacing="0.02em"
-                        style={{ textShadow: '0 1px 3px rgba(0,0,0,0.9)' }}
-                      >
-                        {displayName}
-                      </text>
+                      {fit.name && (
+                        <text
+                          x={radius - WHEEL_RIM_GAP}
+                          y={fit.nameY}
+                          textAnchor="end"
+                          dominantBaseline="central"
+                          fill={isBroadcast ? '#f4dfa4' : '#fef08a'}
+                          fontWeight="700"
+                          fontSize={fit.nameFontSize}
+                          letterSpacing="0.02em"
+                          style={{ textShadow: '0 1px 3px rgba(0,0,0,0.9)' }}
+                        >
+                          {fit.name}
+                        </text>
+                      )}
                     </g>
                   </g>
                 </g>
@@ -527,8 +566,8 @@ export default function SpinWheel({
           </svg>
 
           {/* Center Medallion (Official BJ Dhanlakshmi Logo) */}
-          <div className={`absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-20 h-20 sm:w-24 sm:h-24 rounded-full bg-gradient-to-br from-[#ffec99] via-[#C79A3B] to-[#7c5415] ${isBroadcast ? 'border-[3px] border-[#fbf1d6]' : 'border-4 border-white'} shadow-[0_0_25px_rgba(0,0,0,0.85)] z-20 flex items-center justify-center pointer-events-none select-none`}>
-            <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-full bg-white border-2 border-[#C79A3B] flex items-center justify-center p-1.5 shadow-[inset_0_2px_4px_rgba(0,0,0,0.2)] overflow-hidden">
+          <div style={isBroadcast ? { width: medallionPx, height: medallionPx } : undefined} className={`absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 ${isBroadcast ? '' : 'w-20 h-20 sm:w-24 sm:h-24'} rounded-full bg-gradient-to-br from-[#ffec99] via-[#C79A3B] to-[#7c5415] ${isBroadcast ? 'border-[3px] border-[#fbf1d6]' : 'border-4 border-white'} shadow-[0_0_25px_rgba(0,0,0,0.85)] z-20 flex items-center justify-center pointer-events-none select-none`}>
+            <div style={isBroadcast ? { width: Math.round(medallionPx * 0.67), height: Math.round(medallionPx * 0.67) } : undefined} className={`${isBroadcast ? '' : 'w-14 h-14 sm:w-16 sm:h-16'} rounded-full bg-white border-2 border-[#C79A3B] flex items-center justify-center p-1.5 shadow-[inset_0_2px_4px_rgba(0,0,0,0.2)] overflow-hidden`}>
               <img
                 src="/logo_dhanlakshmi_transparent.png"
                 alt="BJ Dhanlakshmi Mahaevents"
@@ -539,7 +578,13 @@ export default function SpinWheel({
           </div>
         </div>
       </div>
+      </div>
 
+      <div
+        data-wheel-side
+        className={isSide ? 'flex flex-col items-center justify-center min-w-0' : 'contents'}
+        style={isSide && showSlotMachine ? { width: 'min(512px, 42vw)' } : undefined}
+      >
       {/* 25-Second Countdown Status Badge during animation.
           Broadcast keeps the badge's space before/after the spin (hidden), so nothing moves when it appears. */}
       {(internalSpinning || isBroadcast) && (
@@ -547,7 +592,7 @@ export default function SpinWheel({
           id="wheel-countdown-badge"
           aria-hidden={!internalSpinning}
           className={isBroadcast
-            ? `mt-8 sm:mt-9 px-4 py-1.5 rounded-full flex items-center gap-3 z-20${internalSpinning ? '' : ' invisible'}`
+            ? `${isSide ? 'mt-0' : 'mt-8 sm:mt-9'} px-4 py-1.5 rounded-full flex items-center gap-3 z-20${internalSpinning ? '' : ' invisible'}`
             : 'mt-8 sm:mt-9 px-4 py-1.5 bg-black/85 border border-[#C79A3B] rounded-full text-amber-300 font-black text-xs sm:text-sm tracking-widest shadow-[0_0_15px_rgba(212,175,55,0.4)] animate-pulse flex items-center gap-2 z-20'}
           style={isBroadcast ? {
             padding: '10px 26px',
@@ -598,7 +643,7 @@ export default function SpinWheel({
 
       {/* 3. Slot-Machine Loan Number Display - Positioned Strictly Below Wheel and Spin Button */}
       {showSlotMachine && (
-        <div className="w-full max-w-lg mt-4 sm:mt-5 px-2 sm:px-4 z-20">
+        <div data-wheel-slot className="w-full max-w-lg mt-4 sm:mt-5 px-2 sm:px-4 z-20">
           <LoanNumberSlotMachine
             winningLoanNumber={effectiveWinningLoanNumber}
             candidateLoanNumbers={effectiveCandidateLoanNumbers}
@@ -634,6 +679,8 @@ export default function SpinWheel({
           )}
         </div>
       )}
+      {sideContent}
+      </div>
     </div>
   );
 }

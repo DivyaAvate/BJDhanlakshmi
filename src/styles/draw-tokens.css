@@ -37,15 +37,16 @@
   --dl-font-display: 'Montserrat', 'DL Devanagari', system-ui, 'Segoe UI', sans-serif;
   --dl-font-body: 'Inter', 'DL Devanagari', system-ui, 'Segoe UI', sans-serif;
   --dl-font-mono: ui-monospace, 'Cascadia Mono', 'Consolas', monospace;
-  --dl-fs-2xs: 13px;
-  --dl-fs-xs: 15px;
-  --dl-fs-sm: 17px;
-  --dl-fs-md: 20px;
-  --dl-fs-lg: 24px;
-  --dl-fs-xl: 30px;
-  --dl-fs-2xl: 40px;
-  --dl-fs-3xl: 52px;
-  --dl-fs-4xl: 68px;
+  /* Fluid type: about the old fixed size on a 1366-1536 laptop, never under 14px, larger on big screens */
+  --dl-fs-2xs: clamp(14px, 0.3vw + 10px, 17px);
+  --dl-fs-xs: clamp(15px, 0.3vw + 11px, 19px);
+  --dl-fs-sm: clamp(16px, 0.35vw + 12.5px, 21px);
+  --dl-fs-md: clamp(18px, 0.45vw + 14px, 25px);
+  --dl-fs-lg: clamp(20px, 0.6vw + 16px, 30px);
+  --dl-fs-xl: clamp(24px, 0.8vw + 19px, 38px);
+  --dl-fs-2xl: clamp(30px, 1.1vw + 25px, 50px);
+  --dl-fs-3xl: clamp(38px, 1.4vw + 33px, 64px);
+  --dl-fs-4xl: clamp(48px, 1.9vw + 42px, 84px);
 
   /* Surfaces (deep navy → black) */
   --dl-ink-950: #04060c;
@@ -164,6 +165,40 @@
   background: linear-gradient(180deg, rgba(11, 18, 34, 0.96), rgba(7, 11, 22, 0.92));
   border-bottom: 1px solid var(--dl-line);
   box-shadow: 0 1px 0 rgba(255, 255, 255, 0.03) inset;
+}
+/* ── Full-viewport screen: header / content / action bar. Never scrolls on desktop or laptop;
+   the content row takes what is left and scrolls (or shrinks) inside itself. ─────────────── */
+.dl-screen-grid {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr);
+  height: 100vh;
+  height: 100dvh;
+}
+.dl-screen-grid > header {
+  grid-row: 1;
+}
+.dl-screen-grid > .dl-screen-content {
+  grid-row: 2;
+  min-height: 0;
+  min-width: 0;
+}
+.dl-screen-grid > .dl-action-bar,
+.dl-screen-grid > footer {
+  grid-row: 3;
+}
+.dl-action-bar.dl-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: clamp(8px, 1.5vh, 16px) 16px;
+  border-top: 1px solid var(--dl-line);
+  border-bottom: none;
+}
+.dl-action-bar .dl-btn-gold {
+  padding-top: clamp(10px, 1.6vh, 16px);
+  padding-bottom: clamp(10px, 1.6vh, 16px);
+  max-width: calc(100vw - 32px);
 }
 .dl-panel {
   background: linear-gradient(180deg, rgba(16, 26, 47, 0.92), rgba(11, 18, 34, 0.96));
@@ -421,6 +456,61 @@
 .dl-step[data-state='locked'] {
   color: var(--dl-text-lo);
   opacity: 0.7;
+}
+/* Wheel screens on short viewports: tighter spacing around the stacked wheel (the wheel itself is
+   sized by useWheelFit from what is left). The countdown keeps its reserved space, only smaller. */
+@media (max-height: 700px) {
+  .dl-stage [data-wheel-layout='stack'] {
+    padding-top: 22px;
+  }
+  .dl-stage [data-wheel-layout='stack'] #wheel-countdown-badge {
+    margin-top: 16px;
+    padding: 6px 18px !important;
+    font-size: 16px !important;
+  }
+  .dl-stage [data-wheel-layout='stack'] [data-wheel-slot] {
+    margin-top: 8px;
+  }
+}
+
+/* Popups fit the screen height: the popup's middle part scrolls, header and buttons stay visible */
+.dl-modal-fit {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100dvh - 24px);
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+@media (min-width: 640px) {
+  .dl-modal-fit {
+    max-height: calc(100dvh - 32px);
+  }
+}
+@media (max-height: 720px) {
+  .dl-modal-fit {
+    padding: 18px 22px;
+  }
+  .dl-modal-fit .gap-5 {
+    gap: 12px;
+  }
+  .dl-modal-fit .pb-5 {
+    padding-bottom: 12px;
+  }
+}
+/* Level steps on narrow screens: 2 x 2 instead of one row that overflows */
+@media (max-width: 560px) {
+  .dl-steps {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    border-radius: var(--dl-radius-md);
+  }
+  .dl-steps > svg {
+    display: none;
+  }
+  .dl-step {
+    letter-spacing: 0.06em;
+    padding: 8px 6px;
+  }
 }
 .dl-select {
   width: 100%;

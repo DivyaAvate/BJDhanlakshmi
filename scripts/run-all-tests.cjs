@@ -43,6 +43,8 @@ const TS_SUITES = [
   'tests/draw_sync_and_audio.test.ts',
   'tests/diamond_two_draws.test.ts',
   'tests/admin_session_401_logout.test.ts',
+  'tests/draw_responsive_layout.test.ts',
+  'tests/wheel_labels.test.ts',
 ];
 
 function readEnvDbUrl() {

@@ -22,6 +22,7 @@ import {
   X
 } from 'lucide-react';
 import SpinWheel, { WheelSegment } from '../../components/draw/SpinWheel';
+import { useWheelFit } from '../../components/draw/useWheelFit';
 import { getSpinDurationMs } from '../../utils/spinDuration';
 import { estimateClockOffsetMs, computeSpinTiming } from '../../utils/spinSync';
 import '../../styles/draw-tokens.css';
@@ -419,30 +420,16 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
     .filter(Boolean)
     .some((name) => String(name).toLowerCase().includes('thar'));
 
-  // Responsive large TV/projector wheel sizing centered in viewport
-  const [wheelSize, setWheelSize] = useState<number>(480);
-  useEffect(() => {
-    const updateSize = () => {
-      if (typeof window === 'undefined') return;
-      const w = window.innerWidth;
-      const h = window.innerHeight;
-      // Reserve extra vertical space ONLY when Thar slot-machine is displayed
-      const reservedVertical = isTharPrize ? 420 : 300;
-      const availableHeight = Math.max(220, h - reservedVertical);
-
-      if (w < 640) {
-        setWheelSize(Math.max(220, Math.min(w - 40, availableHeight, 340)));
-      } else if (w < 1024) {
-        setWheelSize(Math.max(260, Math.min(w * 0.55, availableHeight, 440)));
-      } else {
-        const maxFromWidth = Math.min(w * 0.44, 620);
-        setWheelSize(Math.max(260, Math.min(maxFromWidth, availableHeight)));
-      }
-    };
-    updateSize();
-    window.addEventListener('resize', updateSize);
-    return () => window.removeEventListener('resize', updateSize);
-  }, [isTharPrize]);
+  // Wheel sized from the space the wheel screen really has (header, title, countdown, slot machine
+  // and DRAW button keep their size; the wheel takes the rest), so nothing scrolls at any size.
+  const wheelStageElRef = useRef<HTMLElement | null>(null);
+  const wheelContentElRef = useRef<HTMLDivElement | null>(null);
+  const wheelScreenActive = stage === 'WHEEL_READY' && Boolean(activeBatch) && !activeBatch?.isCompleted;
+  const { size: wheelSize, layout: wheelLayout } = useWheelFit(wheelStageElRef, wheelContentElRef, {
+    active: wheelScreenActive,
+    allowSide: true,
+    initial: 480,
+  });
 
   // Preload BOTH spinning tick-tack sound and winner-reveal cheer on mount
   useEffect(() => {
@@ -1478,8 +1465,8 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
   // --- RENDER 1: SIMPLE ACCESS SCREEN ONLY (START123) ---
   if (!operator) {
     return (
-      <div className="dl-stage dl-stage-bg w-screen h-screen overflow-hidden text-white flex items-center justify-center p-4" data-level="ASM">
-        <div className="dl-modal dl-enter w-full max-w-lg p-8 sm:p-10">
+      <div className="dl-stage dl-stage-bg w-full h-[100dvh] overflow-hidden text-white flex items-center justify-center p-3 sm:p-4" data-level="ASM">
+        <div className="dl-modal dl-modal-fit dl-enter w-full max-w-lg p-8 sm:p-10">
           <div className="text-center mb-8">
             <div className="dl-medallion w-20 h-20 mx-auto mb-5">
               <Trophy className="w-10 h-10" />
@@ -1578,10 +1565,58 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
           ? 'winners-card-grid winners-card-grid--three'
           : 'winners-card-grid';
 
+  // DRAW button of the wheel screen: under the wheel, or beside it on short wide screens (layout only).
+  const drawButtonBlock = (
+    <>
+      {/* Single Centered DRAW Action Button.
+          While the wheel spins the button is hidden (no "drawing" label, no replacement) but keeps
+          its space, so the wheel and countdown stay centred. handleClickDraw keeps its own guards. */}
+      <div className="flex flex-col items-center justify-center shrink-0">
+        {isFollowerBatch ? (
+          <button
+            id="wheel-draw-button-remote"
+            type="button"
+            disabled
+            aria-hidden={isWheelSpinPhase}
+            tabIndex={-1}
+            style={{ fontSize: 'var(--dl-fs-xl)', minWidth: 300 }}
+            className={`dl-btn-gold px-16 py-4 flex items-center justify-center gap-3 opacity-50 cursor-not-allowed${isWheelSpinPhase ? ' invisible pointer-events-none' : ''}`}
+          >
+            <Play className="w-7 h-7" style={{ fill: 'currentColor' }} />
+            <span>DRAW</span>
+          </button>
+        ) : (
+          <button
+            id="wheel-draw-button"
+            type="button"
+            onClick={handleClickDraw}
+            disabled={isSpinning || actionLoading || isFinalizingDraw}
+            aria-hidden={isWheelSpinPhase}
+            tabIndex={isWheelSpinPhase ? -1 : undefined}
+            style={{ fontSize: 'var(--dl-fs-xl)', minWidth: 300 }}
+            className={`dl-btn-gold px-16 py-4 cursor-pointer flex items-center justify-center gap-3${isWheelSpinPhase ? ' invisible pointer-events-none' : ''}`}
+          >
+            {isFinalizingDraw ? (
+              <>
+                <RotateCw className="w-7 h-7 animate-spin" />
+                <span>DECLARING ALL WINNERS...</span>
+              </>
+            ) : (
+              <>
+                <Play className="w-7 h-7" style={{ fill: 'currentColor' }} />
+                <span>DRAW</span>
+              </>
+            )}
+          </button>
+        )}
+      </div>
+    </>
+  );
+
   // --- RENDER 2: DEDICATED FULL-SCREEN DRAW INTERFACE (WHEEL-ONLY OR FULL-SCREEN WINNERS) ---
   return (
     <div
-      className="dl-stage dl-stage-bg fixed inset-0 w-screen h-screen text-white flex flex-col overflow-hidden select-none"
+      className="dl-stage dl-stage-bg dl-screen-grid fixed inset-0 w-full text-white overflow-hidden select-none"
       data-level={activeScope?.drawLevel || activeLevel}
     >
       {showConfetti && <Confetti />}
@@ -1599,23 +1634,23 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
       )}
 
       {/* Minimal Uncluttered Top Bar */}
-      <header className="dl-topbar h-16 shrink-0 px-5 lg:px-10 flex items-center justify-between gap-4">
-        <div className="flex items-center gap-4 min-w-0">
+      <header className="dl-topbar h-16 shrink-0 px-3 sm:px-5 lg:px-10 flex items-center justify-between gap-2 sm:gap-4">
+        <div className="flex items-center gap-2 sm:gap-4 min-w-0">
           <span className="dl-badge dl-badge-accent shrink-0">
-            {levelLabel(activeLevel, 'upper')} LEVEL
+            {levelLabel(activeLevel, 'upper')}<span className="hidden sm:inline">&nbsp;LEVEL</span>
           </span>
 
           {stage === 'WHEEL_READY' && activeScope && (
-            <div className="flex items-center gap-2 min-w-0" style={{ color: 'var(--dl-text-hi)' }}>
+            <div className="hidden sm:flex items-center gap-2 min-w-0" style={{ color: 'var(--dl-text-hi)' }}>
               <MapPin className="w-5 h-5 shrink-0" style={{ color: 'var(--dl-gold-300)' }} />
-              <span className="dl-display truncate" style={{ fontSize: 'var(--dl-fs-md)', fontWeight: 800 }}>
+              <span className="dl-display truncate" style={{ fontSize: 'var(--dl-fs-md)', fontWeight: 800 }} title={activeScope.scopeName}>
                 {activeScope.scopeName}
               </span>
             </div>
           )}
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           {!isSpinning && !isFinalizingDraw && stage === 'WHEEL_READY' && !isFollowerBatch && !isRemoteDrawRunning && (
             <button
               type="button"
@@ -1624,9 +1659,11 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                 setShowLocationPopup(true);
               }}
               className="dl-badge dl-badge-outline cursor-pointer h-10"
+              title={activeLevel === 'BSM' ? 'Locations' : `${levelLabel(activeLevel)} Scopes`}
+              aria-label={activeLevel === 'BSM' ? 'Locations' : `${levelLabel(activeLevel)} Scopes`}
             >
               <MapPin className="w-4 h-4" />
-              <span>{activeLevel === 'BSM' ? 'Locations' : `${levelLabel(activeLevel)} Scopes`}</span>
+              <span className="hidden sm:inline">{activeLevel === 'BSM' ? 'Locations' : `${levelLabel(activeLevel)} Scopes`}</span>
             </button>
           )}
           <button
@@ -1675,7 +1712,7 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
       {stage === 'WINNERS_SCREEN' && activeBatch?.isCompleted ? (
         <div
           id="fullscreen-winners-page"
-          className="flex-1 min-h-0 flex flex-col"
+          className="dl-screen-content min-h-0 flex flex-col"
         >
           {/* Celebration Header */}
           <div className="shrink-0 px-6 lg:px-12 pt-5 pb-4 flex flex-col sm:flex-row items-center justify-between gap-5 border-b" style={{ borderColor: 'var(--dl-line)' }}>
@@ -1690,10 +1727,11 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                 <h1 className="dl-display dl-gold-text uppercase mt-1" style={{ fontSize: 'clamp(32px, 3.4vw, 56px)' }}>
                   WINNERS DECLARED
                 </h1>
-                <p className="mt-1.5 font-semibold truncate" style={{ fontSize: 'var(--dl-fs-md)', color: 'var(--dl-text-md)' }}>
-                  {activeScope?.scopeName}
-                  {activeScope?.bsmName ? ` • ${levelLabel('BSM')}: ${activeScope.bsmName}` : ''}
-                </p>
+                {activeScope?.bsmName && (
+                  <p className="mt-1.5 font-semibold truncate" style={{ fontSize: 'var(--dl-fs-md)', color: 'var(--dl-text-md)' }} title={activeScope.bsmName}>
+                    {levelLabel('BSM')}: {activeScope.bsmName}
+                  </p>
+                )}
               </div>
             </div>
 
@@ -1782,37 +1820,18 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
             </div>
           </div>
 
-          {/* Bottom Prominent NEXT Button */}
-          <div className="dl-topbar shrink-0 py-4 px-6 flex items-center justify-center" style={{ borderTop: '1px solid var(--dl-line)', borderBottom: 'none' }}>
-            <button
-              id="winners-next-button"
-              type="button"
-              onClick={handleNextAfterWinners}
-              disabled={loadingNext}
-              className="dl-btn-gold px-16 py-4 cursor-pointer flex items-center justify-center gap-3"
-              style={{ fontSize: 'var(--dl-fs-lg)', minWidth: 280 }}
-            >
-              {loadingNext ? (
-                <>
-                  <RotateCw className="w-6 h-6 animate-spin" />
-                  <span>LOADING NEXT...</span>
-                </>
-              ) : (
-                <>
-                  <span>NEXT</span>
-                  <ArrowRight className="w-6 h-6" />
-                </>
-              )}
-            </button>
-          </div>
         </div>
       ) : stage === 'WHEEL_READY' && activeBatch && !activeBatch.isCompleted ? (
         /* VIEW B: CLEAN WHEEL-ONLY STAGE (CENTERED WHEEL + ONE CLEAR DRAW BUTTON) */
         <main
           id="wheel-only-stage"
-          className="flex-1 min-h-0 flex flex-col items-center justify-center px-4 py-2 overflow-hidden"
+          ref={wheelStageElRef}
+          className="dl-screen-content min-h-0 flex flex-col items-center justify-center px-4 py-2 overflow-hidden"
         >
-          <div className="flex flex-col items-center justify-center w-full max-w-4xl">
+          <div
+            ref={wheelContentElRef}
+            className={`flex flex-col items-center justify-center w-full ${wheelLayout === 'side' ? 'max-w-[1600px]' : 'max-w-4xl'}`}
+          >
             {isFollowerBatch && (
               <div
                 data-testid="remote-draw-banner"
@@ -1828,14 +1847,16 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                 <span>Draw in progress &mdash; {activeScope?.scopeName}</span>
               </div>
             )}
-            {/* Scope title (same height in every phase, so the wheel never moves) */}
-            <div className="text-center mb-4 shrink-0">
+            {/* Level line. The location name is shown once: in the header, or here on phones (header too narrow). */}
+            <div className="text-center mb-2 shrink-0 max-w-full">
               <span className="dl-eyebrow" style={{ color: 'var(--dl-accent)' }}>
                 {levelLabel(activeScope?.drawLevel || activeLevel)} Level &middot; Lucky Draw &middot; {activeBatch.totalWinnersCount} Gifts
               </span>
-              <h2 className="dl-display dl-gold-text mt-1.5 truncate max-w-[80vw]" style={{ fontSize: 'clamp(26px, 2.6vw, 44px)' }}>
-                {activeScope?.scopeName}
-              </h2>
+              {activeScope?.scopeName && (
+                <span className="sm:hidden block mt-1 dl-display truncate" style={{ fontSize: 'var(--dl-fs-md)', fontWeight: 800, color: 'var(--dl-text-hi)' }} title={activeScope.scopeName}>
+                  {activeScope.scopeName}
+                </span>
+              )}
             </div>
             <SpinWheel
               segments={wheelSegments}
@@ -1847,6 +1868,7 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
               spinDurationMs={getSpinDurationMs(activeScope?.drawLevel || activeLevel)}
               spinStartedAtLocalMs={spinStartedAtLocalMs}
               variant="broadcast"
+              layout={wheelLayout}
               showSlotMachine={isTharPrize}
               winningLoanNumber={
                 isTharPrize
@@ -1856,55 +1878,13 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
               winnerCustomerName={isTharPrize ? activeBatch?.currentWinner?.customer_name || null : null}
             />
 
-            {/* Single Centered DRAW Action Button.
-                While the wheel spins the button is hidden (no "drawing" label, no replacement) but keeps
-                its space, so the wheel and countdown stay centred. handleClickDraw keeps its own guards. */}
-            <div className="mt-6 flex flex-col items-center justify-center shrink-0">
-              {isFollowerBatch ? (
-                <button
-                  id="wheel-draw-button-remote"
-                  type="button"
-                  disabled
-                  aria-hidden={isWheelSpinPhase}
-                  tabIndex={-1}
-                  style={{ fontSize: 'var(--dl-fs-xl)', minWidth: 300 }}
-                  className={`dl-btn-gold px-16 py-4 flex items-center justify-center gap-3 opacity-50 cursor-not-allowed${isWheelSpinPhase ? ' invisible pointer-events-none' : ''}`}
-                >
-                  <Play className="w-7 h-7" style={{ fill: 'currentColor' }} />
-                  <span>DRAW</span>
-                </button>
-              ) : (
-                <button
-                  id="wheel-draw-button"
-                  type="button"
-                  onClick={handleClickDraw}
-                  disabled={isSpinning || actionLoading || isFinalizingDraw}
-                  aria-hidden={isWheelSpinPhase}
-                  tabIndex={isWheelSpinPhase ? -1 : undefined}
-                  style={{ fontSize: 'var(--dl-fs-xl)', minWidth: 300 }}
-                  className={`dl-btn-gold px-16 py-4 cursor-pointer flex items-center justify-center gap-3${isWheelSpinPhase ? ' invisible pointer-events-none' : ''}`}
-                >
-                  {isFinalizingDraw ? (
-                    <>
-                      <RotateCw className="w-7 h-7 animate-spin" />
-                      <span>DECLARING ALL WINNERS...</span>
-                    </>
-                  ) : (
-                    <>
-                      <Play className="w-7 h-7" style={{ fill: 'currentColor' }} />
-                      <span>DRAW</span>
-                    </>
-                  )}
-                </button>
-              )}
-            </div>
           </div>
         </main>
       ) : (
         /* VIEW C: INTERMEDIATE SELECTING_LOCATION STATE (NO WHEEL, NO DRAW BUTTON, NO STALE DATA) */
         <main
           id="selecting-location-stage"
-          className="flex-1 min-h-0 flex flex-col items-center justify-center px-4 py-2 overflow-hidden"
+          className="dl-screen-content min-h-0 flex flex-col items-center justify-center px-4 py-2 overflow-hidden"
         >
           {(statusLoading || loadingNext) && !showLocationPopup && (
             <div className="w-full max-w-2xl flex flex-col items-center gap-4" aria-busy="true">
@@ -1919,10 +1899,39 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
         </main>
       )}
 
+      {/* Bottom action bar (3rd grid row): NEXT on the winners screen, DRAW on the wheel screen */}
+      {stage === 'WINNERS_SCREEN' && activeBatch?.isCompleted ? (
+        /* NEXT is always fully visible; the winners grid scrolls above it */
+        <div className="dl-action-bar dl-topbar">
+          <button
+            id="winners-next-button"
+            type="button"
+            onClick={handleNextAfterWinners}
+            disabled={loadingNext}
+            className="dl-btn-gold px-16 py-4 cursor-pointer flex items-center justify-center gap-3"
+            style={{ fontSize: 'var(--dl-fs-lg)', minWidth: 280 }}
+          >
+            {loadingNext ? (
+              <>
+                <RotateCw className="w-6 h-6 animate-spin" />
+                <span>LOADING NEXT...</span>
+              </>
+            ) : (
+              <>
+                <span>NEXT</span>
+                <ArrowRight className="w-6 h-6" />
+              </>
+            )}
+          </button>
+        </div>
+      ) : stage === 'WHEEL_READY' && activeBatch && !activeBatch.isCompleted ? (
+        <div className="dl-action-bar dl-topbar">{drawButtonBlock}</div>
+      ) : null}
+
       {/* --- LOCATION / LEVEL SELECTION POPUP MODAL --- */}
       {showLocationPopup && (
-        <div className="fixed inset-0 z-50 bg-[rgba(4,6,12,0.84)] backdrop-blur-md flex items-center justify-center p-4">
-          <div className="dl-modal dl-enter w-full max-w-2xl p-6 sm:p-8">
+        <div className="fixed inset-0 z-50 bg-[rgba(4,6,12,0.84)] backdrop-blur-md flex items-center justify-center p-3 sm:p-4">
+          <div className="dl-modal dl-modal-fit dl-enter w-full max-w-2xl p-6 sm:p-8">
 
             {/* Close button only when switching from an already-loaded active batch */}
             {stage === 'WHEEL_READY' && activeBatch && !activeBatch.isCompleted && (
@@ -1938,7 +1947,7 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
 
             {/* Unmapped Retailers Warning Banner */}
             {(status?.unmapped_retailers_count || 0) > 0 && (
-              <div className="dl-alert dl-alert-warning mb-5">
+              <div className="dl-alert dl-alert-warning mb-5 shrink-0">
                 <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" style={{ color: 'var(--dl-warning)' }} />
                 <div>
                   <span className="font-bold" style={{ color: 'var(--dl-text-hi)' }}>
@@ -2025,10 +2034,11 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                 </button>
               </div>
             ) : (
-              /* Case C: SELECT PENDING LOCATION / SCOPE */
-              <div className="space-y-5">
+              /* Case C: SELECT PENDING LOCATION / SCOPE
+                 Steps + title + START stay in view; the list and the selected scope scroll in between. */
+              <div className="flex flex-col gap-5 min-h-0 flex-1">
                 {/* Sequential Hierarchy Progress Bar: BSM -> ASM -> RSM -> ZSM */}
-                <div className="dl-steps">
+                <div className="dl-steps shrink-0">
                   {(['BSM', 'ASM', 'RSM', 'ZSM'] as DrawLevel[]).map((lvl, idx) => {
                     const lvlDone =
                       (lvl === 'BSM' && status?.bsm.isCompleted) ||
@@ -2060,7 +2070,7 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                   })}
                 </div>
 
-                <div className="flex items-end justify-between gap-4 border-b dl-divider pb-5">
+                <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-2 border-b dl-divider pb-5 shrink-0">
                   <div className="min-w-0">
                     <span className="dl-badge dl-badge-accent">
                       {levelLabel(activeLevel, 'upper')} LEVEL
@@ -2079,7 +2089,7 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                       </p>
                     )}
                   </div>
-                  <div className="text-right shrink-0 flex flex-col items-end gap-0.5" style={{ fontSize: 'var(--dl-fs-2xs)', color: 'var(--dl-text-lo)' }}>
+                  <div className="text-left sm:text-right shrink-0 flex flex-col items-start sm:items-end gap-0.5" style={{ fontSize: 'var(--dl-fs-2xs)', color: 'var(--dl-text-lo)' }}>
                     <span className="flex items-center justify-end gap-1.5 font-bold" style={{ color: 'var(--dl-gold-300)', fontSize: 'var(--dl-fs-xs)' }}>
                       {statusRefreshing && (
                         <RotateCw
@@ -2106,7 +2116,7 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                 </div>
 
                 {statusLoading ? (
-                    <div className="space-y-3 py-2" aria-busy="true">
+                    <div className="space-y-3 py-2 min-h-0 overflow-y-auto" aria-busy="true">
                       <div className="dl-skeleton h-4 w-56" />
                       <div className="dl-skeleton h-12 w-full" />
                       <div className="dl-skeleton h-28 w-full" />
@@ -2114,6 +2124,7 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                     </div>
                   ) : pendingItems.length > 0 ? (
                     <>
+                    <div className="dl-modal-scroll flex-1 min-h-0 overflow-y-auto overflow-x-hidden space-y-5">
                       <div>
                         <label className="dl-eyebrow block mb-2.5" style={{ color: 'var(--dl-gold-300)', letterSpacing: '0.16em' }}>
                           {activeLevel === 'BSM'
@@ -2159,7 +2170,7 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                         <div className="flex items-center justify-between gap-4">
                           <div className="min-w-0">
                             <span className="dl-eyebrow block">Selected</span>
-                            <strong className="dl-display block truncate mt-1" style={{ fontSize: 'var(--dl-fs-lg)', fontWeight: 800 }}>
+                            <strong className="dl-display block truncate mt-1" style={{ fontSize: 'var(--dl-fs-lg)', fontWeight: 800 }} title={getNameForLevelItem(selectedItem, activeLevel)}>
                               {getNameForLevelItem(selectedItem, activeLevel)}
                             </strong>
                           </div>
@@ -2181,7 +2192,8 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                                 return (
                                   <span
                                     key={i}
-                                    className="inline-flex items-center gap-2 pl-3 pr-1.5 py-1 font-semibold"
+                                    className="inline-flex items-center gap-2 pl-3 pr-1.5 py-1 font-semibold max-w-full min-w-0"
+                                    title={p.name}
                                     style={{
                                       fontSize: 'var(--dl-fs-xs)',
                                       borderRadius: 'var(--dl-radius-pill)',
@@ -2191,7 +2203,7 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                                     }}
                                   >
                                     <Gift className="w-4 h-4 shrink-0" />
-                                    {p.name}
+                                    <span className="truncate min-w-0">{p.name}</span>
                                     <span
                                       className="dl-num px-2 py-0.5"
                                       style={{ fontSize: 'var(--dl-fs-2xs)', borderRadius: 'var(--dl-radius-pill)', background: isShort ? 'rgba(243,145,145,0.18)' : 'var(--dl-accent-soft)', color: isShort ? 'var(--dl-danger)' : 'var(--dl-text-hi)' }}
@@ -2257,6 +2269,7 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                         <span>Draw in progress &mdash; {activeRemoteDraw?.scopeName}</span>
                       </div>
                     )}
+                    </div>
 
                     <button
                       type="button"
@@ -2268,7 +2281,7 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                           : (selectedItem?.is_locked ? selectedItem.lock_reason || 'Locked' : allocationError) ||
                             (statusRefreshing ? 'Refreshing the list…' : undefined)
                       }
-                      className="dl-btn-gold w-full py-4 px-6 cursor-pointer flex items-center justify-center gap-3 disabled:opacity-50 disabled:cursor-not-allowed"
+                      className="dl-btn-gold w-full py-4 px-6 shrink-0 cursor-pointer flex items-center justify-center gap-3 disabled:opacity-50 disabled:cursor-not-allowed"
                       style={{ fontSize: 'var(--dl-fs-md)' }}
                     >
                       {startingBatch ? (
@@ -2279,7 +2292,7 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                       ) : (
                         <>
                           <Play className="w-6 h-6" style={{ fill: 'currentColor' }} />
-                          <span>
+                          <span className="min-w-0 text-center" style={{ display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden', overflowWrap: 'anywhere' }} title={getNameForLevelItem(selectedItem, activeLevel)}>
                             START DRAW FOR {getNameForLevelItem(selectedItem, activeLevel).toUpperCase()}
                           </span>
                         </>
