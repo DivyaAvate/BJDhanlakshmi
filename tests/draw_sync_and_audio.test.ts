@@ -140,7 +140,7 @@ console.log('--- 4. Audio assets, preloading, no double-play & device sync UI --
   assert(op.includes('stopTickAudio();') && live.includes('stopAudio(tickAudioRef.current);'), 'both screens stop spinning sound immediately on landing/clear');
 
   assert(op.includes('Draw in progress &mdash; {activeScope?.scopeName}') || op.includes('Draw in progress'), 'follower screens display "Draw in progress — <location>"');
-  assert(op.includes('controllerBatchIdRef') && op.includes("fetch('/api/draw/clear'"), 'controlling device notifies /api/draw/clear when NEXT is clicked');
+  assert(op.includes('controllerBatchIdRef') && op.includes("fetch('/api/draw/batch/reveal-finished'"), 'NEXT tells the server the reveal is finished (/api/draw/batch/reveal-finished, draw-operator token allowed)');
 }
 
 console.log(`\nRESULTS: ${passed} passed, ${failed} failed`);

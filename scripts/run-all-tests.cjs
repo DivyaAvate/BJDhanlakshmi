@@ -46,6 +46,7 @@ const TS_SUITES = [
   'tests/draw_responsive_layout.test.ts',
   'tests/wheel_labels.test.ts',
   'tests/draw_any_level_order.test.ts',
+  'tests/draw_next_returns_to_list.test.ts',
 ];
 // Existing suites check the enforced campaign order: run them (and the test server) with
 // DRAW_ENFORCE_LEVEL_ORDER=true. tests/draw_any_level_order.test.ts switches it off itself.

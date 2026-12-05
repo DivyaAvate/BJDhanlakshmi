@@ -607,7 +607,7 @@ export default function SpinWheel({
           } : undefined}
         >
           <span className={isBroadcast ? 'w-2.5 h-2.5 rounded-full bg-[#ebc874] animate-pulse' : 'w-2 h-2 rounded-full bg-amber-400 animate-ping'} />
-          <span>Revealing winner in {isBroadcast ? <span style={{ fontVariantNumeric: 'tabular-nums', color: '#fffaf0' }}>{countdownSeconds}</span> : countdownSeconds}s</span>
+          <span>Revealing winners in {isBroadcast ? <span style={{ fontVariantNumeric: 'tabular-nums', color: '#fffaf0' }}>{countdownSeconds}</span> : countdownSeconds}s</span>
         </div>
       )}
 

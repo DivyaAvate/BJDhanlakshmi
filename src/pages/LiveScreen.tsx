@@ -25,6 +25,7 @@ import { useWheelFit } from '../components/draw/useWheelFit';
 import { useFitScale } from '../components/draw/useFitScale';
 import { getSpinDurationMs } from '../utils/spinDuration';
 import { estimateClockOffsetMs, computeSpinTiming } from '../utils/spinSync';
+import { acknowledgeBatch, isBatchAcknowledged } from '../utils/acknowledgedBatches';
 import GoldenAmbientParticles from '../components/draw/GoldenAmbientParticles';
 import '../styles/draw-tokens.css';
 import { maskMobile } from '../utils/maskMobile';
@@ -336,6 +337,8 @@ export default function LiveScreen() {
   // Apply Live Broadcast State Helper (for reconnect / sync)
   const applyLiveBroadcastState = useCallback((state: any) => {
     if (!state) return;
+    // Stale snapshot of a batch whose reveal was already finished (NEXT): never show its winners again
+    if (isBatchAcknowledged(state.batchId)) return;
 
     if (state.serverTime) updateClockOffset(state.serverTime);
     if (state.batchId) setBatchId(state.batchId);
@@ -544,7 +547,14 @@ export default function LiveScreen() {
       setCountdown(data.time);
     });
 
-    s.on('CLEAR_LIVE_SCREEN', () => {
+    s.on('CLEAR_LIVE_SCREEN', (data?: any) => {
+      const clearedBatchId = data?.batchId ? String(data.batchId) : '';
+      if (clearedBatchId) {
+        // Reveal finished (NEXT on the operator screen): remember it so no replay brings it back
+        acknowledgeBatch(clearedBatchId);
+        // A newer draw is already on stage: the clear is not for it
+        if (currentBatchIdRef.current && currentBatchIdRef.current !== clearedBatchId) return;
+      }
       lastSpinKeyRef.current = '';
       setSpinStartedAtLocalMs(null);
       setCurrentWinners([]);
@@ -586,6 +596,7 @@ export default function LiveScreen() {
     });
 
     s.on('BATCH_DRAW_STARTED', (data) => {
+      if (!data || isBatchAcknowledged(data.batchId)) return;
       updateClockOffset(data?.serverTime);
       lastSpinKeyRef.current = '';
       setSpinStartedAtLocalMs(null);
@@ -624,7 +635,7 @@ export default function LiveScreen() {
     });
 
     s.on('BATCH_SPIN_TRIGGERED', (data) => {
-      if (data) {
+      if (data && !isBatchAcknowledged(data.batchId)) {
         updateClockOffset(data.serverTime);
         const timing = computeSpinTiming({
           spinStartedAt: data.spinStartedAt,
@@ -682,6 +693,7 @@ export default function LiveScreen() {
     });
 
     s.on('BATCH_WINNER_REVEALED', (data) => {
+      if (!data || isBatchAcknowledged(data.batchId)) return;
       if (data.revealedWinners && Array.isArray(data.revealedWinners)) {
         setCurrentWinners(data.revealedWinners);
       }
@@ -721,6 +733,7 @@ export default function LiveScreen() {
     });
 
     s.on('BATCH_DRAW_COMPLETED', (data) => {
+      if (!data || isBatchAcknowledged(data.batchId)) return;
       setIsSpinning(false); // Stationary until BATCH_SPIN_TRIGGERED
       setSpinStartedAtLocalMs(null);
       if (data.winners && Array.isArray(data.winners) && data.winners.length > 0) {

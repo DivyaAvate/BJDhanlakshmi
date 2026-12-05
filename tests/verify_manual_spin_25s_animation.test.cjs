@@ -145,8 +145,8 @@ async function runVerification() {
     recordTest('Component Contract', "Initial button label is 'SPIN TO REVEAL WINNER'", hasInitialLabel, 'Button label configured');
 
     // 1.3 Countdown timer implementation
-    const hasCountdownLogic = spinWheelCode.includes('countdownSeconds') && spinWheelCode.includes('Revealing winner in');
-    recordTest('Component Contract', "Countdown updates once per second with 'Revealing winner in'", hasCountdownLogic, 'Real-time countdown active');
+    const hasCountdownLogic = spinWheelCode.includes('countdownSeconds') && spinWheelCode.includes('Revealing winners in');
+    recordTest('Component Contract', "Countdown updates once per second with 'Revealing winners in'", hasCountdownLogic, 'Real-time countdown active');
 
     // 1.4 Smooth deceleration calculation
     const hasRevolutions = spinWheelCode.includes('fullRevolutions') && spinWheelCode.includes('cubic-bezier(0.12, 0.8, 0.2, 1)');

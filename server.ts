@@ -797,6 +797,7 @@ async function startServer() {
     '/api/draw/batch/complete-all',
     '/api/draw/batch/reveal-next',
     '/api/draw/batch/execute-complete',
+    '/api/draw/batch/reveal-finished',
     '/api/draw/workflow/authenticate',
     '/api/draw/workflow/execute-draw',
     '/api/draw/reveal-done',
@@ -1843,6 +1844,27 @@ async function startServer() {
     res.json({ success: true });
   });
 
+  // NEXT on the Winners Declared screen: the reveal of this batch is finished. Clears the live snapshot so
+  // no device (operator, synced windows, /live-screen) re-enters the winners screen on reconnect / reload,
+  // and tells every screen to go back to the list. Draw-operator tokens may call it (they cannot call
+  // /api/draw/clear). Only the given batch is cleared: a newer draw already on the live stage is kept.
+  app.post("/api/draw/batch/reveal-finished", authenticateDrawWorkflowToken, (req, res) => {
+    const batchId = typeof req.body?.batchId === 'string' ? req.body.batchId.trim() : '';
+    if (!batchId) {
+      return res.status(400).json({ success: false, message: 'batchId is required' });
+    }
+    const liveBatchId = activeLiveBroadcastState?.batchId ? String(activeLiveBroadcastState.batchId) : null;
+    if (liveBatchId && liveBatchId !== batchId) {
+      // Another draw is on the live stage now: leave it alone
+      return res.json({ success: true, cleared: false });
+    }
+    isDrawInProgress = false;
+    isLiveScreenCleared = true;
+    activeLiveBroadcastState = null;
+    io.emit('CLEAR_LIVE_SCREEN', { batchId, reason: 'REVEAL_FINISHED' });
+    res.json({ success: true, cleared: true });
+  });
+
   // ==========================================
   // FOUR-LEVEL LUCKY DRAW & RECOVERABLE BATCH APIS
   // ==========================================
@@ -2335,8 +2357,12 @@ async function startServer() {
     const resolvedWinners = maskPhonesDeep(winners || (featuredWinner ? [featuredWinner] : []));
     const maskedFeatured = featuredWinner ? maskPhonesDeep(featuredWinner) : (resolvedWinners[0] || null);
     const now = Date.now();
-    const resolvedDrawLevel = activeLiveBroadcastState?.drawLevel || req.body.drawLevel || null;
-    if (activeLiveBroadcastState) {
+    // A snapshot left from another batch is replaced, never relabelled as this batch's completion
+    const sameBatchSnapshot = Boolean(
+      activeLiveBroadcastState && (!batchId || String(activeLiveBroadcastState.batchId || '') === String(batchId))
+    );
+    const resolvedDrawLevel = (sameBatchSnapshot ? activeLiveBroadcastState?.drawLevel : null) || req.body.drawLevel || null;
+    if (sameBatchSnapshot && activeLiveBroadcastState) {
       activeLiveBroadcastState.isSpinning = false;
       activeLiveBroadcastState.isBatchCompleted = true;
       activeLiveBroadcastState.spinStartedAt = null;

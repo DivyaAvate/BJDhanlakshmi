@@ -25,6 +25,7 @@ import SpinWheel, { WheelSegment } from '../../components/draw/SpinWheel';
 import { useWheelFit } from '../../components/draw/useWheelFit';
 import { getSpinDurationMs } from '../../utils/spinDuration';
 import { estimateClockOffsetMs, computeSpinTiming } from '../../utils/spinSync';
+import { acknowledgeBatch, isBatchAcknowledged } from '../../utils/acknowledgedBatches';
 import '../../styles/draw-tokens.css';
 import Confetti from '../../components/draw/Confetti';
 import { levelLabel, levelPluralLabel } from '../../utils/levelLabels';
@@ -249,6 +250,9 @@ const getNameForLevelItem = (item: any, level: DrawLevel): string =>
  * Local copy of the status with the just-drawn scope marked Completed, shown right after NEXT while
  * the server copy is refreshed in the background (the server copy replaces it as soon as it arrives).
  */
+/** Longest the draw list request may take before the screen offers Retry. */
+const STATUS_REQUEST_TIMEOUT_MS = 15000;
+
 const markScopeCompletedLocally = (wf: WorkflowStatus, level: DrawLevel, drawKey: string): WorkflowStatus => {
   const scopeId = parseDrawKey(drawKey).scopeId;
   const done = <T extends { is_completed: boolean; is_eligible: boolean }>(item: T): T => ({
@@ -320,6 +324,8 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
   const [statusLoading, setStatusLoading] = useState<boolean>(false);
   // Background refresh of a list that is already on screen (small spinner, no blocking loader)
   const [statusRefreshing, setStatusRefreshing] = useState<boolean>(false);
+  // The last list refresh failed or timed out: "Couldn't refresh — Retry" instead of an endless loader
+  const [statusRefreshFailed, setStatusRefreshFailed] = useState<boolean>(false);
   const statusRequestSeqRef = useRef<number>(0);
   const [errorMessage, setErrorMessage] = useState<string>('');
 
@@ -384,7 +390,9 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
   const [spinStartedAtLocalMs, setSpinStartedAtLocalMs] = useState<number | null>(null);
   const lastSpinKeyRef = useRef<string>('');
   const pendingRemoteCompletedRef = useRef<any | null>(null);
-  const stageRef = useRef<PresentationStage>('SELECTING_LOCATION');
+  // Batch whose winners screen this tab left with NEXT (its own CLEAR_LIVE_SCREEN echo is then a no-op)
+  const nextPressedBatchIdRef = useRef<string>('');
+  const stageRef =useRef<PresentationStage>('SELECTING_LOCATION');
   const isSpinningRef = useRef<boolean>(false);
   stageRef.current = stage;
   isSpinningRef.current = isSpinning;
@@ -576,13 +584,18 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
       // Only the latest request may update the screen
       const seq = ++statusRequestSeqRef.current;
       const isLatest = () => seq === statusRequestSeqRef.current;
+      // A hung request must never leave the list loading forever
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timeoutId = controller ? setTimeout(() => controller.abort(), STATUS_REQUEST_TIMEOUT_MS) : null;
       try {
+        setStatusRefreshFailed(false);
         if (background) setStatusRefreshing(true);
         else setStatusLoading(true);
         const token = getAuthToken();
         // Campaign-wide status: every active ZSM in one list
         const res = await fetch('/api/draw/workflow/status', {
-          headers: token ? { Authorization: `Bearer ${token}` } : {}
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+          ...(controller ? { signal: controller.signal } : {})
         });
         if (res.status === 401 && token && token !== getAdminSessionToken()) {
           // The draw-key operator token was refused (expired / invalid): end the draw-key session only,
@@ -624,13 +637,24 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
           }
           return data;
         } else {
-          setErrorMessage('Failed to load draw workflow status.');
+          setStatusRefreshFailed(true);
+          if (!background) setErrorMessage('Failed to load draw workflow status.');
           return null;
         }
       } catch (err: any) {
-        if (isLatest()) setErrorMessage(err.message || 'Network error loading draw status.');
+        if (isLatest()) {
+          setStatusRefreshFailed(true);
+          if (!background) {
+            setErrorMessage(
+              err?.name === 'AbortError'
+                ? 'Loading the draw list timed out. Please try again.'
+                : err.message || 'Network error loading draw status.'
+            );
+          }
+        }
         return null;
       } finally {
+        if (timeoutId) clearTimeout(timeoutId);
         if (isLatest()) {
           setStatusLoading(false);
           setStatusRefreshing(false);
@@ -760,6 +784,8 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
     setLoadingNext(false);
     statusRequestSeqRef.current++; // drop any status response still in flight
     setStatusRefreshing(false);
+    setStatusRefreshFailed(false);
+    nextPressedBatchIdRef.current = '';
   };
 
   // --- SYNC REMOTE DRAW ACROSS DEVICES VIA SOCKET.IO + SERVER TIME ---
@@ -790,6 +816,11 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
   const applyRemoteCompleted = useCallback((data: any) => {
     if (!data) return;
     if (data.serverTime) updateClockOffset(data.serverTime);
+    // This screen already left the winners screen of this batch with NEXT: never show it again
+    if (isBatchAcknowledged(data.batchId)) {
+      setActiveRemoteDraw((prev) => (prev && prev.batchId === data.batchId ? null : prev));
+      return;
+    }
     stopTickAudio();
     setIsSpinning(false);
     setIsFinalizingDraw(false);
@@ -859,6 +890,11 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
       return;
     }
     if (state.serverTime) updateClockOffset(state.serverTime);
+    // Stale snapshot of a batch this screen already acknowledged (NEXT): stay on the list
+    if (isBatchAcknowledged(state.batchId)) {
+      setActiveRemoteDraw(null);
+      return;
+    }
 
     const lvlRaw = String(state.drawLevel || 'BSM').toUpperCase();
     const resolvedLevel: DrawLevel = (['BSM', 'ASM', 'RSM', 'ZSM'].includes(lvlRaw) ? lvlRaw : 'BSM') as DrawLevel;
@@ -945,10 +981,25 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
     }
   }, [applyRemoteCompleted, playSound, stopTickAudio, updateClockOffset]);
 
+  // Socket handlers read the latest callbacks / state from this ref, so the socket stays connected across
+  // screen changes. (Reconnecting on every change re-pulled the live snapshot right after NEXT and put
+  // the screen back on the winners of the batch it had just left.)
+  const syncLatestRef = useRef<any>(null);
+  syncLatestRef.current = {
+    applyRemoteCompleted,
+    applyRemoteLiveState,
+    clearToLocationList,
+    playSound,
+    stopTickAudio,
+    activeScope,
+    activeBatch,
+  };
+
   useEffect(() => {
     if (!operator) return;
     const token = getAuthToken();
     if (!token) return;
+    const latest = () => syncLatestRef.current;
 
     // Fetch current live broadcast snapshot and calibrate server clock offset via HTTP RTT
     const fetchStartedAt = Date.now();
@@ -962,7 +1013,7 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
           updateClockOffset(data.serverTime, rtt);
         }
         if (data?.success && data.liveState) {
-          applyRemoteLiveState(data.liveState);
+          latest().applyRemoteLiveState(data.liveState);
         }
       })
       .catch(() => {});
@@ -981,11 +1032,11 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
     });
 
     s.on('SYNC_LIVE_STATE', (data: any) => {
-      applyRemoteLiveState(data);
+      latest().applyRemoteLiveState(data);
     });
 
     s.on('BATCH_DRAW_STARTED', (data: any) => {
-      if (!data) return;
+      if (!data || isBatchAcknowledged(data.batchId)) return;
       if (data.serverTime) updateClockOffset(data.serverTime);
       const lvlRaw = String(data.drawLevel || 'BSM').toUpperCase();
       const resolvedLevel: DrawLevel = (['BSM', 'ASM', 'RSM', 'ZSM'].includes(lvlRaw) ? lvlRaw : 'BSM') as DrawLevel;
@@ -1009,7 +1060,7 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
       lastSpinKeyRef.current = '';
       pendingRemoteCompletedRef.current = null;
       setSpinStartedAtLocalMs(null);
-      stopTickAudio();
+      latest().stopTickAudio();
       setIsSpinning(false);
       setIsFinalizingDraw(false);
       setShowConfetti(false);
@@ -1037,19 +1088,19 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
     });
 
     s.on('BATCH_SPIN_TRIGGERED', (data: any) => {
-      if (!data) return;
+      if (!data || isBatchAcknowledged(data.batchId)) return;
       if (data.serverTime) updateClockOffset(data.serverTime);
       const lvlRaw = String(data.drawLevel || 'BSM').toUpperCase();
       const resolvedLevel: DrawLevel = (['BSM', 'ASM', 'RSM', 'ZSM'].includes(lvlRaw) ? lvlRaw : 'BSM') as DrawLevel;
-      const scopeName = data.scopeName || activeScope?.scopeName || 'Lucky Draw';
-      const scopeId = Number(data.scopeId || activeScope?.scopeId || 0);
+      const scopeName = data.scopeName || latest().activeScope?.scopeName || 'Lucky Draw';
+      const scopeId = Number(data.scopeId || latest().activeScope?.scopeId || 0);
 
       setActiveRemoteDraw({
         batchId: data.batchId,
         drawLevel: resolvedLevel,
         scopeId,
         scopeName,
-        bsmName: data.bsmName || activeScope?.bsmName || null,
+        bsmName: data.bsmName || latest().activeScope?.bsmName || null,
         isSpinning: true,
         isBatchCompleted: false
       });
@@ -1092,7 +1143,7 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
       setSpinStartedAtLocalMs(timing.spinStartedAtLocalMs);
       setIsSpinning(true);
       if (!timing.hasLanded) {
-        playSound('tick');
+        latest().playSound('tick');
       }
     });
 
@@ -1102,22 +1153,40 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
         setActiveRemoteDraw((prev) => (prev ? { ...prev, isSpinning: false, isBatchCompleted: true } : prev));
         return;
       }
-      applyRemoteCompleted(data);
+      latest().applyRemoteCompleted(data);
     });
 
-    s.on('CLEAR_LIVE_SCREEN', () => {
-      clearToLocationList(true);
+    s.on('CLEAR_LIVE_SCREEN', (data: any) => {
+      const clearedBatchId = data?.batchId ? String(data.batchId) : '';
+      if (clearedBatchId) {
+        // The reveal of this batch is finished (NEXT on some device): no screen shows it again
+        acknowledgeBatch(clearedBatchId);
+        const dropRemote = () =>
+          setActiveRemoteDraw((prev) => (prev && prev.batchId === clearedBatchId ? null : prev));
+        // This tab pressed NEXT itself: it is already on the list and refreshing it
+        if (nextPressedBatchIdRef.current === clearedBatchId && stageRef.current === 'SELECTING_LOCATION') {
+          dropRemote();
+          return;
+        }
+        // A different draw is open on this screen: the clear is not for it
+        const openBatchId = latest().activeBatch?.batchId;
+        if (openBatchId && openBatchId !== clearedBatchId && stageRef.current !== 'SELECTING_LOCATION') {
+          dropRemote();
+          return;
+        }
+      }
+      latest().clearToLocationList(true);
     });
 
     s.on('BATCH_DRAW_REVERTED', () => {
-      clearToLocationList(true);
+      latest().clearToLocationList(true);
     });
 
     return () => {
       s.disconnect();
       socketRef.current = null;
     };
-  }, [operator, applyRemoteCompleted, applyRemoteLiveState, clearToLocationList, playSound, stopTickAudio, updateClockOffset]);
+  }, [operator, updateClockOffset]);
 
   // --- SHARED SCOPE/LOCATION INITIALIZER FOR WHEEL-ONLY DRAW ---
   const initializeScopeDraw = async (
@@ -1412,13 +1481,19 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
   };
 
   // --- NEXT BUTTON FROM FULL-SCREEN WINNERS PAGE ---
-  const handleNextAfterWinners = async () => {
+  // Never waits on the network: the list is on screen at once and refreshed in the background.
+  const handleNextAfterWinners = () => {
     if (loadingNext) return;
     const drawnLevel = activeLevel;
     const drawnScopeId = getActiveScopeKey(activeScope);
-    const wasController = Boolean(
-      activeBatch?.batchId && activeBatch.batchId === controllerBatchIdRef.current
-    );
+    const leftBatchId = activeBatch?.batchId || '';
+
+    // Remember the batch first: no replayed / late live-state or socket event may bring its winners back,
+    // on this tab, after a reload, or in another window of this browser.
+    if (leftBatchId) {
+      acknowledgeBatch(leftBatchId);
+      nextPressedBatchIdRef.current = leftBatchId;
+    }
 
     stopTickAudio();
     setControllerOwner(null);
@@ -1427,19 +1502,23 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
     lastSpinKeyRef.current = '';
     pendingRemoteCompletedRef.current = null;
 
-    if (wasController) {
+    // Tell the server the reveal is finished (controller or synced device): it clears the live snapshot and
+    // emits CLEAR_LIVE_SCREEN, so every synced device and /live-screen go back to the list as well.
+    // (The old call to /api/draw/clear was refused for draw-key operator tokens, so the snapshot stayed
+    // "winners showing" and every reconnect / reload put the winners screen back.)
+    if (leftBatchId) {
       const token = getAuthToken();
-      fetch('/api/draw/clear', {
+      fetch('/api/draw/batch/reveal-finished', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           ...(token ? { Authorization: `Bearer ${token}` } : {})
-        }
+        },
+        body: JSON.stringify({ batchId: leftBatchId })
       }).catch(() => {});
     }
 
     // 1-4. Immediately hide winners screen, unmount wheel & DRAW button, and clear stale location state
-    setLoadingNext(true);
     setErrorMessage('');
     setStage('SELECTING_LOCATION');
     setShowLocationPopup(false);
@@ -1460,17 +1539,13 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
       setSelectedScopeId(pending.length > 0 ? getIdForLevelItem(pending[0], drawnLevel) : null);
       setStatusRefreshing(true);
       setShowLocationPopup(true);
-      setLoadingNext(false);
       void fetchStatus(true, false, true);
       return;
     }
 
-    try {
-      // No list on screen yet: fetch it first, then open the location selection popup
-      await fetchStatus(true);
-    } finally {
-      setLoadingNext(false);
-    }
+    // No list on screen yet: open the popup now (it shows its own loader) and load the list
+    setShowLocationPopup(true);
+    void fetchStatus(true);
   };
 
   // --- RENDER 1: SIMPLE ACCESS SCREEN ONLY (START123) ---
@@ -2130,6 +2205,32 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                     )}
                   </div>
                 </div>
+
+                {statusRefreshFailed && !statusLoading && !statusRefreshing && (
+                  <div
+                    role="status"
+                    data-testid="status-refresh-failed"
+                    className="flex items-center justify-between gap-3 rounded-lg px-3 py-2 mb-3 font-semibold"
+                    style={{
+                      fontSize: 'var(--dl-fs-2xs)',
+                      color: 'var(--dl-text-lo)',
+                      border: '1px solid rgba(248, 113, 113, 0.45)',
+                      background: 'rgba(127, 29, 29, 0.25)'
+                    }}
+                  >
+                    <span>Couldn&rsquo;t refresh the list.</span>
+                    <button
+                      type="button"
+                      onClick={() => void fetchStatus(true, false, Boolean(status))}
+                      className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-bold"
+                      style={{ color: 'var(--dl-gold-300)', border: '1px solid var(--dl-gold-300)' }}
+                      data-testid="status-refresh-retry"
+                    >
+                      <RotateCw className="w-3.5 h-3.5" aria-hidden="true" />
+                      Retry
+                    </button>
+                  </div>
+                )}
 
                 {statusLoading ? (
                     <div className="space-y-3 py-2 min-h-0 overflow-y-auto" aria-busy="true">
