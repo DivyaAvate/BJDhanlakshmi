@@ -52,6 +52,7 @@ import {
   subDrawScopeName,
   subDrawWhere,
 } from './zsmSubDraw';
+import { isLevelOrderEnforced } from './drawLevelOrder';
 
 export {
   verifyTestEnvironmentSafety,
@@ -1523,6 +1524,8 @@ export function campaignLevelLockReason(
   target: DrawLevel,
   progress: Partial<Record<DrawLevel, CampaignLevelProgress>>
 ): string | null {
+  // DRAW_ENFORCE_LEVEL_ORDER=false (default): no level order, every level is open
+  if (!isLevelOrderEnforced()) return null;
   const targetIdx = LEVEL_ORDER.indexOf(target);
   for (let i = 0; i < targetIdx; i++) {
     const prior = LEVEL_ORDER[i];
@@ -1611,6 +1614,8 @@ export async function assertLevelUnlocked(
   /** Tests only (fixture campaigns): restrict to these ZSM ids. Draw paths never pass it. */
   testOnlyZsmIds?: number[]
 ): Promise<void> {
+  // DRAW_ENFORCE_LEVEL_ORDER=false (default): no level order, never blocks
+  if (!isLevelOrderEnforced()) return;
   const targetIdx = LEVEL_ORDER.indexOf(drawLevel);
   if (targetIdx <= 0) return;
   const priorLevels = LEVEL_ORDER.slice(0, targetIdx);
@@ -5051,14 +5056,16 @@ export async function revertDrawBatch(
     throw new Error(`Draw batch "${batchId}" has status FAILED and cannot be reverted.`);
   }
 
-  // 1b. Diamond separate draws (e.g. Thar) come after the main draw: revert them first
+  // 1b. Diamond draws of the same Diamond (116 prizes / Thar, drawn in either order): the one drawn
+  //     later must be reverted first
   const batchSubDraw = normalizeSubDraw(batch.draw_level, batch.sub_draw);
-  if (batch.draw_level === 'ZSM' && batchSubDraw === MAIN_SUB_DRAW && (await hasSubDrawColumn(pool))) {
+  if (batch.draw_level === 'ZSM' && (await hasSubDrawColumn(pool))) {
     const [laterDraws]: any = await pool.query(
       `SELECT batch_id, scope_name FROM draw_batches
-        WHERE zsm_id = ? AND draw_level = 'ZSM' AND sub_draw <> 'MAIN' AND status IN ('IN_PROGRESS', 'COMPLETED')
+        WHERE zsm_id = ? AND draw_level = 'ZSM' AND sub_draw <> ? AND status IN ('IN_PROGRESS', 'COMPLETED')
+          AND batch_id <> ? AND (created_at > ? OR (created_at = ? AND id > ?))
         ORDER BY created_at DESC LIMIT 1`,
-      [batch.zsm_id]
+      [batch.zsm_id, batchSubDraw, batch.batch_id, batch.created_at, batch.created_at, batch.id]
     );
     if (laterDraws?.[0]) {
       throw new Error(

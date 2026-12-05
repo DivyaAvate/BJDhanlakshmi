@@ -45,7 +45,11 @@ const TS_SUITES = [
   'tests/admin_session_401_logout.test.ts',
   'tests/draw_responsive_layout.test.ts',
   'tests/wheel_labels.test.ts',
+  'tests/draw_any_level_order.test.ts',
 ];
+// Existing suites check the enforced campaign order: run them (and the test server) with
+// DRAW_ENFORCE_LEVEL_ORDER=true. tests/draw_any_level_order.test.ts switches it off itself.
+const LEVEL_ORDER_FOR_TESTS = 'true';
 
 function readEnvDbUrl() {
   require('dotenv').config({ path: path.join(ROOT, '.env') });
@@ -91,6 +95,7 @@ async function startServer(legacy) {
     NOTIFICATIONS_DISABLED: 'true',
     WINNER_NOTIFICATIONS_ENABLED: 'false',
     LEGACY_DRAW_ENABLED: legacy ? 'true' : 'false',
+    DRAW_ENFORCE_LEVEL_ORDER: LEVEL_ORDER_FOR_TESTS,
     LOAN_NUMBER_PATTERN: process.env.LOAN_NUMBER_PATTERN || TEST_LOAN_PATTERN,
   };
   const tsxCli = path.join(ROOT, 'node_modules', 'tsx', 'dist', 'cli.mjs');
@@ -136,6 +141,7 @@ function runSuite(file, runner) {
       PORT: String(PORT),
       NOTIFICATIONS_DISABLED: 'true',
       WINNER_NOTIFICATIONS_ENABLED: 'false',
+      DRAW_ENFORCE_LEVEL_ORDER: LEVEL_ORDER_FOR_TESTS,
       LOAN_NUMBER_PATTERN: process.env.LOAN_NUMBER_PATTERN || TEST_LOAN_PATTERN,
     },
     encoding: 'utf8',

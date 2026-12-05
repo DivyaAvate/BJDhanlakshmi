@@ -105,6 +105,8 @@ export interface WorkflowStatus {
   progress?: Record<DrawLevel, CampaignLevelProgress>;
   currentActiveLevel: DrawLevel;
   allLevelsCompleted: boolean;
+  /** DRAW_ENFORCE_LEVEL_ORDER on the server; false = every level can be drawn in any order */
+  levelOrderEnforced?: boolean;
   unmapped_retailers_count?: number;
   unmapped_coupons_count?: number;
   unmapped_retailers?: any[];
@@ -146,6 +148,18 @@ export interface WorkflowStatus {
     pendingScopes: ScopeItem[];
   };
 }
+
+/** True when the server enforces Silver -> Gold -> Platinum -> Diamond (old servers without the field: yes). */
+const isLevelOrderOn = (wf: WorkflowStatus | null | undefined): boolean => (wf ? wf.levelOrderEnforced !== false : true);
+
+/** Level locked by the campaign order (never when the server does not enforce the order). */
+const isLevelOrderLocked = (wf: WorkflowStatus | null | undefined, lvl: DrawLevel): boolean => {
+  if (!wf || !isLevelOrderOn(wf)) return false;
+  if (lvl === 'ASM') return !wf.bsm.isCompleted;
+  if (lvl === 'RSM') return !wf.bsm.isCompleted || !wf.asm.isCompleted;
+  if (lvl === 'ZSM') return !wf.bsm.isCompleted || !wf.asm.isCompleted || !wf.rsm.isCompleted;
+  return false;
+};
 
 export interface HierarchicalDrawWorkflowProps {
   onSwitchToLegacy?: () => void;
@@ -586,10 +600,7 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
         if (data.success) {
           setStatus(data);
 
-          const isCurrentLocked =
-            (activeLevel === 'ASM' && !data.bsm.isCompleted) ||
-            (activeLevel === 'RSM' && (!data.bsm.isCompleted || !data.asm.isCompleted)) ||
-            (activeLevel === 'ZSM' && (!data.bsm.isCompleted || !data.asm.isCompleted || !data.rsm.isCompleted));
+          const isCurrentLocked = isLevelOrderLocked(data, activeLevel);
 
           const shouldSync = syncLevelToCurrent || isCurrentLocked;
           const targetLevel = shouldSync ? data.currentActiveLevel || 'BSM' : activeLevel;
@@ -1128,8 +1139,8 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
     try {
       // Client-side progression guard (backed up by backend assertLevelUnlocked)
       const wfCheck = workflowSnapshot || status;
-      if (wfCheck) {
-        // Campaign-wide rule (every ZSM); the reason text comes from the server
+      if (wfCheck && isLevelOrderOn(wfCheck)) {
+        // Campaign-wide rule (every ZSM, only with DRAW_ENFORCE_LEVEL_ORDER); the reason text comes from the server
         if (targetLevel === 'ASM' && !wfCheck.bsm.isCompleted) {
           throw new Error(`Progression Blocked: ${wfCheck.asm.lockReason || `complete every ${levelLabel('BSM')} location of all ${levelPluralLabel('ZSM')} first.`}`);
         }
@@ -1528,7 +1539,10 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
       ? (status?.bsm?.eligibleLocations && status.bsm.eligibleLocations.length > 0
           ? status.bsm.eligibleLocations
           : [...(status?.bsm?.pendingLocations || []), ...(status?.bsm?.completedLocations || [])])
-      : pendingItems;
+      : // Gold / Platinum / Diamond: like Silver, every pending and completed draw of both Diamonds
+        ((activeLevel === 'ASM' ? status?.asm?.scopes : activeLevel === 'RSM' ? status?.rsm?.scopes : status?.zsm?.scopes) || [])
+          .filter((s: any) => s.is_eligible || s.is_completed)
+          .sort((a: any, b: any) => Number(Boolean(a.is_completed)) - Number(Boolean(b.is_completed)));
   const selectedItem =
     pendingItems.find((item) => getIdForLevelItem(item, activeLevel) === selectedScopeId) || pendingItems[0] || null;
 
@@ -2010,14 +2024,7 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                 <button
                   type="button"
                   onClick={() => {
-                    if (nextSequentialLevel === 'ASM' && !status?.bsm.isCompleted) return;
-                    if (nextSequentialLevel === 'RSM' && (!status?.bsm.isCompleted || !status?.asm.isCompleted)) return;
-                    if (
-                      nextSequentialLevel === 'ZSM' &&
-                      (!status?.bsm.isCompleted || !status?.asm.isCompleted || !status?.rsm.isCompleted)
-                    ) {
-                      return;
-                    }
+                    if (isLevelOrderLocked(status, nextSequentialLevel)) return;
                     setActiveLevel(nextSequentialLevel);
                     const nextPending = getPendingForLevel(status, nextSequentialLevel);
                     if (nextPending.length > 0) {
@@ -2045,26 +2052,35 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                       (lvl === 'ASM' && status?.asm.isCompleted) ||
                       (lvl === 'RSM' && status?.rsm.isCompleted) ||
                       (lvl === 'ZSM' && status?.zsm.isCompleted);
-                    const lvlLocked =
-                      (lvl === 'ASM' && !status?.bsm.isCompleted) ||
-                      (lvl === 'RSM' && (!status?.bsm.isCompleted || !status?.asm.isCompleted)) ||
-                      (lvl === 'ZSM' &&
-                        (!status?.bsm.isCompleted || !status?.asm.isCompleted || !status?.rsm.isCompleted));
+                    const lvlLocked = isLevelOrderLocked(status, lvl);
                     const isCurr = activeLevel === lvl;
                     const lvlLockReason =
                       lvl === 'ASM' ? status?.asm.lockReason : lvl === 'RSM' ? status?.rsm.lockReason : lvl === 'ZSM' ? status?.zsm.lockReason : null;
                     return (
                       <React.Fragment key={lvl}>
                         {idx > 0 && <ChevronRight className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--dl-text-lo)' }} />}
-                        <div
+                        <button
+                          type="button"
                           title={lvlLocked ? lvlLockReason || `${levelLabel(lvl)} locked` : status?.progress?.[lvl]?.label || levelLabel(lvl)}
-                          className="dl-step"
+                          className={`dl-step${lvlLocked ? '' : ' cursor-pointer'}`}
                           data-state={isCurr ? 'current' : lvlDone ? 'done' : lvlLocked ? 'locked' : 'open'}
+                          data-testid={`level-step-${lvl}`}
+                          aria-pressed={isCurr}
+                          disabled={lvlLocked}
+                          onClick={() => {
+                            // Any level can be opened (with the order enforced: only unlocked ones)
+                            if (lvlLocked || isCurr) return;
+                            setActiveLevel(lvl);
+                            setErrorMessage('');
+                            const lvlPending = getPendingForLevel(status, lvl);
+                            const firstOpen = lvlPending.find((it: any) => !it.is_completed) || lvlPending[0];
+                            setSelectedScopeId(firstOpen ? getIdForLevelItem(firstOpen, lvl) : null);
+                          }}
                         >
                           {lvlLocked && <Lock className="w-3 h-3 shrink-0" />}
                           {lvlDone && <CheckCircle2 className="w-3 h-3 shrink-0" />}
                           <span>{levelLabel(lvl)}</span>
-                        </div>
+                        </button>
                       </React.Fragment>
                     );
                   })}

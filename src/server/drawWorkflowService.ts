@@ -18,6 +18,7 @@ import {
 } from './luckyDrawService';
 import { loadConflictingLoans } from './drawPool';
 import { loadWorkflowScopesFromSnapshot } from './drawListSnapshot';
+import { isLevelOrderEnforced } from './drawLevelOrder';
 
 export interface WorkflowOperator {
   id: number;
@@ -272,12 +273,19 @@ export async function getWorkflowStatus(
   const pendingOf = (list: any[]) => list.filter((s: any) => s.is_eligible && !s.is_completed);
   const completedOf = (list: any[]) => list.filter((s: any) => s.is_completed);
 
-  // Level done = unlocked campaign-wide and nothing pending in any ZSM (BSM/ZSM also need >= 1 completed)
+  // Level done = nothing pending in any ZSM (BSM/ZSM also need >= 1 completed). With the level order
+  // enforced (DRAW_ENFORCE_LEVEL_ORDER=true) a level is only done when it is unlocked and the previous one is done.
+  const orderEnforced = isLevelOrderEnforced();
   const isBsmLevelCompleted = progress.BSM.pending === 0 && progress.BSM.completed > 0;
-  const isAsmLevelCompleted = isBsmLevelCompleted && lockReason('ASM') === null && progress.ASM.pending === 0;
-  const isRsmLevelCompleted = isAsmLevelCompleted && lockReason('RSM') === null && progress.RSM.pending === 0;
-  const isZsmLevelCompleted =
-    isRsmLevelCompleted && lockReason('ZSM') === null && progress.ZSM.pending === 0 && progress.ZSM.completed > 0;
+  const isAsmLevelCompleted = orderEnforced
+    ? isBsmLevelCompleted && lockReason('ASM') === null && progress.ASM.pending === 0
+    : progress.ASM.pending === 0 && progress.ASM.completed > 0;
+  const isRsmLevelCompleted = orderEnforced
+    ? isAsmLevelCompleted && lockReason('RSM') === null && progress.RSM.pending === 0
+    : progress.RSM.pending === 0 && progress.RSM.completed > 0;
+  const isZsmLevelCompleted = orderEnforced
+    ? isRsmLevelCompleted && lockReason('ZSM') === null && progress.ZSM.pending === 0 && progress.ZSM.completed > 0
+    : progress.ZSM.pending === 0 && progress.ZSM.completed > 0;
 
   let currentActiveLevel: DrawLevel = 'BSM';
   if (!isBsmLevelCompleted) currentActiveLevel = 'BSM';
@@ -294,6 +302,8 @@ export async function getWorkflowStatus(
     /** Campaign-wide: every active ZSM. */
     zsmId: null as number | null,
     zsms: perZsm.map((z) => ({ zsm_id: z.zsmId, zsm_name: z.zsmName })),
+    /** DRAW_ENFORCE_LEVEL_ORDER: false = every level (and both Diamond draws) can be drawn in any order */
+    levelOrderEnforced: orderEnforced,
     progress,
     currentActiveLevel,
     allLevelsCompleted,

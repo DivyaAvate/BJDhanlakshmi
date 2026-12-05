@@ -5,8 +5,9 @@
  * gift_breakdown that carries `"separate_draw": "<KEY>"` (e.g. the Thar: "THAR") is drawn in its
  * own draw with its own spin and winners screen. Every other gift stays in the MAIN draw.
  *
- *   - The MAIN draw runs first; a separate draw unlocks only after the MAIN draw of the same
- *     Diamond is COMPLETED (one-win rule: MAIN winners are then excluded from the pool).
+ *   - With DRAW_ENFORCE_LEVEL_ORDER=true the MAIN draw runs first and a separate draw unlocks only
+ *     after the MAIN draw of the same Diamond is COMPLETED. With the flag false (default) the draws
+ *     are independent: either can go first (one-win rule: earlier winners are excluded either way).
  *   - draw_batches.sub_draw ('MAIN' default) identifies the draw of a batch. Without that column
  *     (migration 20261204_001 not applied) or without any marker, everything behaves exactly as
  *     before: one Diamond draw with every gift.
@@ -14,6 +15,7 @@
  */
 import type { Pool, PoolConnection } from 'mysql2/promise';
 import { levelLabel } from '../utils/levelLabels';
+import { isLevelOrderEnforced } from './drawLevelOrder';
 
 export const MAIN_SUB_DRAW = 'MAIN';
 
@@ -188,6 +190,8 @@ export function separateDrawLockReason(
   states: Map<string, SubDrawState>
 ): string | null {
   if (plan.key === MAIN_SUB_DRAW) return null;
+  // DRAW_ENFORCE_LEVEL_ORDER=false (default): the 116-prize draw and the Thar draw are independent
+  if (!isLevelOrderEnforced()) return null;
   if (isMainDrawDone(states)) return null;
   const main = plans.find((p) => p.key === MAIN_SUB_DRAW);
   const name = subDrawScopeName(zsmId, plan).replace(/^.*?:\s*/, '');

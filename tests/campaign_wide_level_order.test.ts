@@ -12,6 +12,9 @@
  * Run: npx tsx tests/campaign_wide_level_order.test.ts
  */
 import 'dotenv/config';
+// These checks are about the ENFORCED campaign order (DRAW_ENFORCE_LEVEL_ORDER=true); the no-order
+// default is covered by tests/draw_any_level_order.test.ts.
+process.env.DRAW_ENFORCE_LEVEL_ORDER = 'true';
 import mysql from 'mysql2/promise';
 import {
   summarizeCampaignLevel,

@@ -18,6 +18,9 @@
  * Run: npx tsx tests/diamond_two_draws.test.ts
  */
 import 'dotenv/config';
+// These checks are about the ENFORCED order (DRAW_ENFORCE_LEVEL_ORDER=true: Thar after the 116-prize
+// draw); the no-order default is covered by tests/draw_any_level_order.test.ts.
+process.env.DRAW_ENFORCE_LEVEL_ORDER = 'true';
 import fs from 'fs';
 import path from 'path';
 import mysql from 'mysql2/promise';
@@ -126,7 +129,8 @@ function partB() {
   const rev = read('src/server/drawRevertService.ts');
   check(/zsm_id, created_at DESC, batch_id/.test(rev), 'Revert ALL reverts newest first (Thar before its main draw)');
   const svc = read('src/server/luckyDrawService.ts');
-  check(/sub_draw <> 'MAIN' AND status IN \('IN_PROGRESS', 'COMPLETED'\)/.test(svc) && /first: it was drawn after this/.test(svc), 'single revert of MAIN refused while a Thar batch is live');
+  check(/sub_draw <> \? AND status IN \('IN_PROGRESS', 'COMPLETED'\)/.test(svc) && /created_at > \?/.test(svc) && /first: it was drawn after this/.test(svc),
+    'single revert refused while a later draw of the same Diamond is live');
   const ui = read('src/pages/admin/HierarchicalDrawWorkflow.tsx');
   check(/sub !== 'MAIN' \? `\$\{id\}:\$\{sub\}` : id/.test(ui), 'UI keys a Diamond separate draw as "<id>:<SUB>"');
   check(/subDraw: targetSubDraw/.test(ui) && /&subDraw=\$\{encodeURIComponent\(targetSubDraw\)\}/.test(ui), 'UI sends subDraw to batch/create and /api/draw/prizes');
