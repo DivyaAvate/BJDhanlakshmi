@@ -29,7 +29,9 @@ import { acknowledgeBatch, isBatchAcknowledged } from '../utils/acknowledgedBatc
 import { livePrizeTitle } from '../utils/livePrizeTitle';
 import GoldenAmbientParticles from '../components/draw/GoldenAmbientParticles';
 import PrizeVideoBackdrop from '../components/draw/PrizeVideoBackdrop';
-import { prizeVideoFor } from '../utils/prizeVideos';
+import PrizeVideoReveal from '../components/draw/PrizeVideoReveal';
+import { levelLabel } from '../utils/levelLabels';
+import { prizeVideoFor, prizeRevealLabel, revealScopeText } from '../utils/prizeVideos';
 import '../styles/draw-tokens.css';
 import { maskMobile } from '../utils/maskMobile';
 import {
@@ -850,6 +852,11 @@ export default function LiveScreen() {
     );
   }, [wheelData, currentWinners, currentPrize]);
   const prizeVideoActive = Boolean(isBatchCompleted && spotlightWinner && prizeVideoSrc);
+  // ONE winner with a prize video: full-screen broadcast reveal (video as the hero + lower-third).
+  // Several winners keep the video behind the spotlight in the right column.
+  const [failedVideoSrc, setFailedVideoSrc] = useState<string | null>(null);
+  const singleVideoDraw = totalWinnersCount === 1 && Boolean(prizeVideoSrc) && failedVideoSrc !== prizeVideoSrc;
+  const revealMode = singleVideoDraw && prizeVideoActive;
 
   const candidateLoanNumbers = useMemo(() => {
     return displaySegments
@@ -964,7 +971,46 @@ export default function LiveScreen() {
       <audio ref={winAudioRef} src="/cheer.mp3" preload="auto" />
 
       {/* Confetti Explosion Layer */}
-      {showConfetti && <Confetti />}
+      {/* the broadcast reveal has its own subtle gold burst */}
+      {showConfetti && !revealMode && <Confetti />}
+
+      {/* ONE winner with a prize video: full-screen broadcast reveal. The hero video loads hidden from
+          the spin start, so it is ready at the reveal. */}
+      {singleVideoDraw && (isSpinning || isBatchCompleted) && (
+        <div
+          className="fixed inset-0 z-[60] pointer-events-none"
+          data-testid="live-prize-reveal"
+          style={{ visibility: revealMode ? 'visible' : 'hidden' }}
+        >
+          <PrizeVideoBackdrop
+            src={prizeVideoSrc}
+            active={revealMode}
+            className="absolute inset-0 bg-[#04060c]"
+            variant="hero"
+            onFailed={setFailedVideoSrc}
+          />
+          {revealMode && spotlightWinner && (
+            <PrizeVideoReveal
+              className="absolute inset-0"
+              levelText={`${levelLabel(drawLevel || 'ASM', 'upper')}${
+                prizeRevealLabel(spotlightWinner.prize_name, spotlightWinner.prize_id) === 'GRAND PRIZE WINNER' ? ' · GRAND PRIZE' : ''
+              }`}
+              scopeText={revealScopeText(scopeName) || null}
+              label={prizeRevealLabel(spotlightWinner.prize_name, spotlightWinner.prize_id)}
+              customerName={spotlightWinner.customer_name || 'Valued Customer'}
+              loanNumber={spotlightWinner.loan_number ? String(spotlightWinner.loan_number).trim() : null}
+              couponCode={spotlightWinner.coupon_id || null}
+              shopName={spotlightWinner.shop_name || null}
+              headerRight={
+                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-red-600/90 text-white text-xs font-black tracking-widest shadow-lg">
+                  <span className="w-2 h-2 rounded-full bg-white animate-pulse" />
+                  LIVE
+                </span>
+              }
+            />
+          )}
+        </div>
+      )}
 
       {/* Floating Ambient Golden Bokeh Particles (GPU Canvas) */}
       <GoldenAmbientParticles count={35} />
@@ -1161,7 +1207,7 @@ export default function LiveScreen() {
           <div ref={liveInfoBoxRef} className="flex-1 min-w-0 min-h-0 self-stretch flex flex-col items-center justify-center text-center relative px-2 sm:px-4 py-1">
             {/* Prize video behind the winner spotlight (loads hidden from the spin start) */}
             <PrizeVideoBackdrop
-              src={isSpinning || isBatchCompleted ? prizeVideoSrc : null}
+              src={(isSpinning || isBatchCompleted) && !singleVideoDraw ? prizeVideoSrc : null}
               active={prizeVideoActive}
               className="absolute inset-0 rounded-2xl z-0"
               dim={0.5}

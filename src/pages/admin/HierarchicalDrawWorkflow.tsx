@@ -29,7 +29,8 @@ import { acknowledgeBatch, isBatchAcknowledged } from '../../utils/acknowledgedB
 import '../../styles/draw-tokens.css';
 import Confetti from '../../components/draw/Confetti';
 import PrizeVideoBackdrop from '../../components/draw/PrizeVideoBackdrop';
-import { firstVideoWinner, prizeVideoFor } from '../../utils/prizeVideos';
+import PrizeVideoReveal from '../../components/draw/PrizeVideoReveal';
+import { firstVideoWinner, prizeVideoFor, prizeRevealLabel, revealScopeText } from '../../utils/prizeVideos';
 import { levelLabel, levelPluralLabel } from '../../utils/levelLabels';
 import { isJwtExpired, DRAW_OPERATOR_SESSION_KEYS } from '../../utils/authSession';
 
@@ -456,6 +457,11 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
   const prizeVideoSrc =
     (winnersScreenShowing ? winnersVideo?.src : null) ||
     (preloadVideo && preloadVideo.batchId === activeBatch?.batchId ? preloadVideo.src : null);
+  // ONE winner with a prize video: broadcast-style reveal (video as the hero, lower-third, NEXT pill).
+  // A video that cannot play falls back to the normal winners screen.
+  const [failedVideoSrc, setFailedVideoSrc] = useState<string | null>(null);
+  const revealMode =
+    prizeVideoActive && (activeBatch?.revealedWinners?.length || 0) === 1 && failedVideoSrc !== winnersVideo?.src;
 
   const isTharPrize = [
     activePrizeName,
@@ -1725,16 +1731,56 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
     </>
   );
 
+  // Sound / full screen / lock: in the top bar, and in the reveal's transparent header
+  const headerIconButtons = (
+    <>
+            <button
+              type="button"
+              onClick={() => setIsMuted(!isMuted)}
+              className="dl-icon-btn cursor-pointer"
+              title={isMuted ? 'Unmute Sound' : 'Mute Sound'}
+            >
+              {isMuted ? <VolumeX className="w-5 h-5" style={{ color: 'var(--dl-danger)' }} /> : <Volume2 className="w-5 h-5" style={{ color: 'var(--dl-gold-300)' }} />}
+            </button>
+            <button
+              type="button"
+              id="draw-fullscreen-toggle"
+              onClick={toggleFullscreen}
+              className="dl-icon-btn cursor-pointer"
+              title={isFullscreen ? 'Exit full screen' : 'Full screen'}
+              aria-label={isFullscreen ? 'Exit full screen' : 'Full screen'}
+            >
+              {isFullscreen ? <Minimize2 className="w-5 h-5" /> : <Maximize2 className="w-5 h-5" />}
+            </button>
+            <button
+              type="button"
+              onClick={handleExitDraw}
+              className="dl-icon-btn cursor-pointer"
+              title="Lock Draw Screen"
+            >
+              <LogOut className="w-5 h-5" />
+            </button>
+    </>
+  );
+
   // --- RENDER 2: DEDICATED FULL-SCREEN DRAW INTERFACE (WHEEL-ONLY OR FULL-SCREEN WINNERS) ---
   return (
     <div
       className="dl-stage dl-stage-bg dl-screen-grid fixed inset-0 w-full text-white overflow-hidden select-none"
       data-level={activeScope?.drawLevel || activeLevel}
     >
-      {showConfetti && <Confetti />}
+      {/* the broadcast reveal has its own subtle gold burst */}
+      {showConfetti && !revealMode && <Confetti />}
 
       {/* Prize video behind the winners (hidden while it preloads during the spin) */}
-      <PrizeVideoBackdrop src={prizeVideoSrc} active={prizeVideoActive} className="absolute inset-0 -z-10" dim={0.4} />
+      <PrizeVideoBackdrop
+        src={prizeVideoSrc}
+        active={prizeVideoActive}
+        className="absolute inset-0 -z-10"
+        dim={0.4}
+        variant={revealMode ? 'hero' : 'dim'}
+        onFailed={setFailedVideoSrc}
+      />
 
       {/* Non-blocking autoplay unlock button (if browser blocks sound on a following device) */}
       {audioBlocked && (
@@ -1748,7 +1794,8 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
         </button>
       )}
 
-      {/* Minimal Uncluttered Top Bar */}
+      {/* Minimal Uncluttered Top Bar (the broadcast reveal has its own transparent header) */}
+      {!revealMode && (
       <header className="dl-topbar h-16 shrink-0 px-3 sm:px-5 lg:px-10 flex items-center justify-between gap-2 sm:gap-4">
         <div className="flex items-center gap-2 sm:gap-4 min-w-0">
           <span className="dl-badge dl-badge-accent shrink-0">
@@ -1781,34 +1828,10 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
               <span className="hidden sm:inline">{activeLevel === 'BSM' ? 'Locations' : `${levelLabel(activeLevel)} Scopes`}</span>
             </button>
           )}
-          <button
-            type="button"
-            onClick={() => setIsMuted(!isMuted)}
-            className="dl-icon-btn cursor-pointer"
-            title={isMuted ? 'Unmute Sound' : 'Mute Sound'}
-          >
-            {isMuted ? <VolumeX className="w-5 h-5" style={{ color: 'var(--dl-danger)' }} /> : <Volume2 className="w-5 h-5" style={{ color: 'var(--dl-gold-300)' }} />}
-          </button>
-          <button
-            type="button"
-            id="draw-fullscreen-toggle"
-            onClick={toggleFullscreen}
-            className="dl-icon-btn cursor-pointer"
-            title={isFullscreen ? 'Exit full screen' : 'Full screen'}
-            aria-label={isFullscreen ? 'Exit full screen' : 'Full screen'}
-          >
-            {isFullscreen ? <Minimize2 className="w-5 h-5" /> : <Maximize2 className="w-5 h-5" />}
-          </button>
-          <button
-            type="button"
-            onClick={handleExitDraw}
-            className="dl-icon-btn cursor-pointer"
-            title="Lock Draw Screen"
-          >
-            <LogOut className="w-5 h-5" />
-          </button>
+          {headerIconButtons}
         </div>
       </header>
+      )}
 
       {/* Error Bar if any */}
       {errorMessage && (
@@ -1823,8 +1846,46 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
         </div>
       )}
 
-      {/* VIEW A: SEPARATE FULL-SCREEN WINNERS DECLARED PAGE (WHEEL HIDDEN) */}
-      {stage === 'WINNERS_SCREEN' && activeBatch?.isCompleted ? (
+      {/* VIEW A0: ONE WINNER WITH A PRIZE VIDEO: BROADCAST REVEAL OVER THE VIDEO */}
+      {stage === 'WINNERS_SCREEN' && activeBatch?.isCompleted && revealMode && winnersVideo ? (
+        <div id="fullscreen-winners-page" className="absolute inset-0" data-reveal="broadcast" data-prize-video={winnersVideo.src}>
+          <PrizeVideoReveal
+            className="absolute inset-0"
+            levelText={`${levelLabel((activeScope?.drawLevel || activeLevel), 'upper')}${
+              prizeRevealLabel(winnersVideo.winner.prize_name, winnersVideo.winner.prize_id) === 'GRAND PRIZE WINNER' ? ' · GRAND PRIZE' : ''
+            }`}
+            scopeText={revealScopeText(activeScope?.scopeName) || activeScope?.bsmName || null}
+            label={prizeRevealLabel(winnersVideo.winner.prize_name, winnersVideo.winner.prize_id)}
+            customerName={winnersVideo.winner.customer_name || 'Dhanlakshmi Customer'}
+            loanNumber={getWinnerLoanNumber(winnersVideo.winner) || null}
+            couponCode={winnersVideo.winner.coupon_id || null}
+            shopName={winnersVideo.winner.shop_name || null}
+            headerRight={headerIconButtons}
+            action={
+              <button
+                id="winners-next-button"
+                type="button"
+                onClick={handleNextAfterWinners}
+                disabled={loadingNext}
+                className="dl-reveal-next"
+              >
+                {loadingNext ? (
+                  <>
+                    <RotateCw className="w-5 h-5 animate-spin" />
+                    <span>LOADING…</span>
+                  </>
+                ) : (
+                  <>
+                    <span>NEXT</span>
+                    <ArrowRight className="w-5 h-5" />
+                  </>
+                )}
+              </button>
+            }
+          />
+        </div>
+      ) : /* VIEW A: SEPARATE FULL-SCREEN WINNERS DECLARED PAGE (WHEEL HIDDEN) */
+      stage === 'WINNERS_SCREEN' && activeBatch?.isCompleted ? (
         <div
           id="fullscreen-winners-page"
           className={`dl-screen-content min-h-0 flex flex-col${prizeVideoActive ? ' dl-winners-on-video' : ''}`}
@@ -2016,7 +2077,7 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
       )}
 
       {/* Bottom action bar (3rd grid row): NEXT on the winners screen, DRAW on the wheel screen */}
-      {stage === 'WINNERS_SCREEN' && activeBatch?.isCompleted ? (
+      {revealMode ? null : stage === 'WINNERS_SCREEN' && activeBatch?.isCompleted ? (
         /* NEXT is always fully visible; the winners grid scrolls above it */
         <div className="dl-action-bar dl-topbar">
           <button

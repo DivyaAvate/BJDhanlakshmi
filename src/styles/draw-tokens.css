@@ -586,3 +586,199 @@
 .dl-winners-on-video .dl-winner-name {
   text-shadow: 0 2px 18px rgba(0, 0, 0, 0.85);
 }
+
+/* ── Broadcast reveal of ONE winner over the prize video (PrizeVideoReveal.tsx) ─────────────────
+   The video is the hero (PrizeVideoBackdrop variant="hero"); this layer is transparent except for
+   the text. Safe margins: 5% of the screen. Sequence: label 1.5 s, name 1.75 s (+ light sweep),
+   detail line 2.1 s, gold rule, gold burst 2.4 s. */
+.dl-reveal {
+  --dl-reveal-at: 1.5s;
+  --dl-reveal-burst-at: 2.4s;
+  --dl-safe-x: 5vw;
+  --dl-safe-y: 5vh;
+  z-index: 10;
+  pointer-events: none;
+  color: #fff;
+  overflow: hidden;
+}
+.dl-reveal-header {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  padding: clamp(12px, 3vh, 32px) var(--dl-safe-x) 0;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  pointer-events: auto;
+}
+.dl-reveal-level {
+  font-family: var(--dl-font-display);
+  font-weight: 800;
+  font-size: clamp(11px, 0.9vw, 16px);
+  letter-spacing: 0.28em;
+  text-transform: uppercase;
+  color: var(--dl-gold-200, #f5d77f);
+  text-shadow: 0 1px 10px rgba(0, 0, 0, 0.7);
+}
+.dl-reveal-scope {
+  margin-top: 4px;
+  font-family: var(--dl-font-display);
+  font-weight: 700;
+  font-size: clamp(13px, 1.15vw, 22px);
+  color: rgba(255, 255, 255, 0.92);
+  text-shadow: 0 1px 12px rgba(0, 0, 0, 0.75);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 60vw;
+}
+.dl-reveal-lower {
+  position: absolute;
+  left: var(--dl-safe-x);
+  bottom: var(--dl-safe-y);
+  /* leaves the bottom-right corner to the NEXT pill */
+  max-width: min(64vw, 1180px);
+  text-align: left;
+}
+.dl-reveal-label {
+  display: inline-block;
+  font-family: var(--dl-font-display);
+  font-weight: 800;
+  font-size: clamp(12px, 1.05vw, 20px);
+  letter-spacing: 0.3em;
+  text-transform: uppercase;
+  color: #1a1204;
+  background: linear-gradient(90deg, #f7e3a1 0%, #d4af37 55%, #b8892a 100%);
+  padding: 0.45em 0.9em 0.4em 1em;
+  border-radius: 3px;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.45);
+  animation: dl-reveal-in 0.6s cubic-bezier(0.2, 0.8, 0.2, 1) var(--dl-reveal-at) both;
+}
+.dl-reveal-name {
+  position: relative;
+  display: block;
+  margin: clamp(8px, 1.6vh, 18px) 0 clamp(6px, 1.2vh, 14px);
+  font-family: var(--dl-font-display);
+  font-weight: 800;
+  font-size: clamp(40px, min(5.6vw, 10.5vh), 112px);
+  line-height: 1.02;
+  letter-spacing: 0.005em;
+  color: #ffffff;
+  text-shadow: 0 2px 4px rgba(0, 0, 0, 0.35), 0 8px 40px rgba(0, 0, 0, 0.55);
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  animation: dl-reveal-in 0.75s cubic-bezier(0.2, 0.8, 0.2, 1) calc(var(--dl-reveal-at) + 0.25s) both;
+}
+/* gentle light sweep across the name, once */
+.dl-reveal-name::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 28%;
+  background: linear-gradient(105deg, transparent 0%, rgba(255, 246, 214, 0.55) 50%, transparent 100%);
+  mix-blend-mode: overlay;
+  transform: translateX(-130%) skewX(-12deg);
+  animation: dl-reveal-sweep 1.4s ease-in-out calc(var(--dl-reveal-at) + 0.9s) 1 both;
+  pointer-events: none;
+}
+.dl-reveal-detail {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.2em 0.6em;
+  font-size: clamp(14px, 1.3vw, 24px);
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.94);
+  text-shadow: 0 1px 10px rgba(0, 0, 0, 0.8);
+  animation: dl-reveal-in 0.6s cubic-bezier(0.2, 0.8, 0.2, 1) calc(var(--dl-reveal-at) + 0.6s) both;
+}
+.dl-reveal-detail .dl-mono {
+  font-family: var(--dl-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  letter-spacing: 0.04em;
+}
+.dl-reveal-dot {
+  color: var(--dl-gold-300, #e8c766);
+}
+.dl-reveal-rule {
+  margin-top: clamp(10px, 1.8vh, 20px);
+  height: 2px;
+  width: clamp(160px, 22vw, 420px);
+  background: linear-gradient(90deg, #d4af37, rgba(212, 175, 55, 0.6) 60%, transparent);
+  transform-origin: left center;
+  animation: dl-reveal-rule 0.9s cubic-bezier(0.2, 0.8, 0.2, 1) calc(var(--dl-reveal-at) + 0.75s) both;
+}
+.dl-reveal-action {
+  position: absolute;
+  right: var(--dl-safe-x);
+  bottom: var(--dl-safe-y);
+  pointer-events: auto;
+}
+.dl-reveal-next {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.6em;
+  padding: 0.7em 1.5em 0.7em 1.7em;
+  border-radius: 999px;
+  font-family: var(--dl-font-display);
+  font-weight: 800;
+  font-size: clamp(14px, 1.05vw, 19px);
+  letter-spacing: 0.22em;
+  color: #1a1204;
+  background: linear-gradient(180deg, #f7e3a1 0%, #d4af37 100%);
+  border: 1px solid rgba(255, 240, 200, 0.75);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5), 0 0 0 4px rgba(212, 175, 55, 0.18);
+  cursor: pointer;
+  transition: transform 160ms ease, box-shadow 160ms ease;
+}
+.dl-reveal-next:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.55), 0 0 0 5px rgba(212, 175, 55, 0.28);
+}
+.dl-reveal-next:disabled {
+  opacity: 0.75;
+  cursor: wait;
+}
+.dl-reveal-burst {
+  position: absolute;
+  left: calc(var(--dl-safe-x) + min(18vw, 340px));
+  bottom: calc(var(--dl-safe-y) + clamp(80px, 16vh, 180px));
+  width: 0;
+  height: 0;
+}
+.dl-reveal-burst i {
+  position: absolute;
+  width: 7px;
+  height: 12px;
+  border-radius: 1px;
+  background: linear-gradient(180deg, #fff1bf, #d4af37);
+  opacity: 0;
+  animation: dl-reveal-burst 1.6s cubic-bezier(0.15, 0.7, 0.3, 1) var(--dl-reveal-burst-at) 1 both;
+}
+@keyframes dl-reveal-in {
+  from { opacity: 0; transform: translateY(18px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes dl-reveal-rule {
+  from { opacity: 0; transform: scaleX(0); }
+  to { opacity: 1; transform: scaleX(1); }
+}
+@keyframes dl-reveal-sweep {
+  from { transform: translateX(-130%) skewX(-12deg); opacity: 1; }
+  to { transform: translateX(460%) skewX(-12deg); opacity: 0.9; }
+}
+@keyframes dl-reveal-burst {
+  0% { opacity: 0; transform: translate(0, 0) rotate(0deg) scale(var(--bs)); }
+  12% { opacity: 1; }
+  100% { opacity: 0; transform: translate(var(--bx), calc(var(--by) + 90px)) rotate(var(--br)) scale(var(--bs)); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dl-reveal-label, .dl-reveal-name, .dl-reveal-detail, .dl-reveal-rule { animation-duration: 1ms; }
+  .dl-reveal-name::after, .dl-reveal-burst i { animation: none; display: none; }
+}

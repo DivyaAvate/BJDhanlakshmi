@@ -10,10 +10,12 @@ export interface PrizeVideoEntry {
   src: string;
   names: string[];
   prizeIds?: number[];
+  /** Label of the single-winner reveal (default "WINNER — <LABEL>"). */
+  revealLabel?: string;
 }
 
 export const PRIZE_VIDEOS: PrizeVideoEntry[] = [
-  { label: 'Thar', src: '/assets/videos/thar.mp4', names: ['thar'], prizeIds: [42] },
+  { label: 'Thar', src: '/assets/videos/thar.mp4', names: ['thar'], prizeIds: [42], revealLabel: 'GRAND PRIZE WINNER' },
   { label: 'Alto', src: '/assets/videos/alto.mp4', names: ['alto'], prizeIds: [44] },
   { label: 'Honda Activa', src: '/assets/videos/activa.mp4', names: ['activa'], prizeIds: [70] },
 ];
@@ -44,4 +46,23 @@ export function firstVideoWinner<T extends { prize_name?: unknown; prize_id?: un
     if (src) return { winner: w, src };
   }
   return null;
+}
+
+/** The config entry whose video a prize uses, or null. */
+export function prizeVideoEntryFor(prizeName?: unknown, prizeId?: unknown): PrizeVideoEntry | null {
+  const src = prizeVideoFor(prizeName, prizeId);
+  return src ? PRIZE_VIDEOS.find((v) => v.src === src) || null : null;
+}
+
+/** "GRAND PRIZE WINNER" (Thar), "WINNER — HONDA ACTIVA", "WINNER — ALTO". */
+export function prizeRevealLabel(prizeName?: unknown, prizeId?: unknown): string {
+  const e = prizeVideoEntryFor(prizeName, prizeId);
+  if (e?.revealLabel) return e.revealLabel;
+  const name = e?.label || String(prizeName || '').trim();
+  return name ? `WINNER — ${name.toUpperCase()}` : 'WINNER';
+}
+
+/** "Diamond — Sandip Karale: Thar (grand prize)" -> "Diamond — Sandip Karale" (the part before ':'). */
+export function revealScopeText(scopeName?: unknown): string {
+  return String(scopeName || '').split(':')[0].trim();
 }

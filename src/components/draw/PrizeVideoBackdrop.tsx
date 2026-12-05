@@ -13,13 +13,65 @@ export interface PrizeVideoBackdropProps {
   active: boolean;
   /** positioning classes of the layer (e.g. "absolute inset-0 -z-10") */
   className?: string;
-  /** overlay strength 0..1 (default 0.55) */
+  /** overlay strength 0..1 (default 0.55); ignored by the hero variant */
   dim?: number;
+  /** 'hero': the video is the hero of a single-winner reveal: no dimming, only a soft gradient at the
+   *  top and a darker one over the bottom third (where the winner's lower-third sits). */
+  variant?: 'dim' | 'hero';
+  /** Called once when the file cannot be played (the caller shows its normal winner card). */
+  onFailed?: (src: string) => void;
 }
 
-export default function PrizeVideoBackdrop({ src, active, className = 'absolute inset-0', dim = 0.55 }: PrizeVideoBackdropProps) {
+/**
+ * The prize videos carry a small generator sparkle mark near the bottom-right corner of the frame
+ * (centre at 90.6% / 83.3% of the frame). In the hero variant a soft blurred patch covers it; its place
+ * follows object-fit: cover for any screen size.
+ */
+const WATERMARK = { x: 0.906, y: 0.833, r: 0.045 };
+
+function useWatermarkPatch(video: HTMLVideoElement | null, enabled: boolean) {
+  const [patch, setPatch] = useState<{ left: number; top: number; size: number } | null>(null);
+  useEffect(() => {
+    if (!enabled || !video) { setPatch(null); return; }
+    const place = () => {
+      const vw = video.videoWidth || 1920;
+      const vh = video.videoHeight || 1080;
+      const cw = video.clientWidth;
+      const ch = video.clientHeight;
+      if (!cw || !ch) return;
+      const scale = Math.max(cw / vw, ch / vh); // object-fit: cover
+      const dw = vw * scale;
+      const dh = vh * scale;
+      const size = Math.max(36, WATERMARK.r * 2 * dw * 0.62);
+      setPatch({
+        left: (cw - dw) / 2 + WATERMARK.x * dw - size / 2,
+        top: (ch - dh) / 2 + WATERMARK.y * dh - size / 2,
+        size,
+      });
+    };
+    place();
+    video.addEventListener('loadedmetadata', place);
+    window.addEventListener('resize', place);
+    return () => {
+      video.removeEventListener('loadedmetadata', place);
+      window.removeEventListener('resize', place);
+    };
+  }, [video, enabled]);
+  return patch;
+}
+
+export default function PrizeVideoBackdrop({
+  src,
+  active,
+  className = 'absolute inset-0',
+  dim = 0.55,
+  variant = 'dim',
+  onFailed,
+}: PrizeVideoBackdropProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [failed, setFailed] = useState(false);
+  const [videoEl, setVideoEl] = useState<HTMLVideoElement | null>(null);
+  const patch = useWatermarkPatch(videoEl, variant === 'hero' && !failed && Boolean(src));
 
   useEffect(() => {
     setFailed(false);
@@ -43,11 +95,15 @@ export default function PrizeVideoBackdrop({ src, active, className = 'absolute 
       className={`${className} overflow-hidden pointer-events-none`}
       data-testid="prize-video-layer"
       data-active={active ? 'true' : 'false'}
+      data-variant={variant}
       aria-hidden="true"
       style={{ opacity: active ? 1 : 0, transition: 'opacity 600ms ease' }}
     >
       <video
-        ref={videoRef}
+        ref={(el) => {
+          videoRef.current = el;
+          setVideoEl((prev) => (prev === el ? prev : el));
+        }}
         data-testid="prize-video"
         src={src}
         muted
@@ -56,7 +112,10 @@ export default function PrizeVideoBackdrop({ src, active, className = 'absolute 
         autoPlay={active}
         preload="auto"
         className="w-full h-full object-cover"
-        onError={() => setFailed(true)}
+        onError={() => {
+          setFailed(true);
+          if (src) onFailed?.(src);
+        }}
         onCanPlay={(e) => {
           // slow network: the reveal came before enough data; start as soon as it can play
           if (active && e.currentTarget.paused) e.currentTarget.play().catch(() => {});
@@ -65,9 +124,28 @@ export default function PrizeVideoBackdrop({ src, active, className = 'absolute 
       <div
         className="absolute inset-0"
         style={{
-          background: `linear-gradient(180deg, rgba(4,6,12,${Math.min(0.9, dim + 0.15)}) 0%, rgba(4,6,12,${dim}) 35%, rgba(4,6,12,${dim}) 65%, rgba(4,6,12,${Math.min(0.92, dim + 0.25)}) 100%)`,
+          background:
+            variant === 'hero'
+              ? 'linear-gradient(180deg, rgba(4,6,12,0.5) 0%, rgba(4,6,12,0.12) 14%, rgba(4,6,12,0) 24%, rgba(4,6,12,0) 56%, rgba(4,6,12,0.55) 76%, rgba(4,6,12,0.88) 100%)'
+              : `linear-gradient(180deg, rgba(4,6,12,${Math.min(0.9, dim + 0.15)}) 0%, rgba(4,6,12,${dim}) 35%, rgba(4,6,12,${dim}) 65%, rgba(4,6,12,${Math.min(0.92, dim + 0.25)}) 100%)`,
         }}
       />
+      {patch && (
+        <div
+          data-testid="prize-video-mark-cover"
+          className="absolute rounded-full"
+          style={{
+            left: patch.left,
+            top: patch.top,
+            width: patch.size,
+            height: patch.size,
+            backdropFilter: 'blur(14px)',
+            WebkitBackdropFilter: 'blur(14px)',
+            WebkitMaskImage: 'radial-gradient(circle, #000 45%, transparent 72%)',
+            maskImage: 'radial-gradient(circle, #000 45%, transparent 72%)',
+          }}
+        />
+      )}
     </div>
   );
 }

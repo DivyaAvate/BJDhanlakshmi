@@ -1,0 +1,96 @@
+import React from 'react';
+
+/**
+ * Broadcast-style reveal of ONE winner over the prize video (Thar / Alto / Honda Activa).
+ *
+ * The video itself is the hero: it is rendered underneath by <PrizeVideoBackdrop variant="hero">
+ * (full-bleed, only a soft gradient at the top and the bottom third). This layer adds:
+ *  - a minimal transparent header: level label + Diamond / scope name on the left, `headerRight` on the right;
+ *  - a lower-third anchored bottom-left inside 5% safe margins: gold label, the customer's name (large,
+ *    with a light sweep), one detail line (loan no. · coupon · shop) and a thin gold rule;
+ *  - `action` (NEXT pill) bottom-right, never over the name;
+ *  - a subtle gold burst, once.
+ * Sequence (CSS, see draw-tokens.css): video plays at once; ~1.5 s later the label, then the name, then
+ * the detail line slide in; the gold burst follows. Flow, data, sounds and timings are the caller's.
+ */
+export interface PrizeVideoRevealProps {
+  /** e.g. "DIAMOND · GRAND PRIZE", "GOLD", "PLATINUM" */
+  levelText: string;
+  /** e.g. "Diamond — Sandip Karale" (or the scope name) */
+  scopeText?: string | null;
+  /** e.g. "GRAND PRIZE WINNER", "WINNER — HONDA ACTIVA" */
+  label: string;
+  customerName: string;
+  loanNumber?: string | null;
+  couponCode?: string | null;
+  shopName?: string | null;
+  headerRight?: React.ReactNode;
+  action?: React.ReactNode;
+  className?: string;
+}
+
+const BURST = Array.from({ length: 34 }, (_, i) => {
+  const angle = (i / 34) * Math.PI * 2 + (i % 3) * 0.17;
+  const dist = 120 + ((i * 37) % 140);
+  return {
+    x: Math.round(Math.cos(angle) * dist * 1.6),
+    y: Math.round(Math.sin(angle) * dist - 40),
+    r: (i * 47) % 360,
+    s: 0.6 + ((i * 13) % 10) / 14,
+    d: ((i * 29) % 30) / 100,
+  };
+});
+
+export default function PrizeVideoReveal(props: PrizeVideoRevealProps) {
+  const details = [
+    props.loanNumber ? `Loan No. ${props.loanNumber}` : '',
+    props.couponCode ? `Coupon ${props.couponCode}` : '',
+    props.shopName || '',
+  ].filter(Boolean);
+  return (
+    <div className={`dl-reveal ${props.className || 'absolute inset-0'}`} data-testid="prize-video-reveal">
+      <header className="dl-reveal-header">
+        <div className="min-w-0">
+          <div className="dl-reveal-level">{props.levelText}</div>
+          {props.scopeText && <div className="dl-reveal-scope" title={props.scopeText}>{props.scopeText}</div>}
+        </div>
+        {props.headerRight && <div className="flex items-center gap-2 shrink-0">{props.headerRight}</div>}
+      </header>
+
+      <section className="dl-reveal-lower" aria-live="polite">
+        <div className="dl-reveal-label">{props.label}</div>
+        <h1 className="dl-reveal-name" data-testid="reveal-winner-name">
+          <span className="dl-reveal-name-text">{props.customerName}</span>
+        </h1>
+        {details.length > 0 && (
+          <div className="dl-reveal-detail" data-testid="reveal-winner-detail">
+            {details.map((d, i) => (
+              <React.Fragment key={i}>
+                {i > 0 && <span className="dl-reveal-dot" aria-hidden="true">·</span>}
+                <span className={i < 2 ? 'dl-mono' : undefined}>{d}</span>
+              </React.Fragment>
+            ))}
+          </div>
+        )}
+        <div className="dl-reveal-rule" aria-hidden="true" />
+      </section>
+
+      {props.action && <div className="dl-reveal-action">{props.action}</div>}
+
+      <div className="dl-reveal-burst" aria-hidden="true">
+        {BURST.map((p, i) => (
+          <i
+            key={i}
+            style={{
+              ['--bx' as any]: `${p.x}px`,
+              ['--by' as any]: `${p.y}px`,
+              ['--br' as any]: `${p.r}deg`,
+              ['--bs' as any]: p.s,
+              animationDelay: `calc(var(--dl-reveal-burst-at) + ${p.d}s)`,
+            }}
+          />
+        ))}
+      </div>
+    </div>
+  );
+}
