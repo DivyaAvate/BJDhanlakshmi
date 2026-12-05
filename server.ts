@@ -2633,7 +2633,8 @@ async function startServer() {
 
   app.get("/api/admin/draw-revert/level-reset-all/status", requireStrictSuperAdmin, async (_req, res) => {
     try {
-      if (!isBulkResetEnabled()) return res.json({ success: true, enabled: false, buttons: [] });
+      // Counts are returned in both cases (read-only), so the page can show the buttons disabled with a reason;
+      // preview / execute below still refuse LEVEL_RESET_ALL while DRAW_BULK_RESET_ENABLED is not true.
       res.json(await getLevelResetAvailability(pool));
     } catch (err: any) {
       console.error("GET /api/admin/draw-revert/level-reset-all/status error:", err);

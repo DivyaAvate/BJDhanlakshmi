@@ -574,9 +574,9 @@ export async function listRevertAuditLogs(
 // ---------------------------------------------------------------------------------------------
 // Campaign-wide level reset (operationType LEVEL_RESET_ALL)
 //
-// "Revert ALL <LEVEL> draws" reverts every COMPLETED / IN_PROGRESS batch of that level AND every
-// level above it, across all ZSMs (BSM -> BSM+ASM+RSM+ZSM, ..., ZSM -> ZSM). Already-REVERTED
-// batches are skipped. Each batch goes through revertDrawBatchOnConnection (the same steps as a
+// "Revert ALL <LEVEL> draws" reverts every COMPLETED / IN_PROGRESS batch of that level ONLY, across
+// all ZSMs (no cascade to other levels: the level order is off, so levels are independent). For Diamond
+// that is both draws of every Diamond (the 116-prize draw and the Thar). Already-REVERTED batches are skipped. Each batch goes through revertDrawBatchOnConnection (the same steps as a
 // single-batch revert: winners -> winners_reverted, stock restored, per-batch audit rows, status
 // REVERTED), all inside ONE transaction while holding the global draw lock, so no draw can save
 // winners at the same time and a failure reverts nothing. Testing only: DRAW_BULK_RESET_ENABLED.
@@ -589,11 +589,11 @@ export function isBulkResetEnabled(): boolean {
   return String(process.env.DRAW_BULK_RESET_ENABLED || '').trim().toLowerCase() === 'true';
 }
 
-/** The levels a "Revert ALL <level>" covers: that level and every level above it. */
+/** The levels a "Revert ALL <level>" covers: only that level (no cascade). */
 export function levelResetLevels(drawLevel: string): DrawLevel[] {
   const idx = LEVEL_RESET_ORDER.indexOf(String(drawLevel || '').toUpperCase() as DrawLevel);
   if (idx < 0) throw new Error(`Invalid draw level "${drawLevel}" (expected ${levelLabel('BSM')}, ${levelLabel('ASM')}, ${levelLabel('RSM')} or ${levelLabel('ZSM')}).`);
-  return LEVEL_RESET_ORDER.slice(idx);
+  return [LEVEL_RESET_ORDER[idx]];
 }
 
 export function levelResetConfirmPhrase(drawLevel: string): string {
@@ -665,6 +665,20 @@ export async function getLevelResetAvailability(pool: Pool, opts: LevelResetScop
   const targets = await loadLevelResetTargets(pool, LEVEL_RESET_ORDER, opts);
   const perLevel: Record<string, number> = { BSM: 0, ASM: 0, RSM: 0, ZSM: 0 };
   for (const t of targets) perLevel[t.draw_level] = (perLevel[t.draw_level] || 0) + 1;
+  // Winners per level (read-only count shown under each button)
+  const winnersPerLevel: Record<string, number> = { BSM: 0, ASM: 0, RSM: 0, ZSM: 0 };
+  const batchIds = targets.map((t) => t.batch_id);
+  if (batchIds.length) {
+    const levelByBatch = new Map(targets.map((t) => [String(t.batch_id), String(t.draw_level)]));
+    const [wRows]: any = await pool.query(
+      'SELECT batch_id, COUNT(*) AS n FROM winners WHERE batch_id IN (?) GROUP BY batch_id',
+      [batchIds]
+    );
+    for (const r of wRows || []) {
+      const lvl = levelByBatch.get(String(r.batch_id));
+      if (lvl) winnersPerLevel[lvl] = (winnersPerLevel[lvl] || 0) + Number(r.n || 0);
+    }
+  }
   const buttons = LEVEL_RESET_ORDER.map((level) => {
     const levels = levelResetLevels(level);
     return {
@@ -672,6 +686,7 @@ export async function getLevelResetAvailability(pool: Pool, opts: LevelResetScop
       levels,
       confirmPhrase: levelResetConfirmPhrase(level),
       batchesToRevert: levels.reduce((sum, l) => sum + (perLevel[l] || 0), 0),
+      winnersToRevert: levels.reduce((sum, l) => sum + (winnersPerLevel[l] || 0), 0),
     };
   });
   return { success: true, enabled: isBulkResetEnabled(), activeBatchesByLevel: perLevel, buttons };
