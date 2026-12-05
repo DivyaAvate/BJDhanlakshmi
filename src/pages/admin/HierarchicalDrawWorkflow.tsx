@@ -1790,7 +1790,7 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                     style={{ borderRadius: 'var(--dl-radius-md)', background: 'var(--dl-accent-soft)', border: '1px solid var(--dl-line)' }}
                   >
                     <Gift className="w-5 h-5 shrink-0" style={{ color: 'var(--dl-gold-300)' }} />
-                    <span className="dl-display truncate" style={{ fontSize: 'var(--dl-fs-md)', fontWeight: 800, color: 'var(--dl-gold-200)' }}>
+                    <span className="dl-display truncate" style={{ fontSize: 'var(--dl-fs-md)', fontWeight: 800, color: 'var(--dl-gold-200)' }} title={w.prize_name || activePrizeName || undefined}>
                       {w.prize_name || activePrizeName}
                     </span>
                   </div>

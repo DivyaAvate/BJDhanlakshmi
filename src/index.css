@@ -807,14 +807,15 @@
   }
 }
 
-/* Full-Screen Winners Declared Responsive Grid */
+/* Full-Screen Winners Declared Responsive Grid: at most 2 cards per row (2 at >= 768px, 1 below),
+   cards up to ~720px wide, grid centred, equal heights per row */
 .winners-card-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   grid-auto-rows: 1fr;
   gap: 1rem;
   width: 100%;
-  max-width: 1800px;
+  max-width: calc(2 * 720px + 1rem);
   margin-left: auto;
   margin-right: auto;
 }
@@ -827,12 +828,6 @@
 @media (min-width: 768px) {
   .winners-card-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
-@media (min-width: 1280px) {
-  .winners-card-grid {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
 
@@ -860,18 +855,4 @@
   line-height: 1.05;
 }
 
-.winners-card-grid.winners-card-grid--two {
-  max-width: 1120px;
-}
-
-@media (min-width: 1280px) {
-  .winners-card-grid.winners-card-grid--two {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
-@media (min-width: 1280px) {
-  .winners-card-grid.winners-card-grid--three {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-}
+/* two winners: same 2-per-row rule as the default grid (from 768px) */

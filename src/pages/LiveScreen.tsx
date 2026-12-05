@@ -1386,17 +1386,17 @@ export default function LiveScreen() {
                 <div className="text-[11px] font-bold text-[#F5D77F] uppercase tracking-wider mb-2">
                   All Announced Winners ({currentWinners.length})
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2 text-xs">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-xs">
                   {currentWinners.map((w, idx) => (
                     <div
                       key={w.id || w.coupon_id || idx}
                       className="p-2 rounded-xl bg-white/5 border border-white/10 flex items-center justify-between text-left"
                     >
-                      <div className="truncate pr-2">
-                        <div className="font-bold text-white truncate">#{idx + 1} {w.customer_name}</div>
-                        <div className="text-[10px] font-mono text-[#F5D77F]">{w.loan_number ? `LN: ${w.loan_number}` : w.coupon_id}</div>
+                      <div className="truncate pr-2 min-w-0">
+                        <div className="font-bold text-white truncate" title={w.customer_name || undefined}>#{idx + 1} {w.customer_name}</div>
+                        <div className="text-[10px] font-mono text-[#F5D77F] truncate" title={w.loan_number || w.coupon_id}>{w.loan_number ? `LN: ${w.loan_number}` : w.coupon_id}</div>
                       </div>
-                      <span className="text-[10px] text-white/60 truncate shrink-0 max-w-[90px]">{w.prize_name}</span>
+                      <span className="text-[10px] text-white/60 truncate shrink-0 max-w-[90px]" title={w.prize_name}>{w.prize_name}</span>
                     </div>
                   ))}
                 </div>
