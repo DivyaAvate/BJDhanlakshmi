@@ -1683,6 +1683,11 @@ export async function assertLevelUnlocked(
  *  - Canonical loan = UPPER(TRIM(customer_coupons.loan_number)), fallback customers.loan_number
  *  - Excludes previous winners, disqualified customers, unmapped/disqualified retailers
  *  - Excludes and reports MISSING_LOAN_NUMBER, JUNK_LOAN_NUMBER, and campaign-wide conflicts
+ *
+ * The previous-winner rule is applied in code (previousWinners.ts): the winner sets are loaded once
+ * on `db` (inside a draw: the transaction connection, after the global draw lock) instead of the
+ * per-row NOT IN subquery. Same rows as notPreviousWinnerSql().
+ * previouslyExcludedWinners = distinct loans of this scope's previous-winner rows (shown in previews).
  */
 export async function loadScopeLoanPool(
   db: Pool | PoolConnection,
@@ -1693,6 +1698,7 @@ export async function loadScopeLoanPool(
   preloadedWinners?: PreviousWinnerSets
 ): Promise<BuiltPool & { conflicts: Map<string, GlobalLoanMapping>; previouslyExcludedWinners: number }> {
   const conflicts = preloadedConflicts ?? (await loadConflictingLoans(db));
+  const winners = preloadedWinners ?? (await loadPreviousWinnerSets(db));
   const scopeCond = buildScopeCondition(drawLevel, scopeId, zsmId);
   const [allRows]: any = await db.query(
     `SELECT
@@ -1712,11 +1718,6 @@ export async function loadScopeLoanPool(
      JOIN coupons cou ON cc.coupon_id = cou.id
      JOIN retailers r ON cou.retailer_id = r.id
      ${scopeCond.joinSql}
- *
- * The previous-winner rule is applied in code (previousWinners.ts): the winner sets are loaded once
- * on `db` (inside a draw: the transaction connection, after the global draw lock) instead of the
- * per-row NOT IN subquery. Same rows as notPreviousWinnerSql().
- * previouslyExcludedWinners = distinct loans of this scope's previous-winner rows (shown in previews).
      WHERE c.is_disqualified = FALSE
        AND ${scopeCond.whereSql}`,
     scopeCond.params
@@ -1735,7 +1736,6 @@ export async function loadScopeLoanPool(
   return { ...built, conflicts, previouslyExcludedWinners: excludedLoanKeys.size };
 }
 
-  const winners = preloadedWinners ?? (await loadPreviousWinnerSets(db));
 /**
  * Returns excluded data issues (missing loan, junk loan, multi-customer/retailer/branch conflicts)
  * for a ZSM or specific scope, enriched with customer/retailer/location/BSM names for admin display & export.
@@ -1934,6 +1934,7 @@ async function loadScopeAggregatesSql(
   const winners = await loadPreviousWinnerSets(pool);
 
   // 1. Compute unified participant & coupon counts using buildScopeCondition() across ALL 4 levels
+  //    (previously_excluded_winners is added below from the customer-assigned rows)
   const scopeCond = buildScopeCondition(drawLevel, null, zsmId);
   const [countRows]: any = await pool.query(
     `SELECT
@@ -1955,7 +1956,6 @@ async function loadScopeAggregatesSql(
   // Fetch the customer-assigned rows once for this ZSM+level; previous-winner rows are split off in
   // code, the rest give the exact unique valid loan entries + excluded issue counts via buildLoanEntries().
   const [assignedRows]: any = await pool.query(
-  //    (previously_excluded_winners is added below from the customer-assigned rows)
     `SELECT
        ${scopeCond.scopeGroupExpr} AS scope_id,
        cc.coupon_id,
@@ -1980,6 +1980,14 @@ async function loadScopeAggregatesSql(
   for (const row of assignedRows || []) {
     const sid = Number(row.scope_id || 0);
     if (!sid) continue;
+    if (isPreviousWinnerRow(row, winners)) {
+      const key = sqlLoanKey(row.cc_loan_number, row.customer_loan_number);
+      if (key) {
+        if (!excludedLoansByScope.has(sid)) excludedLoansByScope.set(sid, new Set());
+        excludedLoansByScope.get(sid)!.add(key);
+      }
+      continue;
+    }
     if (!rowsByScope.has(sid)) rowsByScope.set(sid, []);
     rowsByScope.get(sid)!.push(row);
   }
@@ -1992,6 +2000,7 @@ async function loadScopeAggregatesSql(
   const countsByScope = new Map<number, any>();
   for (const row of countRows || []) {
     if (row?.scope_id) {
+      row.previously_excluded_winners = excludedLoansByScope.get(Number(row.scope_id))?.size ?? 0;
       countsByScope.set(Number(row.scope_id), row);
     }
   }
@@ -2008,14 +2017,6 @@ export async function assembleDrawScopes(
   pool: Pool,
   drawLevel: DrawLevel,
   zsmId: number,
-    if (isPreviousWinnerRow(row, winners)) {
-      const key = sqlLoanKey(row.cc_loan_number, row.customer_loan_number);
-      if (key) {
-        if (!excludedLoansByScope.has(sid)) excludedLoansByScope.set(sid, new Set());
-        excludedLoansByScope.get(sid)!.add(key);
-      }
-      continue;
-    }
   countsByScope: Map<number, any>,
   builtByScope: Map<number, PoolSummary>
 ): Promise<any[]> {
@@ -2028,7 +2029,6 @@ export async function assembleDrawScopes(
     [zsmId, drawLevel]
   );
   // ZSM prize allocation (zsm_prize_inventory) for the allocation check of pending scopes
-      row.previously_excluded_winners = excludedLoansByScope.get(Number(row.scope_id))?.size ?? 0;
   const [invRows]: any = await pool.query(
     'SELECT prize_id, allocated_quantity FROM zsm_prize_inventory WHERE zsm_id = ?',
     [zsmId]
