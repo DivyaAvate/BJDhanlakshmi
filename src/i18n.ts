@@ -2902,6 +2902,19 @@ const resources = {
         "alertRetailer": "Please select retailer",
         "successMsg": "Coupon allocation saved successfully"
       },
+      "retailerSearch": {
+        "placeholder": "Search by name, mobile, loan no. or coupon code",
+        "clear": "Clear search",
+        "noResults": "No results for '{{query}}'",
+        "resultCount_one": "{{count}} result",
+        "resultCount_other": "{{count}} results",
+        "minChars": "Type at least 2 letters or 3 digits to search",
+        "prev": "Previous",
+        "next": "Next",
+        "pageOf": "Page {{page}} of {{totalPages}}",
+        "loading": "Loading...",
+        "showing": "Showing {{from}}–{{to}} of {{total}}"
+      },
       "retailerWinners": {
         "title": "Shop Winners",
         "subtitle": "Declared lucky draw winners from coupons issued at your shop.",
@@ -3805,6 +3818,19 @@ const resources = {
         "alertRetailer": "कृपया रिटेलर चुनें",
         "successMsg": "कूपन आवंटन सफलतापूर्वक सहेजा गया"
       },
+      "retailerSearch": {
+        "placeholder": "नाम, मोबाइल, लोन नंबर या कूपन कोड से खोजें",
+        "clear": "खोज साफ़ करें",
+        "noResults": "'{{query}}' के लिए कोई परिणाम नहीं",
+        "resultCount_one": "{{count}} परिणाम",
+        "resultCount_other": "{{count}} परिणाम",
+        "minChars": "खोजने के लिए कम से कम 2 अक्षर या 3 अंक लिखें",
+        "prev": "पिछला",
+        "next": "अगला",
+        "pageOf": "पृष्ठ {{page}} / {{totalPages}}",
+        "loading": "लोड हो रहा है...",
+        "showing": "{{total}} में से {{from}}–{{to}}"
+      },
       "retailerWinners": {
         "title": "दुकान के विजेता",
         "subtitle": "आपकी दुकान से जारी कूपनों के घोषित लकी ड्रा विजेता।",
@@ -4707,6 +4733,19 @@ const resources = {
         "saving": "जतन होत आहे...",
         "alertRetailer": "कृपया विक्रेता निवडा",
         "successMsg": "कूपन वाटप यशस्वीरित्या जतन झाले"
+      },
+      "retailerSearch": {
+        "placeholder": "नाव, मोबाईल, कर्ज क्रमांक किंवा कूपन कोडने शोधा",
+        "clear": "शोध साफ करा",
+        "noResults": "'{{query}}' साठी कोणतेही परिणाम नाहीत",
+        "resultCount_one": "{{count}} परिणाम",
+        "resultCount_other": "{{count}} परिणाम",
+        "minChars": "शोधण्यासाठी किमान 2 अक्षरे किंवा 3 अंक टाइप करा",
+        "prev": "मागील",
+        "next": "पुढील",
+        "pageOf": "पान {{page}} / {{totalPages}}",
+        "loading": "लोड होत आहे...",
+        "showing": "{{total}} पैकी {{from}}–{{to}}"
       },
       "retailerWinners": {
         "title": "दुकानातील विजेते",

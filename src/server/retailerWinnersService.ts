@@ -2,6 +2,7 @@ import ExcelJS from 'exceljs';
 import type { Pool } from 'mysql2/promise';
 import { formatISTDateTime, getTodayIST } from '../utils/timezone';
 import { levelLabel } from '../utils/levelLabels';
+import { buildRetailerSearchClause, normalizeRetailerSearch } from './retailerSearch';
 
 export interface RetailerWinnerRecord {
   id: number;
@@ -73,25 +74,19 @@ const DECLARED_BASE_FROM_WHERE = `
 `;
 
 function buildDeclaredFilter(retailerId: number, searchRaw?: string): { whereSql: string; params: any[] } {
-  const params: any[] = [retailerId, retailerId];
-  let extraWhere = '';
-  const search = typeof searchRaw === 'string' ? searchRaw.trim() : '';
-  if (search) {
-    const term = `%${search}%`;
-    extraWhere = `
-      AND (
-        c.name LIKE ?
-        OR c.mobile LIKE ?
-        OR COALESCE(NULLIF(TRIM(w.loan_number), ''), NULLIF(TRIM(cc.loan_number), ''), NULLIF(TRIM(c.loan_number), ''), '') LIKE ?
-        OR w.coupon_id LIKE ?
-        OR COALESCE(cou.serial_no, '') LIKE ?
-      )
-    `;
-    params.push(term, term, term, term, term);
-  }
+  // Escaped, parameterised LIKE; too-short input returns the normal list (see retailerSearch.ts)
+  const search = buildRetailerSearchClause(normalizeRetailerSearch(searchRaw), {
+    text: [
+      'c.name',
+      "COALESCE(NULLIF(TRIM(w.loan_number), ''), NULLIF(TRIM(cc.loan_number), ''), NULLIF(TRIM(c.loan_number), ''), '')",
+      'w.coupon_id',
+      "COALESCE(cou.serial_no, '')",
+    ],
+    mobile: ['c.mobile'],
+  });
   return {
-    whereSql: `${DECLARED_BASE_FROM_WHERE}${extraWhere}`,
-    params,
+    whereSql: `${DECLARED_BASE_FROM_WHERE}${search.sql}`,
+    params: [retailerId, retailerId, ...search.params],
   };
 }
 

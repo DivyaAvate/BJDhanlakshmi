@@ -169,6 +169,7 @@ import {
   getRetailerDeclaredWinners,
   exportRetailerWinnersWorkbook
 } from "./src/server/retailerWinnersService";
+import { listRetailerIssuedCoupons } from "./src/server/retailerIssuedCouponsService";
 export { authenticateToken };
 import { setupHierarchyRoutes } from "./src/server/hierarchy/hierarchyRoutes";
 import { setupBsmRetailerReportRoutes } from "./src/server/reports/bsmRetailerReportRoutes";
@@ -5700,38 +5701,24 @@ LIMIT 5
     }
   });
 
-  app.get("/api/retailer/sales", async (req, res) => {
-    try {
-      const retailer_id = req.query.retailer_id;
-      if (!retailer_id) return res.status(400).json({ error: "Missing retailer_id" });
-      const [rows] = await pool.query(`
-        SELECT 
-          cc.assigned_at as date,
-          c.name as customer_name,
-          c.mobile as customer_mobile,
-          cc.loan_number,
-          cc.amount,
-          cp.id as coupon_id,
-          cp.serial_no as coupon_serial,
-          cp.location_id,
-          l.location_name,
-          cp.invoice_id
-        FROM customer_coupons cc
-        JOIN customers c ON cc.customer_id = c.id
-        JOIN coupons cp ON cc.coupon_id = cp.id
-        LEFT JOIN locations l ON l.id = cp.location_id
-        WHERE cp.retailer_id = ?
-        ORDER BY cc.assigned_at DESC
-      `, [retailer_id]);
+  const requireStrictRetailerJwt = createStrictRetailerAuthMiddleware(pool);
 
-      res.json(rows);
+  // Coupons issued by the logged-in retailer: Bearer JWT only (retailer id from the token; any
+  // retailer_id in the request is ignored), server-side search + pagination.
+  app.get("/api/retailer/sales", requireStrictRetailerJwt, async (req: any, res: any) => {
+    try {
+      const data = await listRetailerIssuedCoupons(pool, {
+        retailerId: Number(req.retailerId),
+        page: req.query.page,
+        limit: req.query.limit,
+        search: req.query.search,
+      });
+      res.json({ success: true, ...data });
     } catch (err) {
-      console.error(err);
-      res.status(500).json({ error: "Failed to fetch sales" });
+      console.error("GET /api/retailer/sales error:", err);
+      res.status(500).json({ success: false, error: "Failed to fetch sales" });
     }
   });
-
-  const requireStrictRetailerJwt = createStrictRetailerAuthMiddleware(pool);
 
   // Strict Bearer-JWT endpoint: retailer's own declared winners only (ID taken strictly from token)
   app.get("/api/retailer/winners", requireStrictRetailerJwt, async (req: any, res: any) => {

@@ -348,9 +348,9 @@ export default function RetailerWinnersView() {
               {activeSearch
                 ? t('retailerWinners.searchPlaceholder', 'Search name, mobile, loan no, or coupon...')
                 : t(
-                    'retailerWinners.emptySubtitle',
-                    'Declared winners from completed lucky draws for your shop coupons will appear here.'
-                  )}
+                  'retailerWinners.emptySubtitle',
+                  'Declared winners from completed lucky draws for your shop coupons will appear here.'
+                )}
             </p>
             {activeSearch && (
               <button
@@ -377,9 +377,8 @@ export default function RetailerWinnersView() {
                       </div>
                     </div>
                     <span
-                      className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border shrink-0 ${
-                        LEVEL_BADGE[w.draw_level] || 'bg-gray-100 text-gray-700 border-gray-200'
-                      }`}
+                      className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border shrink-0 ${LEVEL_BADGE[w.draw_level] || 'bg-gray-100 text-gray-700 border-gray-200'
+                        }`}
                     >
                       {levelLabel(w.draw_level)}
                     </span>
@@ -501,9 +500,8 @@ export default function RetailerWinnersView() {
                       </td>
                       <td className="py-3.5 px-4 whitespace-nowrap">
                         <span
-                          className={`px-2.5 py-1 rounded-full text-xs font-bold border ${
-                            LEVEL_BADGE[w.draw_level] || 'bg-gray-100 text-gray-700 border-gray-200'
-                          }`}
+                          className={`px-2.5 py-1 rounded-full text-xs font-bold border ${LEVEL_BADGE[w.draw_level] || 'bg-gray-100 text-gray-700 border-gray-200'
+                            }`}
                         >
                           {levelLabel(w.draw_level)}
                         </span>

@@ -11,6 +11,9 @@ import OfficialCouponCard from '../../components/coupon/OfficialCouponCard';
 import { generateCouponPdf } from '../../utils/couponPdfGenerator';
 import { formatISTDateTime } from '../../utils/timezone';
 import { useSystemSettings } from '../../context/SystemSettingsContext';
+import { RetailerPager, RetailerSearchBar, RetailerSearchEmpty, getRetailerBearerToken, useRetailerListSearch } from '../../components/retailer/RetailerListSearch';
+
+const SALES_PAGE_SIZE = 20;
 
 export interface AvailableCoupon {
   id: string;
@@ -61,6 +64,13 @@ export default function CouponGeneratorView() {
   const [availableCoupons, setAvailableCoupons] = useState<AvailableCoupon[]>([]);
   const [generatedCoupon, setGeneratedCoupon] = useState<GeneratedCoupon | null>(null);
   const [salesHistory, setSalesHistory] = useState<SaleRecord[]>([]);
+  const [salesPage, setSalesPage] = useState(1);
+  const [salesTotal, setSalesTotal] = useState(0);
+  const [salesTotalPages, setSalesTotalPages] = useState(1);
+  const [salesLoading, setSalesLoading] = useState(true);
+  const [salesError, setSalesError] = useState<string | null>(null);
+  // server-side search over this retailer's issued coupons; back to page 1 when the text changes
+  const salesSearch = useRetailerListSearch(() => setSalesPage(1));
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [phoneError, setPhoneError] = useState<string | null>(null);
   const [loanError, setLoanError] = useState<string | null>(null);
@@ -89,14 +99,38 @@ export default function CouponGeneratorView() {
     }
   }, []);
 
-  const fetchSalesHistory = React.useCallback(() => {
-    if (retailer?.id) {
-      fetch(`/api/retailer/sales?retailer_id=${retailer.id}`)
-        .then(res => res.json())
-        .then(data => setSalesHistory(Array.isArray(data) ? data : []))
-        .catch(err => console.error(err));
+  // Issued coupons: the server takes the retailer from the token (never from the request)
+  const fetchSalesHistory = React.useCallback(async () => {
+    const token = getRetailerBearerToken();
+    if (!token) {
+      setSalesHistory([]);
+      setSalesLoading(false);
+      setSalesError(t('retailerWinners.authError', 'Your retailer session has expired. Please log in again.'));
+      return;
     }
-  }, [retailer?.id]);
+    setSalesLoading(true);
+    setSalesError(null);
+    try {
+      const params = new URLSearchParams({ page: String(salesPage), limit: String(SALES_PAGE_SIZE) });
+      if (salesSearch.activeSearch) params.set('search', salesSearch.activeSearch);
+      const res = await fetch(`/api/retailer/sales?${params.toString()}`, { headers: { Authorization: `Bearer ${token}` } });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.success) throw new Error(data?.error || data?.message || `HTTP ${res.status}`);
+      setSalesHistory(Array.isArray(data.rows) ? data.rows : []);
+      setSalesTotal(Number(data.pagination?.total || 0));
+      setSalesTotalPages(Math.max(1, Number(data.pagination?.total_pages || 1)));
+    } catch (err: any) {
+      console.error(err);
+      setSalesError(err?.message || 'Failed to load issued coupons');
+      setSalesHistory([]);
+    } finally {
+      setSalesLoading(false);
+    }
+  }, [salesPage, salesSearch.activeSearch, t]);
+
+  useEffect(() => {
+    fetchSalesHistory();
+  }, [fetchSalesHistory]);
 
   useEffect(() => {
     if (retailer?.id) {
@@ -111,9 +145,7 @@ export default function CouponGeneratorView() {
         })
         .catch(err => console.error(err));
     }
-
-    fetchSalesHistory();
-  }, [retailer?.id, fetchSalesHistory]);
+  }, [retailer?.id]);
 
   const handleSell = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -564,7 +596,34 @@ export default function CouponGeneratorView() {
         <div className="p-6 border-b border-gray-100">
           <h3 className="text-lg font-bold text-gray-900">{t('couponGenerator.recentSales')}</h3>
           <p className="text-sm text-gray-500 mt-1">{t('couponGenerator.recentSalesSubtitle')}</p>
+          <div className="mt-4">
+            <RetailerSearchBar
+              input={salesSearch.input}
+              onInput={salesSearch.setInput}
+              onClear={salesSearch.clear}
+              activeSearch={salesSearch.activeSearch}
+              tooShort={salesSearch.tooShort}
+              total={salesTotal}
+              loading={salesLoading}
+              idleInfo={
+                salesTotal > 0
+                  ? t('retailerSearch.showing', {
+                      from: (salesPage - 1) * SALES_PAGE_SIZE + 1,
+                      to: Math.min(salesTotal, salesPage * SALES_PAGE_SIZE),
+                      total: salesTotal,
+                    })
+                  : null
+              }
+            />
+          </div>
         </div>
+        {salesError && !salesLoading && (
+          <div className="mx-6 mt-4 bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-xl text-sm">{salesError}</div>
+        )}
+        {!salesLoading && salesHistory.length === 0 && salesSearch.activeSearch ? (
+          <RetailerSearchEmpty query={salesSearch.activeSearch} onClear={salesSearch.clear} />
+        ) : (
+        <>
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
@@ -579,7 +638,13 @@ export default function CouponGeneratorView() {
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-100">
-              {salesHistory.length === 0 ? (
+              {salesLoading && salesHistory.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="p-8 text-center text-gray-500">
+                    {t('retailerSearch.loading')}
+                  </td>
+                </tr>
+              ) : salesHistory.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="p-8 text-center text-gray-500">
                     {t('couponGenerator.noSales')}
@@ -588,7 +653,7 @@ export default function CouponGeneratorView() {
               ) : (
                 salesHistory.map((sale, idx) => (
                   <tr
-                    key={idx}
+                    key={sale.coupon_id || idx}
                     onClick={() => handleSelectHistoricalCoupon(sale)}
                     className="hover:bg-blue-50/40 transition-colors cursor-pointer group"
                     title="Click to preview, print or download this coupon"
@@ -628,6 +693,9 @@ export default function CouponGeneratorView() {
             </tbody>
           </table>
         </div>
+        <RetailerPager page={salesPage} totalPages={salesTotalPages} onPage={setSalesPage} />
+        </>
+        )}
       </div>
     </div>
   );
