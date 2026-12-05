@@ -26,6 +26,7 @@ import HierarchyShopsPage from './pages/hierarchy/HierarchyShopsPage';
 import HierarchyShopCustomersPage from './pages/hierarchy/HierarchyShopCustomersPage';
 import HierarchyCustomersPage from './pages/hierarchy/HierarchyCustomersPage';
 import HierarchyCouponsPage from './pages/hierarchy/HierarchyCouponsPage';
+import HierarchyWinnersPage from './pages/hierarchy/HierarchyWinnersPage';
 import HierarchyScopedReportsPage from './pages/hierarchy/HierarchyScopedReportsPage';
 import HierarchyProfilePage from './pages/hierarchy/HierarchyProfilePage';
 import ProtectedRoute from './components/auth/ProtectedRoute';
@@ -191,6 +192,14 @@ function AppContent() {
             element={
               <ProtectedRoute role="HIERARCHY">
                 <HierarchyCouponsPage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/hierarchy/winners"
+            element={
+              <ProtectedRoute role="HIERARCHY">
+                <HierarchyWinnersPage />
               </ProtectedRoute>
             }
           />

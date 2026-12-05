@@ -1,0 +1,314 @@
+/**
+ * Declared-winner listing shared by the hierarchy portals (Silver / Gold / Platinum / Diamond users)
+ * and the admin Winners page: scope, filters, search, pagination, per-prize summary, shop grouping,
+ * filter options and Excel export.
+ *
+ * Only declared winners: announced, in a COMPLETED batch, not in winners_reverted.
+ * Scope comes from the authenticated caller only (never from request params):
+ *  - Silver (BSM): shops assigned to that user;
+ *  - Gold / Platinum / Diamond (ASM / RSM / ZSM): shops whose Silver user is anywhere in their subtree;
+ *  - admin: everything (optionally narrowed with the Diamond filter).
+ */
+import ExcelJS from 'exceljs';
+import { buildRetailerSearchClause, normalizeRetailerSearch } from './retailerSearch';
+import { buildISTDateFilter, formatISTDateTime, getTodayIST } from '../utils/timezone';
+import { levelLabel } from '../utils/levelLabels';
+
+export type WinnersScope =
+  | { kind: 'admin' }
+  | { kind: 'hierarchy'; role: 'ZSM' | 'RSM' | 'ASM' | 'BSM'; userId: number; path: string };
+
+export interface WinnersFilters {
+  search?: unknown;
+  prizeIds?: number[];
+  drawLevel?: string;
+  locationId?: number;
+  shopId?: number;
+  /** Admin only: Diamond (ZSM) id. */
+  zsmId?: number;
+  dateFrom?: string;
+  dateTo?: string;
+}
+
+const DRAW_LEVELS = ['BSM', 'ASM', 'RSM', 'ZSM'];
+const LOAN_EXPR = "COALESCE(NULLIF(TRIM(w.loan_number), ''), NULLIF(TRIM(cc.loan_number), ''), NULLIF(TRIM(c.loan_number), ''), '')";
+const DECLARED_AT = 'COALESCE(db.completed_at, w.won_at)';
+
+const posInt = (v: unknown): number | undefined => {
+  const n = parseInt(String(v ?? ''), 10);
+  return Number.isInteger(n) && n > 0 ? n : undefined;
+};
+
+/** Parses filters from a query string object (unknown keys are ignored). */
+export function parseWinnersFilters(query: any, opts: { allowZsm: boolean }): WinnersFilters {
+  const q = query || {};
+  const rawPrizes = Array.isArray(q.prize_ids) ? q.prize_ids.join(',') : String(q.prize_ids ?? q.prize_id ?? '');
+  const prizeIds = [...new Set(rawPrizes.split(',').map((s: string) => posInt(s)).filter(Boolean) as number[])].slice(0, 50);
+  const level = String(q.draw_level ?? '').trim().toUpperCase();
+  // real calendar dates only (YYYY-MM-DD); anything else is ignored
+  const date = (v: unknown) => {
+    if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v.trim())) return undefined;
+    const d = new Date(`${v.trim()}T00:00:00Z`);
+    return !isNaN(d.getTime()) && d.toISOString().slice(0, 10) === v.trim() ? v.trim() : undefined;
+  };
+  return {
+    search: typeof q.search === 'string' ? q.search : undefined,
+    prizeIds,
+    drawLevel: DRAW_LEVELS.includes(level) ? level : undefined,
+    locationId: posInt(q.location_id),
+    shopId: posInt(q.shop_id),
+    zsmId: opts.allowZsm ? posInt(q.zsm_id) : undefined,
+    dateFrom: date(q.date_from),
+    dateTo: date(q.date_to),
+  };
+}
+
+export function maskMobile(mobile: string): string {
+  const m = String(mobile || '').trim();
+  if (m.length < 6) return m ? 'X'.repeat(m.length) : '';
+  return m.slice(0, 2) + 'X'.repeat(m.length - 4) + m.slice(-2);
+}
+
+function buildBase(scope: WinnersScope, filters: WinnersFilters, opts: { withFilters: boolean } = { withFilters: true }) {
+  const params: any[] = [];
+  let scopeJoin = '';
+  let where = `w.announced = 1
+     AND NOT EXISTS (SELECT 1 FROM winners_reverted wr WHERE wr.id = w.id)
+     AND NOT EXISTS (SELECT 1 FROM winners_reverted wr2 WHERE wr2.coupon_id = w.coupon_id AND wr2.batch_id = w.batch_id)`;
+
+  if (scope.kind === 'hierarchy') {
+    if (scope.role === 'BSM') {
+      where += ' AND r.bsm_id = ?';
+      params.push(scope.userId);
+    } else {
+      const path = String(scope.path || '');
+      if (!/^\/(\d+\/)+$/.test(path)) throw new Error('invalid hierarchy path');
+      scopeJoin = 'JOIN hierarchy_users sb ON sb.id = r.bsm_id';
+      where += " AND sb.path LIKE CONCAT(?, '%')";
+      params.push(path);
+    }
+  }
+
+  if (opts.withFilters) {
+    if (scope.kind === 'admin' && filters.zsmId) { where += ' AND w.zsm_id = ?'; params.push(filters.zsmId); }
+    if (filters.prizeIds && filters.prizeIds.length) { where += ` AND w.prize_id IN (${filters.prizeIds.map(() => '?').join(',')})`; params.push(...filters.prizeIds); }
+    if (filters.drawLevel) { where += ' AND db.draw_level = ?'; params.push(filters.drawLevel); }
+    if (filters.locationId) { where += ' AND loc.id = ?'; params.push(filters.locationId); }
+    if (filters.shopId) { where += ' AND r.id = ?'; params.push(filters.shopId); }
+    if (filters.dateFrom || filters.dateTo) {
+      const df = buildISTDateFilter({ start_date: filters.dateFrom, end_date: filters.dateTo }, DECLARED_AT);
+      if (df.error) throw Object.assign(new Error(df.error), { status: 400 });
+      where += df.sql;
+      params.push(...df.params);
+    }
+    const s = buildRetailerSearchClause(normalizeRetailerSearch(filters.search), {
+      text: ['c.name', LOAN_EXPR, 'w.coupon_id', "COALESCE(cou.serial_no, '')"],
+      mobile: ['c.mobile'],
+    });
+    where += s.sql;
+    params.push(...s.params);
+  }
+
+  const from = `
+    FROM winners w
+    JOIN draw_batches db ON db.batch_id = w.batch_id AND db.status = 'COMPLETED'
+    JOIN customers c ON c.id = w.customer_id
+    JOIN retailers r ON r.id = w.retailer_id
+    JOIN prizes p ON p.id = w.prize_id
+    ${scopeJoin}
+    LEFT JOIN coupons cou ON cou.id = w.coupon_id
+    LEFT JOIN customer_coupons cc ON cc.coupon_id = w.coupon_id
+    LEFT JOIN locations loc ON loc.id = COALESCE(w.location_id, r.location_id)
+   WHERE ${where}`;
+  return { from, params };
+}
+
+const SELECT_COLUMNS = `
+    w.id,
+    w.batch_id,
+    w.customer_id,
+    c.name AS customer_name,
+    c.mobile AS customer_mobile,
+    ${LOAN_EXPR} AS loan_number,
+    w.coupon_id,
+    cou.serial_no AS coupon_serial,
+    p.id AS prize_id,
+    p.name AS prize_name,
+    p.image_url AS prize_image,
+    p.tier,
+    db.draw_level,
+    loc.id AS location_id,
+    COALESCE(NULLIF(TRIM(loc.location_name), ''), db.scope_name, '') AS location_name,
+    r.id AS shop_id,
+    r.shop_name,
+    r.owner_name AS retailer_name,
+    w.zsm_id,
+    ${DECLARED_AT} AS declared_at`;
+
+function mapRow(row: any, maskMobiles: boolean) {
+  const declared = row.declared_at ? new Date(row.declared_at) : null;
+  return {
+    ...row,
+    customer_mobile: maskMobiles ? maskMobile(row.customer_mobile) : String(row.customer_mobile || ''),
+    loan_number: String(row.loan_number || ''),
+    coupon_code: String(row.coupon_id || ''),
+    declared_at: declared ? declared.toISOString() : '',
+    declared_at_ist: declared ? formatISTDateTime(declared) : '',
+    won_at: declared ? declared.toISOString() : '',
+  };
+}
+
+function pageArgs(page: unknown, limit: unknown, def = 25) {
+  const p = Math.max(1, posInt(page) || 1);
+  const l = Math.min(100, Math.max(1, posInt(limit) || def));
+  return { page: p, limit: l, offset: (p - 1) * l };
+}
+
+async function summary(pool: any, from: string, params: any[]) {
+  const [rows]: any = await pool.query(
+    `SELECT p.id AS prize_id, p.name AS prize_name, p.image_url AS prize_image, p.tier, COUNT(*) AS count
+       ${from}
+      GROUP BY p.id, p.name, p.image_url, p.tier
+      ORDER BY count DESC, p.tier ASC, p.name ASC`,
+    params
+  );
+  const prizeCounts = rows.map((r: any) => ({ ...r, prize_id: Number(r.prize_id), count: Number(r.count) }));
+  return { total_winners: prizeCounts.reduce((a: number, r: any) => a + r.count, 0), prize_counts: prizeCounts };
+}
+
+export async function listWinners(
+  pool: any,
+  scope: WinnersScope,
+  filters: WinnersFilters,
+  options: { page?: unknown; limit?: unknown; maskMobiles: boolean }
+) {
+  const { page, limit, offset } = pageArgs(options.page, options.limit);
+  const { from, params } = buildBase(scope, filters);
+  const sum = await summary(pool, from, params);
+  const [rows]: any = await pool.query(
+    `SELECT ${SELECT_COLUMNS} ${from} ORDER BY ${DECLARED_AT} DESC, w.id DESC LIMIT ? OFFSET ?`,
+    [...params, limit, offset]
+  );
+  const total = sum.total_winners;
+  return {
+    winners: rows.map((r: any) => mapRow(r, options.maskMobiles)),
+    summary: sum,
+    pagination: { page, limit, total, total_pages: total > 0 ? Math.ceil(total / limit) : 1 },
+  };
+}
+
+export async function listWinnerShops(
+  pool: any,
+  scope: WinnersScope,
+  filters: WinnersFilters,
+  options: { page?: unknown; limit?: unknown }
+) {
+  const { page, limit, offset } = pageArgs(options.page, options.limit, 20);
+  const { from, params } = buildBase(scope, filters);
+  const sum = await summary(pool, from, params);
+  const [[cnt]]: any = await pool.query(`SELECT COUNT(DISTINCT r.id) AS n ${from}`, params);
+  const [rows]: any = await pool.query(
+    `SELECT r.id AS shop_id, r.shop_name, MAX(COALESCE(NULLIF(TRIM(loc.location_name), ''), db.scope_name, '')) AS location_name,
+            COUNT(*) AS winner_count, MAX(${DECLARED_AT}) AS latest_declared_at
+       ${from}
+      GROUP BY r.id, r.shop_name
+      ORDER BY winner_count DESC, r.shop_name ASC, r.id ASC
+      LIMIT ? OFFSET ?`,
+    [...params, limit, offset]
+  );
+  const total = Number(cnt?.n || 0);
+  return {
+    shops: rows.map((r: any) => ({
+      shop_id: Number(r.shop_id),
+      shop_name: String(r.shop_name || ''),
+      location_name: String(r.location_name || ''),
+      winner_count: Number(r.winner_count),
+      latest_declared_at_ist: r.latest_declared_at ? formatISTDateTime(r.latest_declared_at) : '',
+    })),
+    summary: sum,
+    pagination: { page, limit, total, total_pages: total > 0 ? Math.ceil(total / limit) : 1 },
+  };
+}
+
+/** Filter choices: only values that occur among the caller's declared winners. */
+export async function getWinnerFilterOptions(pool: any, scope: WinnersScope) {
+  const { from, params } = buildBase(scope, {}, { withFilters: false });
+  const [prizes]: any = await pool.query(`SELECT DISTINCT p.id, p.name, p.tier ${from} ORDER BY p.tier ASC, p.name ASC`, params);
+  const [locations]: any = await pool.query(
+    `SELECT DISTINCT loc.id, loc.location_name AS name ${from} AND loc.id IS NOT NULL ORDER BY loc.location_name ASC`, params);
+  const [shops]: any = await pool.query(`SELECT DISTINCT r.id, r.shop_name AS name ${from} ORDER BY r.shop_name ASC`, params);
+  const [levels]: any = await pool.query(`SELECT DISTINCT db.draw_level AS level ${from}`, params);
+  let zsms: any[] = [];
+  if (scope.kind === 'admin') {
+    const [z]: any = await pool.query(
+      "SELECT id, COALESCE(NULLIF(TRIM(full_name), ''), name) AS name FROM hierarchy_users WHERE role = 'ZSM' ORDER BY id ASC"
+    );
+    zsms = z;
+  }
+  const present = new Set(levels.map((l: any) => l.level));
+  return {
+    prizes: prizes.map((p: any) => ({ id: Number(p.id), name: String(p.name), tier: Number(p.tier || 0) })),
+    locations: locations.map((l: any) => ({ id: Number(l.id), name: String(l.name || '') })),
+    shops: shops.map((s: any) => ({ id: Number(s.id), name: String(s.name || '') })),
+    draw_levels: DRAW_LEVELS.filter((l) => present.has(l)),
+    zsms: zsms.map((z: any) => ({ id: Number(z.id), name: String(z.name || '') })),
+  };
+}
+
+const EXPORT_MAX_ROWS = 50000;
+
+export async function exportWinnersWorkbook(
+  pool: any,
+  scope: WinnersScope,
+  filters: WinnersFilters,
+  options: { maskMobiles: boolean; title: string }
+): Promise<{ buffer: Buffer; filename: string; count: number }> {
+  const { from, params } = buildBase(scope, filters);
+  const [rows]: any = await pool.query(
+    `SELECT ${SELECT_COLUMNS} ${from} ORDER BY ${DECLARED_AT} DESC, w.id DESC LIMIT ?`,
+    [...params, EXPORT_MAX_ROWS]
+  );
+  const winners = rows.map((r: any) => mapRow(r, options.maskMobiles));
+  const sum = await summary(pool, from, params);
+
+  const wb = new ExcelJS.Workbook();
+  wb.creator = 'B.J. Dhanlakshmi Mahaevents';
+  wb.created = new Date();
+  const ws = wb.addWorksheet('Winners', { views: [{ state: 'frozen', ySplit: 4 }] });
+  ws.mergeCells('A1:J1');
+  ws.getCell('A1').value = options.title;
+  ws.getCell('A1').font = { size: 14, bold: true, color: { argb: 'FFFFFFFF' } };
+  ws.getCell('A1').fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0B1F3A' } };
+  ws.getCell('A1').alignment = { horizontal: 'center', vertical: 'middle' };
+  ws.getRow(1).height = 28;
+  ws.mergeCells('A2:J2');
+  const filterBits = [
+    `Generated: ${formatISTDateTime(new Date())}`,
+    `Winners: ${sum.total_winners}`,
+    filters.drawLevel ? `Level: ${levelLabel(filters.drawLevel)}` : '',
+    filters.dateFrom || filters.dateTo ? `Dates: ${filters.dateFrom || '…'} to ${filters.dateTo || '…'}` : '',
+    typeof filters.search === 'string' && filters.search.trim() ? `Search: "${filters.search.trim().slice(0, 100)}"` : '',
+    sum.prize_counts.length ? 'Prizes: ' + sum.prize_counts.map((p: any) => `${p.prize_name} ${p.count}`).join(', ') : '',
+  ].filter(Boolean);
+  ws.getCell('A2').value = filterBits.join('  |  ');
+  ws.getCell('A2').font = { size: 10, italic: true, color: { argb: 'FF475569' } };
+  ws.getCell('A2').alignment = { wrapText: true, vertical: 'middle' };
+  ws.getRow(2).height = 30;
+
+  const headers = ['#', 'Customer Name', 'Mobile', 'Loan Number', 'Coupon Code', 'Prize', 'Draw Level', 'Location', 'Shop', 'Declared (IST)'];
+  const head = ws.getRow(4);
+  headers.forEach((h, i) => {
+    const cell = head.getCell(i + 1);
+    cell.value = h;
+    cell.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1557B0' } };
+  });
+  winners.forEach((w: any, i: number) => {
+    ws.addRow([i + 1, w.customer_name, w.customer_mobile, w.loan_number, w.coupon_code, w.prize_name,
+      levelLabel(w.draw_level), w.location_name, w.shop_name, w.declared_at_ist]);
+  });
+  [6, 26, 14, 22, 16, 20, 12, 22, 26, 20].forEach((width, i) => { ws.getColumn(i + 1).width = width; });
+
+  const buffer = Buffer.from(await wb.xlsx.writeBuffer());
+  return { buffer, filename: `winners_${getTodayIST()}.xlsx`, count: winners.length };
+}

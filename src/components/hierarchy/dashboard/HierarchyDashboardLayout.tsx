@@ -13,8 +13,10 @@ import {
   Layers,
   GitFork,
   ShieldCheck,
-  ChevronRight
+  ChevronRight,
+  Trophy,
 } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
 import Badge, { StatusBadge } from '../../ui/Badge';
 import Button from '../../ui/Button';
 import { HierarchyCurrentUser, hierarchyLogout } from '../../../services/hierarchyPortalService';
@@ -42,6 +44,7 @@ export default function HierarchyDashboardLayout({ user, children }: HierarchyDa
   };
 
   const isBsm = user?.role === 'BSM';
+  const { t } = useTranslation();
 
   // Role-appropriate navigation items
   const navItems = [
@@ -74,6 +77,11 @@ export default function HierarchyDashboardLayout({ user, children }: HierarchyDa
       name: 'Coupons',
       path: '/hierarchy/coupons',
       icon: Ticket,
+    },
+    {
+      name: t('winnersExplorer.navWinners'),
+      path: '/hierarchy/winners',
+      icon: Trophy,
     },
     ...(!isBsm
       ? [

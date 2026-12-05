@@ -170,6 +170,8 @@ import {
   exportRetailerWinnersWorkbook
 } from "./src/server/retailerWinnersService";
 import { listRetailerIssuedCoupons } from "./src/server/retailerIssuedCouponsService";
+import { registerWinnersRoutes, handleAdminWinnersPaged } from "./src/server/winnersRoutes";
+import { authorizeShopCustomersAccess } from "./src/server/shopCustomersAccess";
 export { authenticateToken };
 import { setupHierarchyRoutes } from "./src/server/hierarchy/hierarchyRoutes";
 import { setupBsmRetailerReportRoutes } from "./src/server/reports/bsmRetailerReportRoutes";
@@ -5051,7 +5053,8 @@ WHERE status = 'Generated'
   );
 
 
-  app.get("/api/retailers/:id/customers", async (req, res) => {
+  // Login required: admin = any shop, hierarchy user = shops in their subtree, retailer = own shop only
+  app.get("/api/retailers/:id/customers", authorizeShopCustomersAccess(pool, (req) => parseInt(req.params.id, 10)), async (req, res) => {
     try {
       const retailerId = parseInt(req.params.id, 10);
       if (isNaN(retailerId) || retailerId <= 0) {
@@ -5088,7 +5091,7 @@ WHERE status = 'Generated'
   });
 
   // Defense-in-depth alias: GET /api/customers?retailer_id=<id>
-  app.get("/api/customers", async (req, res) => {
+  app.get("/api/customers", authorizeShopCustomersAccess(pool, (req) => parseInt(String(req.query.retailer_id ?? ''), 10)), async (req, res) => {
     try {
       const retailerId = parseInt(req.query.retailer_id as string, 10);
       if (isNaN(retailerId) || retailerId <= 0) {
@@ -10144,7 +10147,12 @@ WHERE r.id = ?
   });
 
 
+  // Hierarchy-portal winners + admin winners options / export (scope from the token only)
+  registerWinnersRoutes(app, pool);
+
   app.get("/api/admin/winners", authenticateToken, async (req, res) => {
+    // Paged, filtered list for the admin Winners page; without `page` the legacy full array is returned
+    if (req.query.page !== undefined) return handleAdminWinnersPaged(pool, req, res);
     try {
       const { draw_level, prize_id, search } = req.query as any;
 

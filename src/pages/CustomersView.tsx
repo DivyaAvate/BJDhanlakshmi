@@ -5,6 +5,7 @@ import React, { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Users, Store, Ticket, Calendar } from 'lucide-react';
 import { formatISTDate } from '../utils/timezone';
+import { getRetailerBearerToken } from '../components/retailer/RetailerListSearch';
 
 interface Customer {
   id: number;
@@ -53,7 +54,11 @@ export default function CustomersView() {
         return;
       }
 
-      const res = await fetch(`/api/retailers/${retailer.id}/customers`);
+      // Login required: the server only returns this retailer's own customers for their own token
+      const token = getRetailerBearerToken();
+      const res = await fetch(`/api/retailers/${retailer.id}/customers`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
       if (!res.ok) {
         const errJson = await res.json().catch(() => null);
         throw new Error(errJson?.error || `Failed to fetch customers (HTTP ${res.status})`);
