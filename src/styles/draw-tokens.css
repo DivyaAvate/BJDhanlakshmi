@@ -568,3 +568,21 @@
     animation: none;
   }
 }
+
+/* ── Prize video behind the winners (src/components/draw/PrizeVideoBackdrop.tsx) ──────────────
+   Cards turn to dark glass so the video shows around them while name / loan number / prize stay
+   clearly readable on top. */
+.dl-winners-on-video .dl-winner-card {
+  background: linear-gradient(160deg, rgba(10, 16, 30, 0.80) 0%, rgba(7, 11, 22, 0.86) 100%);
+  -webkit-backdrop-filter: blur(10px) saturate(1.1);
+  backdrop-filter: blur(10px) saturate(1.1);
+  border-color: var(--dl-line-strong);
+}
+.dl-winners-on-video .dl-panel {
+  background: linear-gradient(180deg, rgba(16, 26, 47, 0.78), rgba(11, 18, 34, 0.86));
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+}
+.dl-winners-on-video .dl-winner-name {
+  text-shadow: 0 2px 18px rgba(0, 0, 0, 0.85);
+}

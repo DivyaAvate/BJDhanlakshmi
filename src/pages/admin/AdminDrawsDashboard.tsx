@@ -47,6 +47,7 @@ import { levelLabel, levelPluralLabel } from '../../utils/levelLabels';
 import HierarchicalDrawWorkflow from './HierarchicalDrawWorkflow';
 import { AdminExcelExportButton } from '../../components/admin/AdminExcelExportButton';
 import { formatISTDateTime } from '../../utils/timezone';
+import { diamondDisplayName } from '../../utils/diamondName';
 
 export type DrawLevel = 'BSM' | 'ASM' | 'RSM' | 'ZSM';
 
@@ -139,6 +140,11 @@ export function AdminDrawsDashboard() {
     const p = Number(searchParams.get('zsmId'));
     return p > 0 ? p : 472;
   });
+  // "Diamond — Sandip Karale" (the id stays in tooltips only)
+  const selectedZsmEntry = zsmList.find((z) => z.id === selectedZsmId);
+  const selectedZsmLabel = selectedZsmEntry
+    ? selectedZsmEntry.display_label || diamondDisplayName(selectedZsmEntry.name, selectedZsmEntry.full_name)
+    : levelLabel('ZSM');
 
   // Draw Level state (synchronized with ?level= search param)
   const [selectedLevel, setSelectedLevel] = useState<DrawLevel>(() => {
@@ -980,7 +986,7 @@ export function AdminDrawsDashboard() {
       await exportToExcel({
         filename,
         sheetName: 'Data Issues',
-        title: `B.J. DHANLAKSHMI MAHAEVENTS — EXCLUDED DRAW DATA ISSUES (${levelLabel('ZSM', 'upper')} #${selectedZsmId})`,
+        title: `B.J. DHANLAKSHMI MAHAEVENTS — EXCLUDED DRAW DATA ISSUES (${selectedZsmLabel.toUpperCase()})`,
         subtitle: `Never drawn, never silently fixed. Total issues: ${dataIssuesList.length}`,
         columns: [
           { header: '#', width: 6, align: 'center' },
@@ -2304,12 +2310,7 @@ export function AdminDrawsDashboard() {
                   }}
                 >
                   {zsmList.map((z) => {
-                    const isD1 = z.id === 589 || z.is_diamond1 || z.name?.toLowerCase().includes('diamond1') || z.full_name?.toLowerCase().includes('praveen');
-                    const label = z.display_label || (isD1
-                      ? `${levelLabel('ZSM')}1 (Praveen Mishra)`
-                      : (z.id === 472 || z.full_name?.toLowerCase().includes('sandip'))
-                        ? `${levelLabel('ZSM')} (Sandip Karale)`
-                        : `${z.name} (${z.full_name || levelLabel('ZSM')})`);
+                    const label = z.display_label || diamondDisplayName(z.name, z.full_name);
                     return (
                       <option key={z.id} value={z.id}>
                         {label}
@@ -3060,7 +3061,7 @@ export function AdminDrawsDashboard() {
                   </button>
 
                   <div className="flex items-center gap-2 text-xs text-[#6b7280]">
-                    <span>{levelLabel('ZSM')}: <strong>{zsmList.find((z) => z.id === selectedZsmId)?.display_label || zsmList.find((z) => z.id === selectedZsmId)?.name || selectedZsmId}</strong></span>
+                    <span>{levelLabel('ZSM')}: <strong title={`ID ${selectedZsmId}`}>{selectedZsmLabel}</strong></span>
                     <span>•</span>
                     <span className="font-mono font-bold text-[#0f2040]">Location #{selectedLocationId}</span>
                   </div>
@@ -3496,8 +3497,8 @@ export function AdminDrawsDashboard() {
                           <div className="p-5 pb-3 border-b border-[#e4e7ee]">
                             <div className="flex items-start justify-between gap-2">
                               <div>
-                                <span className="text-[11px] font-mono text-[#6b7280] uppercase tracking-wider">
-                                  {selectedLevel === 'BSM' ? `Location #${scope.scope_id}` : `ID: ${scope.scope_id}`}
+                                <span className="text-[11px] font-mono text-[#6b7280] uppercase tracking-wider" title={`ID ${scope.scope_id}`}>
+                                  {selectedLevel === 'BSM' ? `Location #${scope.scope_id}` : selectedLevel === 'ZSM' ? levelLabel('ZSM') : `ID: ${scope.scope_id}`}
                                 </span>
                                 <h3 className="text-lg font-bold text-[#0f2040] mt-0.5 leading-snug">
                                   {scope.scope_name}
@@ -3667,7 +3668,7 @@ export function AdminDrawsDashboard() {
                         : `${levelLabel(selectedLevel)} Draw`}
                     </span>
                     <span className="text-xs text-[#6b7280] font-mono">
-                      {zsmList.find((z) => z.id === selectedZsmId)?.display_label || zsmList.find((z) => z.id === selectedZsmId)?.name || `${levelLabel('ZSM')} #${selectedZsmId}`}
+                      <span title={`ID ${selectedZsmId}`}>{selectedZsmLabel}</span>
                     </span>
                   </div>
 
@@ -3948,7 +3949,7 @@ export function AdminDrawsDashboard() {
                       Ineligibility Audit
                     </span>
                     <span className="text-xs text-[#6b7280] font-mono">
-                      {levelLabel(selectedLevel)} Level · {selectedZsmId ? `${levelLabel('ZSM')} #${selectedZsmId}` : ''}
+                      {levelLabel(selectedLevel)} Level · {selectedZsmId ? selectedZsmLabel : ''}
                     </span>
                   </div>
                   <h3 className="text-xl sm:text-2xl font-black text-[#0f2040] mt-1.5">
@@ -4047,9 +4048,11 @@ export function AdminDrawsDashboard() {
                         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                           <div>
                             <div className="flex items-center gap-2">
-                              <span className="text-[11px] font-mono font-bold text-[#6b7280]">
-                                #{scope.scope_id}
-                              </span>
+                              {selectedLevel !== 'ZSM' && (
+                                <span className="text-[11px] font-mono font-bold text-[#6b7280]">
+                                  #{scope.scope_id}
+                                </span>
+                              )}
                               <h4 className="text-base font-bold text-[#0f2040]">
                                 {scope.scope_name}
                               </h4>
@@ -4200,7 +4203,7 @@ export function AdminDrawsDashboard() {
                     Sandbox Testing Tool
                   </span>
                   <span className="text-xs text-[#6b7280] font-mono">
-                    {levelLabel(selectedLevel)} Level · {levelLabel('ZSM')} #{selectedZsmId}
+                    {levelLabel(selectedLevel)} Level · <span title={`ID ${selectedZsmId}`}>{selectedZsmLabel}</span>
                   </span>
                 </div>
                 <h3 className="text-2xl font-black text-[#0f2040] mt-1.5 flex items-center gap-2">
@@ -4444,7 +4447,7 @@ export function AdminDrawsDashboard() {
               <div className="p-5 border-b border-[#e4e7ee] flex items-center justify-between bg-amber-50/70">
                 <div>
                   <h3 className="text-lg font-black text-amber-950">
-                    Unmapped Retailers Excluded from Draw Eligibility ({levelLabel('ZSM')} #{selectedZsmId})
+                    Unmapped Retailers Excluded from Draw Eligibility (<span title={`ID ${selectedZsmId}`}>{selectedZsmLabel}</span>)
                   </h3>
                   <p className="text-xs text-amber-800 mt-0.5">
                     Paid retailers with assigned customer coupons that fail the unified {levelLabel('BSM')} / location hierarchy rule.
@@ -4517,7 +4520,7 @@ export function AdminDrawsDashboard() {
               <div className="p-5 border-b border-[#e4e7ee] flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-red-50/70">
                 <div>
                   <h3 className="text-lg font-black text-red-950">
-                    Draw Data Issues — Excluded Loans ({levelLabel('ZSM')} #{selectedZsmId})
+                    Draw Data Issues — Excluded Loans (<span title={`ID ${selectedZsmId}`}>{selectedZsmLabel}</span>)
                   </h3>
                   <p className="text-xs text-red-800 mt-0.5">
                     Loans with missing numbers, non-matching formats, or conflicting customer/retailer/branch mappings are excluded from every draw and never silently fixed.

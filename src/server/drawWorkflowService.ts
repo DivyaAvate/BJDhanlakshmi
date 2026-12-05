@@ -3,6 +3,7 @@ import { Pool } from 'mysql2/promise';
 import jwt from 'jsonwebtoken';
 import { JWT_SECRET } from './authMiddleware';
 import { levelLabel } from '../utils/levelLabels';
+import { diamondDisplayName } from '../utils/diamondName';
 import {
   getDrawScopes,
   getUnmappedRetailers,
@@ -162,7 +163,7 @@ export async function getWorkflowStatus(
   const perZsm = await Promise.all(
     zsms.map(async (z) => {
       const zsmId = Number(z.id);
-      const zsmName = String(z.name || z.full_name || `${levelLabel('ZSM')} ${zsmId}`);
+      const zsmName = diamondDisplayName(z.name, z.full_name);
       if (options.source === 'snapshot') {
         const s = await loadWorkflowScopesFromSnapshot(pool, zsmId);
         if (s.timings && (s.timings.snapshot_load_ms > 0 || s.timings.total_ms > 1000)) {

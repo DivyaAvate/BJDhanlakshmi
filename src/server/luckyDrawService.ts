@@ -52,8 +52,51 @@ import {
   splitZsmBreakdown,
   subDrawScopeName,
   subDrawWhere,
+  isMainDrawDone,
+  type DiamondMainProgress,
+  diamondBatchDisplayName,
 } from './zsmSubDraw';
 import { isLevelOrderEnforced } from './drawLevelOrder';
+import { diamondDisplayName } from '../utils/diamondName';
+
+// ---------------------------------------------------------------- Diamond order (always on)
+
+let diamondCampaignZsmIdsForTests: number[] | null = null;
+/**
+ * Tests only (isolated fixture Diamonds): which Diamonds count for the Thar gate. Production never
+ * calls this: every active Diamond counts.
+ */
+export function setDiamondCampaignZsmIdsForTests(ids: number[] | null): void {
+  diamondCampaignZsmIdsForTests = ids && ids.length ? ids.map(Number) : null;
+}
+
+/**
+ * Campaign-wide progress of the Diamond MAIN (116-prize) draws: how many active Diamonds (with a
+ * Diamond rule) have their MAIN draw fully completed. A separate draw (the Thar) of any Diamond opens
+ * only when done === total. Reverted MAIN batches do not count, so a revert locks the Thar again.
+ */
+export async function loadDiamondMainProgress(db: Pool | PoolConnection): Promise<DiamondMainProgress> {
+  if (!(await hasSubDrawColumn(db))) return { done: 0, total: 0 };
+  const [zsms]: any = await db.query("SELECT id FROM hierarchy_users WHERE role = 'ZSM' AND status = 'Active' ORDER BY id");
+  let ids: number[] = (zsms || []).map((z: any) => Number(z.id));
+  if (diamondCampaignZsmIdsForTests) ids = ids.filter((id) => diamondCampaignZsmIdsForTests!.includes(id));
+  let done = 0;
+  let total = 0;
+  for (const id of ids) {
+    const rule = (await getZsmDrawRules(db as any, id, 'ZSM'))[0];
+    const plans = rule ? splitZsmBreakdown(rule.gift_breakdown) : [];
+    if (!plans.length) continue;
+    total++;
+    if (isMainDrawDone(resolveSubDrawStates(plans, await loadZsmBatchesWithSubDraw(db, id)))) done++;
+  }
+  return { done, total };
+}
+
+/** "Diamond — Sandip Karale" for a Diamond id (falls back to the level name, never "#id"). */
+export async function loadDiamondName(db: Pool | PoolConnection, zsmId: number): Promise<string> {
+  const [[z]]: any = await db.query('SELECT name, full_name FROM hierarchy_users WHERE id = ?', [zsmId]);
+  return z ? diamondDisplayName(z.name, z.full_name) : levelLabel('ZSM');
+}
 
 export {
   verifyTestEnvironmentSafety,
@@ -1023,7 +1066,7 @@ export async function validateScopeBelongsToZsm(
         error: `Scope ID #${scopeId} does not match selected ${levelLabel('ZSM')} ID #${zsmId}`
       };
     }
-    return { valid: true, scopeName: `${zsm.name} (${zsm.full_name || levelLabel('ZSM')})` };
+    return { valid: true, scopeName: diamondDisplayName(zsm.name, zsm.full_name) };
   }
 
   return { valid: false, scopeName: '', error: `Unknown draw level: ${levelLabel(drawLevel)}` };
@@ -2173,6 +2216,7 @@ export async function assembleDrawScopes(
   const subPlans = drawLevel === 'ZSM' && levelRule ? splitZsmBreakdown(levelRule.gift_breakdown) : [];
   if (subPlans.length > 1 && (await hasSubDrawColumn(pool))) {
     const states = resolveSubDrawStates(subPlans, await loadZsmBatchesWithSubDraw(pool, zsmId));
+    const mainProgress = await loadDiamondMainProgress(pool);
     return (scopeUsers || []).flatMap((u: any) =>
       subPlans.map((plan) => {
         const st = states.get(plan.key)!;
@@ -2181,8 +2225,8 @@ export async function assembleDrawScopes(
           gifts: plan.gifts,
           activeBatch: st.active,
           completedBatch: st.active ? null : st.completed,
-          orderLock: separateDrawLockReason(zsmId, plan, subPlans, states),
-          scopeName: subDrawScopeName(zsmId, plan),
+          orderLock: separateDrawLockReason(plan, subPlans, mainProgress),
+          scopeName: subDrawScopeName(diamondDisplayName(u.scope_name, u.full_name), plan),
           subDraw: plan.key,
         });
       })
@@ -2199,7 +2243,7 @@ export async function assembleDrawScopes(
       activeBatch,
       completedBatch,
       orderLock: null,
-      scopeName: null,
+      scopeName: drawLevel === 'ZSM' ? diamondDisplayName(u.scope_name, u.full_name) : null,
       subDraw: MAIN_SUB_DRAW,
     });
   });
@@ -2379,12 +2423,12 @@ export async function previewDrawScope(
   let subStates: ReturnType<typeof resolveSubDrawStates> | null = null;
   if (isSplit) {
     subStates = resolveSubDrawStates(subPlans, await loadZsmBatchesWithSubDraw(pool, zsmId));
-    if (subPlan) scopeName = subDrawScopeName(zsmId, subPlan);
+    if (subPlan) scopeName = subDrawScopeName(validation.scopeName, subPlan);
     if (!subPlan) {
       isLocked = true;
       lockReason = `Unknown ${levelLabel('ZSM')} draw "${subDraw}".`;
     } else if (!isLocked) {
-      const orderLock = separateDrawLockReason(zsmId, subPlan, subPlans, subStates);
+      const orderLock = separateDrawLockReason(subPlan, subPlans, await loadDiamondMainProgress(pool));
       if (orderLock) {
         isLocked = true;
         lockReason = orderLock;
@@ -2532,6 +2576,7 @@ export async function previewDrawScope(
   const previewResult: any = {
     draw_level: drawLevel,
     zsm_id: zsmId,
+    zsm_name: drawLevel === 'ZSM' ? validation.scopeName : await loadDiamondName(pool, zsmId),
     scope_id: scopeId,
     scope_name: scopeName,
     issued_coupons: issuedCoupons,
@@ -2732,6 +2777,15 @@ async function executePoolSelectionAndInsert(
   const subCol = await hasSubDrawColumn(connection);
   const subColSql = subCol ? ', sub_draw' : '';
   const subValSql = subCol ? ', ?' : '';
+
+  // Diamond order (always on): a separate draw (the Thar) only after EVERY Diamond's MAIN draw is
+  // completed. Re-checked here, under the global draw lock, inside the transaction.
+  if (drawLevel === 'ZSM' && subDraw !== MAIN_SUB_DRAW && subCol) {
+    const plans = splitZsmBreakdown(preview?.rule?.gift_breakdown || []);
+    const plan = plans.find((p) => p.key === subDraw);
+    const lock = plan ? separateDrawLockReason(plan, plans, await loadDiamondMainProgress(connection)) : null;
+    if (lock) throw new Error(lock);
+  }
   const subVal = subCol ? [subDraw] : [];
 
   const [[zsmInfo]]: any = await connection.query(
@@ -3049,7 +3103,7 @@ export async function createDrawBatch(
           recovered: true,
           batch_id: existing.batch_id,
           sub_draw: subDraw,
-          scope_name: existing.scope_name,
+          scope_name: drawLevel === 'ZSM' ? diamondBatchDisplayName(existing.scope_name, validation.scopeName) : existing.scope_name,
           total_winners_count: existing.total_winners_count,
           revealed_winners_count: existing.revealed_winners_count,
           current_reveal_index: existing.revealed_winners_count,
@@ -3263,7 +3317,7 @@ export async function executeCompleteDrawBatch(
         sub_draw: subDraw,
         draw_level: drawLevel,
         scope_id: scopeId,
-        scope_name: existing.scope_name || validation.scopeName,
+        scope_name: drawLevel === 'ZSM' ? diamondBatchDisplayName(existing.scope_name, validation.scopeName) : existing.scope_name || validation.scopeName,
         total_winners_count: allWinners.length,
         revealed_winners_count: allWinners.length,
         winners: allWinners,
@@ -3312,7 +3366,7 @@ export async function executeCompleteDrawBatch(
         sub_draw: subDraw,
         draw_level: drawLevel,
         scope_id: scopeId,
-        scope_name: existing.scope_name || validation.scopeName,
+        scope_name: drawLevel === 'ZSM' ? diamondBatchDisplayName(existing.scope_name, validation.scopeName) : existing.scope_name || validation.scopeName,
         total_winners_count: allWinners.length,
         revealed_winners_count: allWinners.length,
         winners: allWinners,
@@ -3772,6 +3826,7 @@ export async function getActiveBatch(
 
   return {
     ...batch,
+    scope_name: drawLevel === 'ZSM' ? diamondBatchDisplayName(batch.scope_name, validation.scopeName) : batch.scope_name,
     total_winners_count: Number(batch.total_winners_count),
     revealed_winners_count: Number(batch.revealed_winners_count),
     current_winner: nextWinner || null,
@@ -3947,11 +4002,8 @@ export async function getActiveZsms(
   );
   return (rows || []).map((r: any) => {
     const isD1 = Number(r.id) === 589 || String(r.full_name || '').toLowerCase().includes('praveen');
-    const display_label = isD1
-      ? `${levelLabel('ZSM')}1 (Praveen Mishra)`
-      : (Number(r.id) === 472 || String(r.full_name || '').toLowerCase().includes('sandip'))
-      ? `${levelLabel('ZSM')} (Sandip Karale)`
-      : `${r.name} (${r.full_name || levelLabel('ZSM')})`;
+    // "Diamond — Sandip Karale" / "Diamond1 — Praveen Mishra" (from hierarchy_users, never "#id")
+    const display_label = diamondDisplayName(r.name, r.full_name);
     return {
       id: r.id,
       name: r.name,
@@ -4549,7 +4601,7 @@ export async function getScopePrizes(
     'SELECT name, full_name FROM hierarchy_users WHERE id = ?',
     [zsmId]
   );
-  let scopeName = zsmUser ? `${zsmUser.name} (${zsmUser.full_name || levelLabel('ZSM')})` : `${levelLabel('ZSM')} #${zsmId}`;
+  let scopeName = zsmUser ? diamondDisplayName(zsmUser.name, zsmUser.full_name) : levelLabel('ZSM');
 
   // Diamond split into separate draws (e.g. 116 prizes + Thar): this draw's gifts and batches only
   const zsmSubDraw = normalizeSubDraw('ZSM', subDrawRaw);
@@ -4560,8 +4612,8 @@ export async function getScopePrizes(
   let zsmStates: ReturnType<typeof resolveSubDrawStates> | null = null;
   if (zsmPlan) {
     zsmStates = resolveSubDrawStates(zsmPlans, await loadZsmBatchesWithSubDraw(pool, zsmId));
-    zsmOrderLock = separateDrawLockReason(zsmId, zsmPlan, zsmPlans, zsmStates);
-    scopeName = subDrawScopeName(zsmId, zsmPlan);
+    zsmOrderLock = separateDrawLockReason(zsmPlan, zsmPlans, await loadDiamondMainProgress(pool));
+    scopeName = subDrawScopeName(scopeName, zsmPlan);
   }
   const zsmSubFilter = subDrawWhere(zsmSubCol, 'ZSM', zsmSubDraw);
 

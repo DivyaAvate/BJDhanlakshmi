@@ -27,6 +27,8 @@ import { getSpinDurationMs } from '../utils/spinDuration';
 import { estimateClockOffsetMs, computeSpinTiming } from '../utils/spinSync';
 import { acknowledgeBatch, isBatchAcknowledged } from '../utils/acknowledgedBatches';
 import GoldenAmbientParticles from '../components/draw/GoldenAmbientParticles';
+import PrizeVideoBackdrop from '../components/draw/PrizeVideoBackdrop';
+import { prizeVideoFor } from '../utils/prizeVideos';
 import '../styles/draw-tokens.css';
 import { maskMobile } from '../utils/maskMobile';
 import {
@@ -843,6 +845,19 @@ export default function LiveScreen() {
     };
   }, [wheelData, currentWinners, currentPrize]);
 
+  // Prize video of the winner (Thar / Alto / Honda Activa, src/utils/prizeVideos.ts). Known from the
+  // spin start (the landing winner comes with the spin), so it loads hidden during the spin and plays
+  // behind the winner spotlight at the reveal. The raw prize name is used: the spotlight's display
+  // fallback ('Mahindra Thar 4×4') must not pick a video.
+  const prizeVideoSrc = useMemo(() => {
+    const raw: any = (currentWinners && currentWinners.length > 0) ? currentWinners[0] : (wheelData?.winner || null);
+    return prizeVideoFor(
+      raw?.prize_name || raw?.prizeName || raw?.prize || currentPrize?.name,
+      raw?.prize_id ?? raw?.prizeId ?? currentPrize?.id
+    );
+  }, [wheelData, currentWinners, currentPrize]);
+  const prizeVideoActive = Boolean(isBatchCompleted && spotlightWinner && prizeVideoSrc);
+
   const candidateLoanNumbers = useMemo(() => {
     return displaySegments
       .map((s) => s.loanNumber)
@@ -1151,12 +1166,19 @@ export default function LiveScreen() {
 
           {/* RIGHT: DYNAMIC STAGE PRESENTATION (Prize Showcase OR Winner Announcement) */}
           <div ref={liveInfoBoxRef} className="flex-1 min-w-0 min-h-0 self-stretch flex flex-col items-center justify-center text-center relative px-2 sm:px-4 py-1">
+            {/* Prize video behind the winner spotlight (loads hidden from the spin start) */}
+            <PrizeVideoBackdrop
+              src={isSpinning || isBatchCompleted ? prizeVideoSrc : null}
+              active={prizeVideoActive}
+              className="absolute inset-0 rounded-2xl z-0"
+              dim={0.5}
+            />
             {/* Ambient Radial Spotlight */}
             <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[540px] h-[360px] bg-[radial-gradient(ellipse_at_center,_rgba(212,175,55,0.14)_0%,_rgba(36,51,84,0.35)_45%,_transparent_75%)] blur-2xl pointer-events-none" />
 
             <div
               ref={liveInfoRef}
-              className="w-full flex flex-col items-center justify-center z-10"
+              className="relative w-full flex flex-col items-center justify-center z-10"
               style={liveInfoScale < 1 ? { transform: `scale(${liveInfoScale})`, transformOrigin: 'center center' } : undefined}
             >
             {/* If Winner is Landed & Announced: GLORIOUS WINNER SPOTLIGHT */}

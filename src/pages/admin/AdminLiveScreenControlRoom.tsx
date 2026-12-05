@@ -764,9 +764,9 @@ export default function AdminLiveScreenControlRoom() {
             <span className="font-semibold text-white truncate max-w-[200px]" title={scopePreview?.scope_name}>
               {scopePreview?.scope_name || `Scope #${paramScopeId || 'All'}`}
             </span>
-            {scopePreview?.zsm_id && (
+            {scopePreview?.zsm_id && paramDrawLevel !== 'ZSM' && (
               <span className="text-white/60 text-[11px]">
-                {levelLabel('ZSM')} #{scopePreview.zsm_id}
+                <span title={`ID ${scopePreview.zsm_id}`}>{scopePreview.zsm_name || levelLabel('ZSM')}</span>
               </span>
             )}
           </div>

@@ -28,6 +28,8 @@ import { estimateClockOffsetMs, computeSpinTiming } from '../../utils/spinSync';
 import { acknowledgeBatch, isBatchAcknowledged } from '../../utils/acknowledgedBatches';
 import '../../styles/draw-tokens.css';
 import Confetti from '../../components/draw/Confetti';
+import PrizeVideoBackdrop from '../../components/draw/PrizeVideoBackdrop';
+import { firstVideoWinner, prizeVideoFor } from '../../utils/prizeVideos';
 import { levelLabel, levelPluralLabel } from '../../utils/levelLabels';
 import { isJwtExpired, DRAW_OPERATOR_SESSION_KEYS } from '../../utils/authSession';
 
@@ -433,6 +435,27 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
     activeBatch?.revealedWinners?.[0]?.prize_name ||
     prizesList[0]?.name ||
     (activeLevel === 'ASM' ? 'Honda Activa' : activeLevel === 'RSM' ? 'Maruti Alto Car' : 'Lucky Draw Prize');
+
+  // Prize video (Thar / Alto / Honda Activa, src/utils/prizeVideos.ts): loaded hidden from the spin
+  // start, so it is ready at the reveal; shown behind the winners on the winners screen.
+  const winnersVideo = firstVideoWinner(activeBatch?.revealedWinners);
+  const spinVideoSrc = prizeVideoFor(
+    activeBatch?.currentWinner?.prize_name || activePrizeName,
+    activeBatch?.currentWinner?.prize_id
+  );
+  const [preloadVideo, setPreloadVideo] = useState<{ batchId: string; src: string } | null>(null);
+  useEffect(() => {
+    if (isWheelSpinPhase && spinVideoSrc && activeBatch?.batchId) {
+      setPreloadVideo((prev) =>
+        prev?.batchId === activeBatch.batchId && prev.src === spinVideoSrc ? prev : { batchId: activeBatch.batchId, src: spinVideoSrc }
+      );
+    }
+  }, [isWheelSpinPhase, spinVideoSrc, activeBatch?.batchId]);
+  const winnersScreenShowing = stage === 'WINNERS_SCREEN' && Boolean(activeBatch?.isCompleted);
+  const prizeVideoActive = winnersScreenShowing && Boolean(winnersVideo);
+  const prizeVideoSrc =
+    (winnersScreenShowing ? winnersVideo?.src : null) ||
+    (preloadVideo && preloadVideo.batchId === activeBatch?.batchId ? preloadVideo.src : null);
 
   const isTharPrize = [
     activePrizeName,
@@ -1710,6 +1733,9 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
     >
       {showConfetti && <Confetti />}
 
+      {/* Prize video behind the winners (hidden while it preloads during the spin) */}
+      <PrizeVideoBackdrop src={prizeVideoSrc} active={prizeVideoActive} className="absolute inset-0 -z-10" dim={0.4} />
+
       {/* Non-blocking autoplay unlock button (if browser blocks sound on a following device) */}
       {audioBlocked && (
         <button
@@ -1801,7 +1827,8 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
       {stage === 'WINNERS_SCREEN' && activeBatch?.isCompleted ? (
         <div
           id="fullscreen-winners-page"
-          className="dl-screen-content min-h-0 flex flex-col"
+          className={`dl-screen-content min-h-0 flex flex-col${prizeVideoActive ? ' dl-winners-on-video' : ''}`}
+          data-prize-video={prizeVideoActive ? winnersVideo?.src : undefined}
         >
           {/* Celebration Header */}
           <div className="shrink-0 px-6 lg:px-12 pt-5 pb-4 flex flex-col sm:flex-row items-center justify-between gap-5 border-b" style={{ borderColor: 'var(--dl-line)' }}>
@@ -2259,10 +2286,13 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                         {dropdownItems.map((item) => {
                           const id = getIdForLevelItem(item, activeLevel);
                           const name = getNameForLevelItem(item, activeLevel);
-                          const zsmTag = item.zsm_name ? ` — ${levelLabel('ZSM')}: ${item.zsm_name}` : '';
+                          // Diamond name ("Diamond — Sandip Karale"); Diamond items already carry it in their own name
+                          const zsmTag = item.zsm_name && activeLevel !== 'ZSM' ? ` — ${item.zsm_name}` : '';
                           const bsmTag = activeLevel === 'BSM' && item.bsm_name ? ` — ${levelLabel('BSM')}: ${item.bsm_name}` : '';
                           const allocTag = !item.is_completed && item.allocation_missing ? ' — allocation missing' : '';
-                          const lockTag = !item.is_completed && item.is_locked ? ' — locked until the main draw is completed' : '';
+                          const lockTag = !item.is_completed && item.is_locked
+                            ? ` — 🔒 ${item.lock_reason || 'Locked'}`
+                            : '';
                           const prog = item.is_completed
                             ? ` — Completed (${item.total_gifts} Gifts)`
                             : item.active_batch
@@ -2298,6 +2328,17 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                             <span className="dl-eyebrow">Total Gifts</span>
                           </div>
                         </div>
+
+                        {!selectedItem.is_completed && selectedItem.is_locked && (
+                          <div
+                            data-testid="selected-draw-locked"
+                            className="flex items-start gap-2 rounded-lg px-3 py-2 font-semibold"
+                            style={{ fontSize: 'var(--dl-fs-sm)', color: 'var(--dl-gold-200)', border: '1px solid var(--dl-line-strong)', background: 'rgba(212,175,55,0.10)' }}
+                          >
+                            <Lock className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                            <span>{selectedItem.lock_reason || 'Locked'}</span>
+                          </div>
+                        )}
 
                         {popupPrizesPreview.length > 0 && (
                           <div className="space-y-3 pt-4 border-t dl-divider">

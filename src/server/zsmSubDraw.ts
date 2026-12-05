@@ -5,9 +5,10 @@
  * gift_breakdown that carries `"separate_draw": "<KEY>"` (e.g. the Thar: "THAR") is drawn in its
  * own draw with its own spin and winners screen. Every other gift stays in the MAIN draw.
  *
- *   - With DRAW_ENFORCE_LEVEL_ORDER=true the MAIN draw runs first and a separate draw unlocks only
- *     after the MAIN draw of the same Diamond is COMPLETED. With the flag false (default) the draws
- *     are independent: either can go first (one-win rule: earlier winners are excluded either way).
+ *   - Diamond order is ALWAYS on (independent of DRAW_ENFORCE_LEVEL_ORDER): first the MAIN
+ *     (116-prize) draws of every active Diamond, in any order between them; a separate draw (the
+ *     Thar) of ANY Diamond unlocks only when ALL Diamonds' MAIN draws are completed. Reverting a MAIN
+ *     draw locks the separate draws that have not been drawn yet again (computed from the batches).
  *   - draw_batches.sub_draw ('MAIN' default) identifies the draw of a batch. Without that column
  *     (migration 20261204_001 not applied) or without any marker, everything behaves exactly as
  *     before: one Diamond draw with every gift.
@@ -15,7 +16,6 @@
  */
 import type { Pool, PoolConnection } from 'mysql2/promise';
 import { levelLabel } from '../utils/levelLabels';
-import { isLevelOrderEnforced } from './drawLevelOrder';
 
 export const MAIN_SUB_DRAW = 'MAIN';
 
@@ -73,13 +73,33 @@ export function splitZsmBreakdown(breakdown: any[] | null | undefined): SubDrawP
 export const isSplitBreakdown = (breakdown: any[] | null | undefined): boolean =>
   splitZsmBreakdown(breakdown).length > 1;
 
-/** Display name of one Diamond draw, e.g. "Diamond #472: 116 prizes" / "Diamond #472: Thar (grand prize)". */
-export function subDrawScopeName(zsmId: number, plan: SubDrawPlan): string {
-  const head = `${levelLabel('ZSM')} #${zsmId}`;
+/**
+ * Display name of one Diamond draw, e.g. "Diamond — Sandip Karale: 116 prizes" /
+ * "Diamond — Sandip Karale: Thar (grand prize)". `diamondName` = diamondDisplayName() of the Diamond.
+ */
+export function subDrawScopeName(diamondName: string, plan: SubDrawPlan): string {
+  const head = String(diamondName || '').trim() || levelLabel('ZSM');
   if (plan.key === MAIN_SUB_DRAW) return `${head}: ${plan.total} prize${plan.total === 1 ? '' : 's'}`;
   const names = Array.from(new Set(plan.gifts.map((g) => String(g.name || 'Prize'))));
   if (plan.total === 1) return `${head}: ${names[0]} (grand prize)`;
   return `${head}: ${names.join(' + ')} (${plan.total} prizes)`;
+}
+
+/**
+ * Visible name of a stored Diamond batch. Batches keep the scope name they were created with; older
+ * ones read "Diamond #472: 116 prizes" or "Diamond (Sandip karale)". Shown with the Diamond's name
+ * instead, keeping the sub-draw part ("…: 116 prizes"). New batches already carry the new name.
+ */
+export function diamondBatchDisplayName(stored: unknown, diamondName: string): string {
+  const s = String(stored ?? '').trim();
+  const name = String(diamondName || '').trim();
+  if (!name) return s;
+  if (!s) return name;
+  if (s.startsWith(name)) return s;
+  const colon = s.indexOf(':');
+  const head = colon >= 0 ? s.slice(0, colon) : s;
+  if (/#\s*\d+/.test(head) || /\(.*\)/.test(head)) return colon >= 0 ? `${name}${s.slice(colon)}` : name;
+  return s;
 }
 
 // ---------------------------------------------------------------- draw_batches.sub_draw column
@@ -182,20 +202,34 @@ export function isMainDrawDone(states: Map<string, SubDrawState>): boolean {
   return Boolean(main && !main.active && isDone(main.completed));
 }
 
-/** Lock reason of a separate draw while its MAIN draw is not completed (null when unlocked or MAIN). */
+/** Campaign-wide progress of the Diamond MAIN (116-prize) draws: completed / Diamonds that have one. */
+export interface DiamondMainProgress {
+  done: number;
+  total: number;
+}
+
+/** "THAR" -> "Thar" */
+const subDrawLabel = (key: string) => key.charAt(0).toUpperCase() + key.slice(1).toLowerCase();
+
+/**
+ * Lock reason of a separate Diamond draw (the Thar): locked until EVERY Diamond's MAIN draw is
+ * completed. Always on (no DRAW_ENFORCE_LEVEL_ORDER). Null for MAIN draws and once all are done.
+ * e.g. "Thar draws open after both Diamond 116-prize draws are complete (1/2)".
+ */
 export function separateDrawLockReason(
-  zsmId: number,
   plan: SubDrawPlan,
   plans: SubDrawPlan[],
-  states: Map<string, SubDrawState>
+  progress: DiamondMainProgress
 ): string | null {
   if (plan.key === MAIN_SUB_DRAW) return null;
-  // DRAW_ENFORCE_LEVEL_ORDER=false (default): the 116-prize draw and the Thar draw are independent
-  if (!isLevelOrderEnforced()) return null;
-  if (isMainDrawDone(states)) return null;
+  if (progress.total <= 0 || progress.done >= progress.total) return null;
   const main = plans.find((p) => p.key === MAIN_SUB_DRAW);
-  const name = subDrawScopeName(zsmId, plan).replace(/^.*?:\s*/, '');
-  return `${name} is locked: complete the ${main ? `${main.total}-prize ` : ''}draw of ${levelLabel('ZSM')} #${zsmId} first.`;
+  const prizes = main ? `${main.total}-prize ` : '';
+  const which =
+    progress.total === 1
+      ? `the ${levelLabel('ZSM')} ${prizes}draw is`
+      : `${progress.total === 2 ? 'both' : `all ${progress.total}`} ${levelLabel('ZSM')} ${prizes}draws are`;
+  return `${subDrawLabel(plan.key)} draws open after ${which} complete (${progress.done}/${progress.total})`;
 }
 
 /** One Diamond's ZSM batches (IN_PROGRESS/COMPLETED, newest first) with their sub_draw. */

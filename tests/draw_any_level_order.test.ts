@@ -1,20 +1,23 @@
 /**
- * DRAW_ENFORCE_LEVEL_ORDER=false (the default): no level order.
+ * DRAW_ENFORCE_LEVEL_ORDER=false (the default): no level order between Silver / Gold / Platinum /
+ * Diamond. The Diamond order (both Diamonds' 116-prize draws, then the Thars) is ALWAYS on and is
+ * covered in depth by tests/diamond_two_draws.test.ts.
  *
- * Part A (pure): with the flag false nothing is order-locked (campaign levels, the Thar); with the
- *   flag true the old campaign rule and the Thar-after-116 rule apply exactly as before.
- * Part B (source): the flag is read in assertLevelUnlocked / campaignLevelLockReason /
- *   separateDrawLockReason, the workflow status reports it, the operator screen opens any level,
- *   both .env examples list it (default false).
+ * Part A (pure): with the flag false no campaign level is order-locked; with the flag true the old
+ *   campaign rule applies as before; the Thar lock is the same with the flag on or off.
+ * Part B (source): the flag is read in assertLevelUnlocked / campaignLevelLockReason (NOT in the
+ *   Thar lock), the workflow status reports it, the operator screen opens any level, both .env
+ *   examples list it (default false).
  * Part C (dhanlakshmi_local_test; rows tagged ZZT<run>, removed in finally), flag false, two Diamonds,
  *   ZERO Silver draws done:
- *   - a Gold draw, a Platinum draw (via the workflow execute-draw path) and both Diamond draws
- *     (the Thar FIRST, then the 116-prize draw) all succeed;
+ *   - a Gold draw, a Platinum draw (via the workflow execute-draw path) and the Diamond draws
+ *     (both 116-prize draws, then a Thar; the Thar is refused before) all succeed;
  *   - one win per customer across levels: no customer wins twice, and the Gold winner is left out of
  *     the later Silver pool of their location;
  *   - each scope only once (a second call returns the same batch), each Diamond uses only its own
  *     stock, a missing allocation still blocks that one draw, proofs verify MATCH;
  *   - revert order follows the actual draw order (the later Diamond draw must be reverted first).
+ *   The Thar order counts the two fixture Diamonds only (setDiamondCampaignZsmIdsForTests).
  *
  * Run: npx tsx tests/draw_any_level_order.test.ts
  */
@@ -29,6 +32,7 @@ import {
   previewDrawScope,
   revertDrawBatch,
   verifyDrawBatchProof,
+  setDiamondCampaignZsmIdsForTests,
 } from '../src/server/luckyDrawService';
 import { executeWorkflowDraw } from '../src/server/drawWorkflowService';
 import { splitZsmBreakdown, resolveSubDrawStates, separateDrawLockReason, hasSubDrawColumn, resetSubDrawColumnCache } from '../src/server/zsmSubDraw';
@@ -58,12 +62,13 @@ function partA() {
   setFlag('false');
   check(['ASM', 'RSM', 'ZSM'].every((l) => campaignLevelLockReason(l as any, { BSM: pending, ASM: pending, RSM: pending }) === null),
     'flag false: Gold / Platinum / Diamond never locked, even with every Silver pending');
-  check(separateDrawLockReason(472, plans[1], plans, nothingDrawn) === null, 'flag false: the Thar is not locked behind the 116-prize draw');
+  const tharMsg = 'Thar draws open after both Diamond 116-prize draws are complete (0/2)';
+  check(separateDrawLockReason(plans[1], plans, { done: 0, total: 2 }) === tharMsg && nothingDrawn.size > 0, 'flag false: the Thar is STILL locked (Diamond order is always on)');
 
   setFlag('true');
   check(/Gold locked: 5 Silver locations pending/.test(String(campaignLevelLockReason('ASM', { BSM: pending }))), 'flag true: campaign rule as before',
     String(campaignLevelLockReason('ASM', { BSM: pending })));
-  check(/Thar \(grand prize\) is locked: complete the 116-prize draw/.test(String(separateDrawLockReason(472, plans[1], plans, nothingDrawn))), 'flag true: Thar after the 116-prize draw');
+  check(separateDrawLockReason(plans[1], plans, { done: 0, total: 2 }) === tharMsg, 'flag true: the same Thar lock');
   setFlag('TRUE ');
   check(isLevelOrderEnforced(), 'flag value is case / space tolerant');
   setFlag('false');
@@ -77,7 +82,7 @@ function partB() {
   check(/if \(!isLevelOrderEnforced\(\)\) return null;\s*\n\s*const targetIdx = LEVEL_ORDER\.indexOf\(target\);/.test(svc), 'campaignLevelLockReason returns null when the flag is false');
   check((svc.match(/await assertLevelUnlocked\(pool, drawLevel, zsmId, conflicts/g) || []).length === 2, 'createDrawBatch + executeCompleteDrawBatch still call the gate');
   check(/await assertLevelUnlocked\(pool, drawLevel, zsmId\);/.test(read('src/server/drawWorkflowService.ts')), 'workflow execute-draw still calls the gate');
-  check(/if \(!isLevelOrderEnforced\(\)\) return null;/.test(read('src/server/zsmSubDraw.ts')), 'Thar lock follows the flag');
+  check(!/isLevelOrderEnforced/.test(read('src/server/zsmSubDraw.ts')), 'the Thar lock does not follow the flag (always on)');
   check(/levelOrderEnforced: orderEnforced/.test(read('src/server/drawWorkflowService.ts')), 'workflow status reports the flag');
   const ui = read('src/pages/admin/HierarchicalDrawWorkflow.tsx');
   check(/const isLevelOrderLocked = /.test(ui) && /if \(!wf \|\| !isLevelOrderOn\(wf\)\) return false;/.test(ui), 'operator screen: no level lock when the server does not enforce the order');
@@ -191,6 +196,7 @@ async function fixture(pool: any) {
     };
     const A = await build('A');
     const B = await build('B');
+    setDiamondCampaignZsmIdsForTests([A.zsm, B.zsm]);
     const [[silverDone]]: any = await pool.query("SELECT COUNT(*) n FROM draw_batches WHERE zsm_id IN (?) AND draw_level = 'BSM'", [[A.zsm, B.zsm]]);
     check(Number(silverDone.n) === 0, 'fixture: zero Silver draws done');
 
@@ -210,17 +216,23 @@ async function fixture(pool: any) {
     check(plat.total_winners_count === 1 && Number(plat.winners[0].prize_id) === prize.PLAT, 'Platinum draw (workflow execute-draw) succeeds with zero Silver / Gold-incomplete');
     check(Number(plat.winners[0].customer_id) !== goldCust, 'Platinum winner is not the Gold winner');
 
-    // Diamond: the Thar FIRST, then the 116-prize (MAIN) draw
+    // Diamond (flag false): the Thar is refused until BOTH 116-prize draws are done, then succeeds
     const pvThar = await previewDrawScope(pool, 'ZSM', A.zsm, A.zsm, undefined, 'THAR');
-    check(!pvThar.is_locked, 'Thar preview not locked before the main draw', pvThar.lock_reason || '');
-    const thar = await executeCompleteDrawBatch(pool, { drawLevel: 'ZSM', zsmId: A.zsm, scopeId: A.zsm, adminUserId: 1, subDraw: 'THAR' });
-    check(thar.total_winners_count === 1 && Number(thar.winners[0].prize_id) === prize.THAR, 'Diamond Thar draw succeeds before the 116-prize draw');
+    const tharLock = (d: number) => `Thar draws open after both Diamond ${MAIN_QTY}-prize draws are complete (${d}/2)`;
+    check(pvThar.is_locked && pvThar.lock_reason === tharLock(0), 'Thar preview locked before the 116-prize draws, even with the flag false', pvThar.lock_reason || '');
+    let tharErr = '';
+    try { await executeCompleteDrawBatch(pool, { drawLevel: 'ZSM', zsmId: A.zsm, scopeId: A.zsm, adminUserId: 1, subDraw: 'THAR' }); } catch (e: any) { tharErr = e.message; }
+    check(tharErr === tharLock(0), 'Thar draw refused before the 116-prize draws', tharErr);
     const main = await executeCompleteDrawBatch(pool, { drawLevel: 'ZSM', zsmId: A.zsm, scopeId: A.zsm, adminUserId: 1, subDraw: 'MAIN' });
-    check(main.total_winners_count === MAIN_QTY && main.winners.every((w: any) => Number(w.prize_id) === prize.MAINP), 'Diamond 116-prize (main) draw succeeds after the Thar');
+    check(main.total_winners_count === MAIN_QTY && main.winners.every((w: any) => Number(w.prize_id) === prize.MAINP), 'Diamond A 116-prize (main) draw succeeds');
+    const mainB = await executeCompleteDrawBatch(pool, { drawLevel: 'ZSM', zsmId: B.zsm, scopeId: B.zsm, adminUserId: 1, subDraw: 'MAIN' });
+    check(mainB.total_winners_count === MAIN_QTY, 'Diamond B 116-prize (main) draw succeeds (any order between the two)');
+    const thar = await executeCompleteDrawBatch(pool, { drawLevel: 'ZSM', zsmId: A.zsm, scopeId: A.zsm, adminUserId: 1, subDraw: 'THAR' });
+    check(thar.total_winners_count === 1 && Number(thar.winners[0].prize_id) === prize.THAR, 'Diamond Thar draw succeeds after both 116-prize draws');
 
     // one win per customer across every level
-    const all = [...gold.winners, ...plat.winners, ...thar.winners, ...main.winners].map((w: any) => Number(w.customer_id));
-    check(new Set(all).size === all.length, 'no customer won twice (Gold, Platinum, Thar, main)', JSON.stringify(all));
+    const all = [...gold.winners, ...plat.winners, ...thar.winners, ...main.winners, ...mainB.winners].map((w: any) => Number(w.customer_id));
+    check(new Set(all).size === all.length, 'no customer won twice (Gold, Platinum, Thar, both mains)', JSON.stringify(all));
 
     // the Gold winner is left out of the later Silver pool of their location
     const goldLoc = A.custLoc.get(goldCust)!;
@@ -234,32 +246,35 @@ async function fixture(pool: any) {
     }
 
     // each Diamond only its own stock
-    const [invB]: any = await pool.query('SELECT SUM(drawn_quantity) n FROM zsm_prize_inventory WHERE zsm_id = ?', [B.zsm]);
-    const [invA]: any = await pool.query('SELECT prize_id, drawn_quantity FROM zsm_prize_inventory WHERE zsm_id = ? AND prize_id IN (?, ?)', [A.zsm, prize.THAR, prize.MAINP]);
-    const drawnA = Object.fromEntries(invA.map((r: any) => [Number(r.prize_id), Number(r.drawn_quantity)]));
-    check(Number(invB[0].n || 0) === 0 && drawnA[prize.THAR] === 1 && drawnA[prize.MAINP] === MAIN_QTY, "Diamond A's draws used only Diamond A's stock");
+    const drawnOf = async (zsmId: number) => {
+      const [inv]: any = await pool.query('SELECT prize_id, drawn_quantity FROM zsm_prize_inventory WHERE zsm_id = ? AND prize_id IN (?, ?)', [zsmId, prize.THAR, prize.MAINP]);
+      return Object.fromEntries(inv.map((r: any) => [Number(r.prize_id), Number(r.drawn_quantity)]));
+    };
+    const drawnA = await drawnOf(A.zsm);
+    const drawnB = await drawnOf(B.zsm);
+    check(drawnA[prize.THAR] === 1 && drawnA[prize.MAINP] === MAIN_QTY && drawnB[prize.THAR] === 0 && drawnB[prize.MAINP] === MAIN_QTY,
+      'each Diamond used only its own stock', JSON.stringify({ drawnA, drawnB }));
 
-    // allocation missing still blocks that one draw (Diamond B, main draw)
-    await pool.query('UPDATE zsm_prize_inventory SET allocated_quantity = 0 WHERE zsm_id = ? AND prize_id = ?', [B.zsm, prize.MAINP]);
+    // allocation missing still blocks that one draw (Diamond B, Thar)
+    await pool.query('UPDATE zsm_prize_inventory SET allocated_quantity = 0 WHERE zsm_id = ? AND prize_id = ?', [B.zsm, prize.THAR]);
     let allocErr = '';
-    try { await executeCompleteDrawBatch(pool, { drawLevel: 'ZSM', zsmId: B.zsm, scopeId: B.zsm, adminUserId: 1, subDraw: 'MAIN' }); } catch (e: any) { allocErr = e.message; }
+    try { await executeCompleteDrawBatch(pool, { drawLevel: 'ZSM', zsmId: B.zsm, scopeId: B.zsm, adminUserId: 1, subDraw: 'THAR' }); } catch (e: any) { allocErr = e.message; }
     check(/alloc|in stock|inventory/i.test(allocErr), 'missing allocation still blocks that draw', allocErr.slice(0, 160));
-    const tharB = await executeCompleteDrawBatch(pool, { drawLevel: 'ZSM', zsmId: B.zsm, scopeId: B.zsm, adminUserId: 1, subDraw: 'THAR' });
-    check(tharB.total_winners_count === 1, "...while Diamond B's Thar (allocated) can still be drawn");
 
     // proofs
-    const proofs = await Promise.all([gold, plat, thar, main, tharB].map((b: any) => verifyDrawBatchProof(pool, b.batch_id)));
+    const proofs = await Promise.all([gold, plat, thar, main, mainB].map((b: any) => verifyDrawBatchProof(pool, b.batch_id)));
     check(proofs.every((p: any) => p.status === 'MATCH'), 'proofs verify MATCH', proofs.map((p: any) => p.status).join(','));
 
-    // revert order follows the actual draw order: the Thar was drawn first, so the main draw goes first
+    // revert order follows the actual draw order: the Thar was drawn after the main draw
     let revErr = '';
-    try { await revertDrawBatch(pool, thar.batch_id, 1, '127.0.0.1', 'fixture revert test'); } catch (e: any) { revErr = e.message; }
-    check(/first: it was drawn after this Diamond draw/.test(revErr), 'reverting the earlier Thar is refused while the later main draw is live', revErr);
-    await revertDrawBatch(pool, main.batch_id, 1, '127.0.0.1', 'fixture revert test');
+    try { await revertDrawBatch(pool, main.batch_id, 1, '127.0.0.1', 'fixture revert test'); } catch (e: any) { revErr = e.message; }
+    check(/first: it was drawn after this Diamond draw/.test(revErr), 'reverting the earlier main draw is refused while the later Thar is live', revErr);
     await revertDrawBatch(pool, thar.batch_id, 1, '127.0.0.1', 'fixture revert test');
+    await revertDrawBatch(pool, main.batch_id, 1, '127.0.0.1', 'fixture revert test');
     const [[left]]: any = await pool.query("SELECT COUNT(*) n FROM draw_batches WHERE zsm_id = ? AND draw_level = 'ZSM' AND status <> 'REVERTED'", [A.zsm]);
-    check(Number(left.n) === 0, 'main then Thar reverted');
+    check(Number(left.n) === 0, 'Thar then main reverted');
   } finally {
+    setDiamondCampaignZsmIdsForTests(null);
     const q = (sql: string, prm: any[]) => pool.query(sql, prm).catch((e: any) => console.error('cleanup:', sql.slice(0, 60), e.message));
     if (ids.zsm.length) {
       const [bs]: any = await pool.query('SELECT batch_id FROM draw_batches WHERE zsm_id IN (?)', [ids.zsm]);
