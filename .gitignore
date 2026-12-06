@@ -60,3 +60,11 @@ dumps/
 # Release SQL + env template (placeholders only) are part of the release and tracked
 !release/*.sql
 !release/.env.production.example
+
+# Logs folders & Playwright output / screenshots
+logs/
+test-results/
+playwright-report/
+blob-report/
+screenshots/
+playwright/.cache/
