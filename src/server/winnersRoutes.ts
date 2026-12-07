@@ -10,6 +10,8 @@
  *   GET /api/admin/winners?page=…        paged + filtered (the legacy call without page is in server.ts)
  *   GET /api/admin/winners/options
  *   GET /api/admin/winners/export
+ *   GET /api/admin/winners/locations         one row per location with winners (same filters)
+ *   GET /api/admin/winners/locations/export  ?format=pdf|xlsx [&location_id] [&mask_mobiles=1] (streamed)
  */
 import jwt from 'jsonwebtoken';
 import { JWT_SECRET, authenticateToken } from './authMiddleware';
@@ -23,6 +25,8 @@ import {
   parseWinnersFilters,
 } from './winnersQueryService';
 import { levelLabel } from '../utils/levelLabels';
+import { diamondDisplayName } from '../utils/diamondName';
+import { exportFilename, loadLocationGroups, locationOverview, streamLocationPdf, streamLocationWorkbook } from './winnersLocationService';
 
 const HIERARCHY_ROLES = ['ZSM', 'RSM', 'ASM', 'BSM'];
 
@@ -105,6 +109,14 @@ export function registerWinnersRoutes(app: any, pool: any) {
     } catch (err) { fail(res, err, 'load winner filters'); }
   });
 
+  app.get('/api/admin/winners/locations', authenticateToken, async (req: any, res: any) => {
+    try {
+      res.json({ success: true, ...(await locationOverview(pool, parseWinnersFilters(req.query, { allowZsm: true }))) });
+    } catch (err) { fail(res, err, 'load winners by location'); }
+  });
+
+  app.get('/api/admin/winners/locations/export', authenticateToken, (req: any, res: any) => handleLocationExport(pool, req, res));
+
   app.get('/api/admin/winners/export', authenticateToken, async (req: any, res: any) => {
     try {
       const out = await exportWinnersWorkbook(pool, { kind: 'admin' }, parseWinnersFilters(req.query, { allowZsm: true }), {
@@ -124,4 +136,41 @@ export async function handleAdminWinnersPaged(pool: any, req: any, res: any) {
     });
     res.json({ success: true, ...data });
   } catch (err) { fail(res, err, 'load winners'); }
+}
+
+/**
+ * Location-wise export (admin): PDF or Excel, one location (location_id) or all locations, following
+ * the filters. Streamed to the response; mobiles masked (98XXXXXX21) when mask_mobiles=1.
+ */
+export async function handleLocationExport(pool: any, req: any, res: any) {
+  const format = String(req.query?.format || '').toLowerCase();
+  if (format !== 'pdf' && format !== 'xlsx') {
+    return res.status(400).json({ success: false, message: 'format must be pdf or xlsx' });
+  }
+  try {
+    const filters = parseWinnersFilters(req.query, { allowZsm: true });
+    const masked = ['1', 'true', 'yes'].includes(String(req.query?.mask_mobiles || '').toLowerCase());
+    const { groups, truncated } = await loadLocationGroups(pool, filters, { maskMobiles: masked });
+    if (groups.length === 0) return res.status(404).json({ success: false, message: 'No winners to export for these filters' });
+    const single = Boolean(filters.locationId);
+    let diamondName: string | undefined;
+    if (filters.zsmId) {
+      const [[z]]: any = await pool.query('SELECT name, full_name FROM hierarchy_users WHERE id = ?', [filters.zsmId]);
+      if (z) diamondName = diamondDisplayName(z.name, z.full_name);
+    }
+    const opts = { single, filters, masked, diamondName };
+    res.setHeader('Content-Type', format === 'pdf' ? 'application/pdf' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="${exportFilename(format, single ? groups[0] : null)}"`);
+    res.setHeader('Cache-Control', 'no-store');
+    if (truncated) res.setHeader('X-Export-Truncated', '1');
+    if (format === 'pdf') await streamLocationPdf(res, groups, opts);
+    else await streamLocationWorkbook(res, groups, opts);
+  } catch (err: any) {
+    if (res.headersSent) {
+      console.error('location export error:', err);
+      res.destroy?.(err);
+      return;
+    }
+    fail(res, err, 'export winners by location');
+  }
 }

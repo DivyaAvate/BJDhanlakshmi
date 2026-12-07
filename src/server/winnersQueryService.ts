@@ -38,7 +38,7 @@ export interface WinnersFilters {
 
 const DRAW_LEVELS = ['BSM', 'ASM', 'RSM', 'ZSM'];
 const LOAN_EXPR = "COALESCE(NULLIF(TRIM(w.loan_number), ''), NULLIF(TRIM(cc.loan_number), ''), NULLIF(TRIM(c.loan_number), ''), '')";
-const DECLARED_AT = 'COALESCE(db.completed_at, w.won_at)';
+export const DECLARED_AT = 'COALESCE(db.completed_at, w.won_at)';
 
 const posInt = (v: unknown): number | undefined => {
   const n = parseInt(String(v ?? ''), 10);
@@ -86,7 +86,7 @@ const HIERARCHY_JOINS = `
     LEFT JOIN hierarchy_users fr ON fr.id = fa.parent_id
     LEFT JOIN hierarchy_users fz ON fz.id = fr.parent_id`;
 
-const HIERARCHY_COLUMNS = `,
+export const HIERARCHY_COLUMNS = `,
     w.bsm_id AS snap_bsm_id, hb.name AS snap_bsm_name, hb.full_name AS snap_bsm_full,
     w.asm_id AS snap_asm_id, ha.name AS snap_asm_name, ha.full_name AS snap_asm_full,
     w.rsm_id AS snap_rsm_id, hr.name AS snap_rsm_name, hr.full_name AS snap_rsm_full,
@@ -113,7 +113,7 @@ export function hierarchyCell(
   return '';
 }
 
-function buildBase(
+export function buildBase(
   scope: WinnersScope,
   filters: WinnersFilters,
   opts: { withFilters: boolean; withHierarchy?: boolean } = { withFilters: true }
@@ -171,7 +171,7 @@ function buildBase(
   return { from, params };
 }
 
-const SELECT_COLUMNS = `
+export const SELECT_COLUMNS = `
     w.id,
     w.batch_id,
     w.customer_id,
@@ -193,7 +193,7 @@ const SELECT_COLUMNS = `
     w.zsm_id,
     ${DECLARED_AT} AS declared_at`;
 
-function mapRow(row: any, maskMobiles: boolean) {
+export function mapRow(row: any, maskMobiles: boolean) {
   const declared = row.declared_at ? new Date(row.declared_at) : null;
   const hier =
     'snap_bsm_id' in row
@@ -318,7 +318,7 @@ export async function getWinnerFilterOptions(pool: any, scope: WinnersScope) {
   };
 }
 
-const EXPORT_MAX_ROWS = 50000;
+export const EXPORT_MAX_ROWS = 50000;
 
 /** Export columns, in order (visible level names only). */
 export const WINNERS_EXPORT_HEADERS = [
