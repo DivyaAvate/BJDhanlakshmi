@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
+import { pluralWord } from '../../utils/plural';
 import { PlayCircle, RotateCw } from 'lucide-react';
 import LoanNumberSlotMachine from './LoanNumberSlotMachine';
 import { fitWheelLabel, pickVisibleSegments, WHEEL_HUB_GAP, WHEEL_RIM_GAP } from './wheelLabels';
@@ -34,6 +35,8 @@ export interface SpinWheelProps {
   disabled?: boolean;
   spinButtonLabel?: string;
   spinningButtonLabel?: string;
+  /** Gifts in this draw: "Revealing winner in Xs" when 1, "Revealing winners in Xs" otherwise. */
+  giftCount?: number;
   isPreparing?: boolean;
   preparingText?: string;
   hideWinnerCallout?: boolean;
@@ -87,6 +90,7 @@ export default function SpinWheel({
   disabled = false,
   spinButtonLabel = 'SPIN TO REVEAL WINNER',
   spinningButtonLabel = 'REVEALING WINNER...',
+  giftCount,
   isPreparing = false,
   preparingText = 'PREPARING DRAW...',
   hideWinnerCallout = false,
@@ -607,7 +611,7 @@ export default function SpinWheel({
           } : undefined}
         >
           <span className={isBroadcast ? 'w-2.5 h-2.5 rounded-full bg-[#ebc874] animate-pulse' : 'w-2 h-2 rounded-full bg-amber-400 animate-ping'} />
-          <span>Revealing winners in {isBroadcast ? <span style={{ fontVariantNumeric: 'tabular-nums', color: '#fffaf0' }}>{countdownSeconds}</span> : countdownSeconds}s</span>
+          <span>Revealing {pluralWord(giftCount ?? 2, 'winner', 'winners')} in {isBroadcast ? <span style={{ fontVariantNumeric: 'tabular-nums', color: '#fffaf0' }}>{countdownSeconds}</span> : countdownSeconds}s</span>
         </div>
       )}
 

@@ -33,6 +33,7 @@ import PrizeVideoReveal from '../../components/draw/PrizeVideoReveal';
 import { firstVideoWinner, prizeVideoFor, prizeRevealLabel, revealScopeText } from '../../utils/prizeVideos';
 import { levelLabel, levelPluralLabel } from '../../utils/levelLabels';
 import { isJwtExpired, DRAW_OPERATOR_SESSION_KEYS } from '../../utils/authSession';
+import { countNoun } from '../../utils/plural';
 
 export type DrawLevel = 'BSM' | 'ASM' | 'RSM' | 'ZSM';
 
@@ -2150,7 +2151,7 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
             {/* Level line. The location name is shown once: in the header, or here on phones (header too narrow). */}
             <div className="text-center mb-2 shrink-0 max-w-full">
               <span className="dl-eyebrow" style={{ color: 'var(--dl-accent)' }}>
-                {levelLabel(activeScope?.drawLevel || activeLevel)} Level &middot; Lucky Draw &middot; {activeBatch.totalWinnersCount} Gifts
+                {levelLabel(activeScope?.drawLevel || activeLevel)} Level &middot; Lucky Draw &middot; {countNoun(activeBatch.totalWinnersCount, 'Gift', 'Gifts')}
               </span>
               {activeScope?.scopeName && (
                 <span className="sm:hidden block mt-1 dl-display truncate" style={{ fontSize: 'var(--dl-fs-md)', fontWeight: 800, color: 'var(--dl-text-hi)' }} title={activeScope.scopeName}>
@@ -2160,6 +2161,7 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
             </div>
             <SpinWheel
               segments={wheelSegments}
+              giftCount={activeBatch?.totalWinnersCount}
               winningIndex={winningIndex}
               isSpinning={isSpinning}
               onSpinEnd={handleSpinEnd}
@@ -2471,16 +2473,16 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                           const locked = !item.is_completed && !isDrawableItem(item);
                           const lockTag = locked ? ` ${lockedOptionNote(item)}` : '';
                           const prog = item.is_completed
-                            ? ` — Completed (${item.total_gifts} Gifts)`
+                            ? ` — Completed (${countNoun(item.total_gifts, 'Gift', 'Gifts')})`
                             : item.active_batch
                               ? ` [In Progress: ${item.active_batch.revealed_winners_count}/${item.active_batch.total_winners_count} Declared]`
-                              : ` — ${item.total_gifts} Gifts`;
+                              : ` — ${countNoun(item.total_gifts, 'Gift', 'Gifts')}`;
                           return (
                             <option key={id} value={id} disabled={Boolean(item.is_completed) || locked}>
                               {locked ? '🔒 ' : ''}
                               {name}
                               {zsmTag}
-                              {bsmTag} — {item.customer_assigned_coupons} Coupons
+                              {bsmTag} — {countNoun(item.customer_assigned_coupons, 'Coupon', 'Coupons')}
                               {prog}
                               {allocTag}
                               {lockTag}

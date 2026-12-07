@@ -52,6 +52,7 @@ import HierarchicalDrawWorkflow from './HierarchicalDrawWorkflow';
 import { AdminExcelExportButton } from '../../components/admin/AdminExcelExportButton';
 import { formatISTDateTime } from '../../utils/timezone';
 import { diamondDisplayName } from '../../utils/diamondName';
+import { countNoun } from '../../utils/plural';
 
 export type DrawLevel = 'BSM' | 'ASM' | 'RSM' | 'ZSM';
 
@@ -1769,7 +1770,7 @@ export function AdminDrawsDashboard() {
 
                         <span className="flex items-center gap-1 font-semibold text-emerald-700">
                           <Award className="w-3.5 h-3.5 text-emerald-600" />
-                          <span>{batch.actual_winners_count || batch.total_winners_count} Winners Allocated</span>
+                          <span>{countNoun(batch.actual_winners_count || batch.total_winners_count, 'Winner', 'Winners')} Allocated</span>
                         </span>
                       </div>
                     </div>
@@ -1868,7 +1869,7 @@ export function AdminDrawsDashboard() {
               <strong className="text-red-700">
                 {batchToRevert.revealed_winners_count !== undefined && batchToRevert.total_winners_count !== undefined
                   ? `${batchToRevert.revealed_winners_count} Revealed / ${batchToRevert.total_winners_count} Total`
-                  : `${batchToRevert.total_winners_count || 0} Winners`}
+                  : countNoun(batchToRevert.total_winners_count || 0, 'Winner', 'Winners')}
               </strong>
             </div>
             <div className="flex justify-between">
@@ -2092,7 +2093,7 @@ export function AdminDrawsDashboard() {
             >
               <div className="text-center mb-2 shrink-0 max-w-full">
                 <span className="dl-eyebrow" style={{ color: 'var(--dl-accent)' }}>
-                  {levelLabel(activeBatch.draw_level)} Level &middot; One Spin Draws All {totalCount} Winners
+                  {levelLabel(activeBatch.draw_level)} Level &middot; One Spin Draws {totalCount === 1 ? '1 Winner' : `All ${totalCount} Winners`}
                 </span>
               </div>
               {needsResume ? (
@@ -2679,7 +2680,7 @@ export function AdminDrawsDashboard() {
                 </div>
                 <div className="flex justify-between">
                   <span className="text-[#6b7280]">Total Gifts Configured:</span>
-                  <strong className="text-[#0f2040]">{selectedSnapshotBatch.rule_snapshot?.total_gifts || selectedSnapshotBatch.total_winners_count} Gifts</strong>
+                  <strong className="text-[#0f2040]">{countNoun(selectedSnapshotBatch.rule_snapshot?.total_gifts || selectedSnapshotBatch.total_winners_count, 'Gift', 'Gifts')}</strong>
                 </div>
               </div>
               {Array.isArray(selectedSnapshotBatch.rule_snapshot?.gift_breakdown) && (
@@ -3151,7 +3152,7 @@ export function AdminDrawsDashboard() {
                             {locationDetails.scope_name}
                           </h2>
                           <p className="text-xs text-[#6b7280] mt-0.5">
-                            Applicable Rule: <strong className="text-[#1a5fb4]">{locationDetails.condition_name}</strong> ({locationDetails.total_gifts} configured gifts)
+                            Applicable Rule: <strong className="text-[#1a5fb4]">{locationDetails.condition_name}</strong> ({countNoun(locationDetails.total_gifts, 'configured gift', 'configured gifts')})
                           </p>
                         </div>
 
@@ -3254,7 +3255,7 @@ export function AdminDrawsDashboard() {
                             Prize Allocation
                           </span>
                           <div className="text-xl font-black text-[#c8962e] font-mono mt-1">
-                            {locationDetails.total_gifts} Gifts
+                            {countNoun(locationDetails.total_gifts, 'Gift', 'Gifts')}
                           </div>
                         </div>
                       </div>
@@ -3759,7 +3760,7 @@ export function AdminDrawsDashboard() {
                               className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold ${isSelected ? 'bg-white/20 text-white' : 'bg-[#e4e7ee] text-[#6b7280]'
                                 }`}
                             >
-                              {rule.total_gifts || rule.prizes?.length || 0} Gifts
+                              {countNoun(rule.total_gifts || rule.prizes?.length || 0, 'Gift', 'Gifts')}
                             </span>
                           </button>
                         );

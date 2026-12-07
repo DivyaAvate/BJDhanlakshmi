@@ -28,6 +28,7 @@ import Confetti from './Confetti';
 import { exportToExcel, buildExportFilename } from '../../utils/excelExport';
 import { maskMobile } from '../../utils/maskMobile';
 import { levelLabel } from '../../utils/levelLabels';
+import { countNoun } from '../../utils/plural';
 
 export interface WinnerItem {
   id?: number;
@@ -636,7 +637,7 @@ export default function PostDrawWinnersAnnouncement({
                     <span className="text-xs text-slate-500">
                       Showing {(currentPage - 1) * pageSize + 1} to{' '}
                       {Math.min(currentPage * pageSize, filteredWinners.length)} of{' '}
-                      {filteredWinners.length} Winners
+                      {countNoun(filteredWinners.length, 'Winner', 'Winners')}
                     </span>
 
                     <div className="flex items-center gap-2">

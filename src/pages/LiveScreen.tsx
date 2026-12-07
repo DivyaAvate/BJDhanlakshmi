@@ -34,6 +34,7 @@ import { levelLabel } from '../utils/levelLabels';
 import { prizeVideoFor, prizeRevealLabel, revealScopeText } from '../utils/prizeVideos';
 import '../styles/draw-tokens.css';
 import { maskMobile } from '../utils/maskMobile';
+import { countNoun } from '../utils/plural';
 import {
   getActiveSession,
   parseJwtPayload,
@@ -1185,6 +1186,7 @@ export default function LiveScreen() {
             <div ref={liveWheelContentRef} className="flex flex-col items-center w-full">
             <SpinWheel
               segments={displaySegments}
+              giftCount={totalWinnersCount || undefined}
               winningIndex={effectiveWinningIndex}
               isSpinning={isSpinning}
               onSpinEnd={handleWheelSpinEnd}
@@ -1308,7 +1310,7 @@ export default function LiveScreen() {
                 {totalWinnersCount > 1 && (
                   <div className="mt-2.5 flex items-center gap-2">
                     <span className="text-sm xl:text-lg 2xl:text-xl font-bold text-[#F5D77F] bg-black/50 border border-[#D4AF37]/40 px-3 py-1 xl:px-4 xl:py-1.5 rounded-full">
-                      {revealedCount} of {totalWinnersCount} Prizes Awarded
+                      {revealedCount} of {countNoun(totalWinnersCount, 'Prize', 'Prizes')} Awarded
                     </span>
                     <button
                       onClick={() => setShowWinnerOverlay(true)}
