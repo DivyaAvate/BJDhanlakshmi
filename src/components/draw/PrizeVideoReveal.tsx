@@ -41,6 +41,12 @@ const BURST = Array.from({ length: 34 }, (_, i) => {
   };
 });
 
+/** Smaller type for longer names, so a full three-word name fits (never cut off). */
+const nameScale = (name: string): number => {
+  const n = name.trim().length;
+  return n <= 14 ? 1 : n <= 20 ? 0.86 : n <= 28 ? 0.74 : n <= 38 ? 0.62 : 0.52;
+};
+
 export default function PrizeVideoReveal(props: PrizeVideoRevealProps) {
   const details = [
     props.loanNumber ? `Loan No. ${props.loanNumber}` : '',
@@ -59,7 +65,12 @@ export default function PrizeVideoReveal(props: PrizeVideoRevealProps) {
 
       <section className="dl-reveal-lower" aria-live="polite">
         <div className="dl-reveal-label">{props.label}</div>
-        <h1 className="dl-reveal-name" data-testid="reveal-winner-name">
+        <h1
+          className="dl-reveal-name"
+          data-testid="reveal-winner-name"
+          title={props.customerName}
+          style={{ ['--dl-reveal-name-scale' as any]: nameScale(props.customerName) }}
+        >
           <span className="dl-reveal-name-text">{props.customerName}</span>
         </h1>
         {details.length > 0 && (

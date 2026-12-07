@@ -662,14 +662,15 @@
   margin: clamp(8px, 1.6vh, 18px) 0 clamp(6px, 1.2vh, 14px);
   font-family: var(--dl-font-display);
   font-weight: 800;
-  font-size: clamp(40px, min(5.6vw, 10.5vh), 112px);
+  /* --dl-reveal-name-scale (PrizeVideoReveal): smaller for longer names, so the whole name fits */
+  font-size: calc(clamp(40px, min(5.6vw, 10.5vh), 112px) * var(--dl-reveal-name-scale, 1));
   line-height: 1.02;
   letter-spacing: 0.005em;
   color: #ffffff;
   text-shadow: 0 2px 4px rgba(0, 0, 0, 0.35), 0 8px 40px rgba(0, 0, 0, 0.55);
   overflow-wrap: anywhere;
   display: -webkit-box;
-  -webkit-line-clamp: 2;
+  -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;
   overflow: hidden;
   animation: dl-reveal-in 0.75s cubic-bezier(0.2, 0.8, 0.2, 1) calc(var(--dl-reveal-at) + 0.25s) both;

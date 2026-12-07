@@ -1,9 +1,10 @@
 /**
  * Prize videos for the winners display (operator screen, live screen, every synced device).
  *
- * THE ONE PLACE TO CONFIGURE THEM: add / change an entry below. A prize matches an entry when its
- * name contains one of `names` as a whole word (case-insensitive), or, as a fallback, when its id is
- * one of `prizeIds`. Files live in public/assets/videos/ (served at /assets/videos/...).
+ * THE ONE PLACE TO CONFIGURE THEM: add / change an entry below. A prize matches an entry by its id
+ * first (`prizeIds`: the prizes table ids, shared by both Diamonds), then, as a backup, when its name
+ * contains one of `names` (case-insensitive, e.g. "Mahindra THAR 4x4"). Files live in
+ * public/assets/videos/ (served at /assets/videos/...).
  */
 export interface PrizeVideoEntry {
   label: string;
@@ -20,19 +21,17 @@ export const PRIZE_VIDEOS: PrizeVideoEntry[] = [
   { label: 'Honda Activa', src: '/assets/videos/activa.mp4', names: ['activa'], prizeIds: [70] },
 ];
 
-const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-
-/** Video URL for a prize (by name, then id), or null when the prize has no video. */
+/** Video URL for a prize (by prize id, then by name), or null when the prize has no video. */
 export function prizeVideoFor(prizeName?: unknown, prizeId?: unknown): string | null {
-  const name = String(prizeName ?? '').toLowerCase();
-  if (name.trim()) {
-    for (const v of PRIZE_VIDEOS) {
-      if (v.names.some((n) => new RegExp(`(^|[^a-z0-9])${escapeRe(n.toLowerCase())}([^a-z0-9]|$)`).test(name))) return v.src;
-    }
-  }
   const id = Number(prizeId);
   if (Number.isFinite(id) && id > 0) {
     for (const v of PRIZE_VIDEOS) if (v.prizeIds?.includes(id)) return v.src;
+  }
+  const name = String(prizeName ?? '').toLowerCase();
+  if (name.trim()) {
+    for (const v of PRIZE_VIDEOS) {
+      if (v.names.some((n) => name.includes(n.toLowerCase()))) return v.src;
+    }
   }
   return null;
 }

@@ -49,7 +49,9 @@ function partA() {
     ['Wall Clock', null, null],
     ['Mobile', null, null],
     ['Smart TV', null, null],
-    ['Altogether Mixer', null, null], // whole word only
+    ['Altogether Mixer', null, '/assets/videos/alto.mp4'], // name backup: case-insensitive "contains"
+    ['Lucky Prize', 42, '/assets/videos/thar.mp4'], // prize id first, whatever the name
+    ['Thar', 70, '/assets/videos/activa.mp4'], // id wins over the name
     ['', null, null],
   ];
   for (const [name, id, want] of cases) {
@@ -90,13 +92,14 @@ function partB() {
     'during the spin: loaded hidden, not playing');
 
   const op = read('src/pages/admin/HierarchicalDrawWorkflow.tsx');
-  check(/<PrizeVideoBackdrop src=\{prizeVideoSrc\} active=\{prizeVideoActive\}/.test(op), 'operator / synced screens: video layer mounted');
+  check(/<PrizeVideoBackdrop\s+src=\{prizeVideoSrc\}\s+active=\{prizeVideoActive\}/.test(op), 'operator / synced screens: video layer mounted');
   check(/firstVideoWinner\(activeBatch\?\.revealedWinners\)/.test(op) && /const prizeVideoActive = winnersScreenShowing && Boolean\(winnersVideo\)/.test(op),
     'operator: video from the declared winners, shown on the winners screen only');
   check(/if \(isWheelSpinPhase && spinVideoSrc && activeBatch\?\.batchId\)/.test(op), 'operator: preloaded from the spin start');
   check(/dl-winners-on-video/.test(op) && /\.dl-winners-on-video \.dl-winner-card/.test(read('src/styles/draw-tokens.css')), 'operator: winner cards readable on top of the video');
   const live = read('src/pages/LiveScreen.tsx');
-  check(/<PrizeVideoBackdrop[\s\S]{0,120}src=\{isSpinning \|\| isBatchCompleted \? prizeVideoSrc : null\}[\s\S]{0,60}active=\{prizeVideoActive\}/.test(live),
+  check(/<PrizeVideoBackdrop\s+src=\{prizeVideoSrc\}\s+active=\{revealMode\}/.test(live) &&
+    /<PrizeVideoBackdrop[\s\S]{0,120}src=\{\(isSpinning \|\| isBatchCompleted\) && !singleVideoDraw \? prizeVideoSrc : null\}[\s\S]{0,60}active=\{prizeVideoActive\}/.test(live),
     'live screen: video loads from the spin, plays at the reveal');
   check(/const prizeVideoActive = Boolean\(isBatchCompleted && spotlightWinner && prizeVideoSrc\)/.test(live), 'live screen: shown with the winner spotlight only');
   check(/winAudioRef\.current\.play\(\)/.test(live), 'cheer sound unchanged');
