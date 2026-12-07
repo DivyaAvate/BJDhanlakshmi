@@ -616,7 +616,7 @@
 .dl-reveal-level {
   font-family: var(--dl-font-display);
   font-weight: 800;
-  font-size: clamp(11px, 0.9vw, 16px);
+  font-size: clamp(15px, 1.26vw, 23px); /* +40% */
   letter-spacing: 0.28em;
   text-transform: uppercase;
   color: var(--dl-gold-200, #f5d77f);
@@ -626,7 +626,7 @@
   margin-top: 4px;
   font-family: var(--dl-font-display);
   font-weight: 700;
-  font-size: clamp(13px, 1.15vw, 22px);
+  font-size: clamp(18px, 1.6vw, 31px); /* +40% */
   color: rgba(255, 255, 255, 0.92);
   text-shadow: 0 1px 12px rgba(0, 0, 0, 0.75);
   white-space: nowrap;
@@ -640,13 +640,14 @@
   bottom: var(--dl-safe-y);
   /* leaves the bottom-right corner to the NEXT pill */
   max-width: min(64vw, 1180px);
+  width: min(64vw, 1180px); /* the name fits to this width */
   text-align: left;
 }
 .dl-reveal-label {
   display: inline-block;
   font-family: var(--dl-font-display);
   font-weight: 800;
-  font-size: clamp(12px, 1.05vw, 20px);
+  font-size: clamp(16px, 1.42vw, 27px); /* +35% */
   letter-spacing: 0.3em;
   text-transform: uppercase;
   color: #1a1204;
@@ -662,16 +663,14 @@
   margin: clamp(8px, 1.6vh, 18px) 0 clamp(6px, 1.2vh, 14px);
   font-family: var(--dl-font-display);
   font-weight: 800;
-  /* --dl-reveal-name-scale (PrizeVideoReveal): smaller for longer names, so the whole name fits */
-  font-size: calc(clamp(40px, min(5.6vw, 10.5vh), 112px) * var(--dl-reveal-name-scale, 1));
+  /* +25%. --dl-reveal-name-scale: smaller for longer names; --dl-reveal-name-fit: measured shrink so
+     the whole name stays on ONE line (PrizeVideoReveal) */
+  font-size: calc(clamp(50px, min(7vw, 13.1vh), 140px) * var(--dl-reveal-name-scale, 1) * var(--dl-reveal-name-fit, 1));
   line-height: 1.02;
   letter-spacing: 0.005em;
   color: #ffffff;
   text-shadow: 0 2px 4px rgba(0, 0, 0, 0.35), 0 8px 40px rgba(0, 0, 0, 0.55);
-  overflow-wrap: anywhere;
-  display: -webkit-box;
-  -webkit-line-clamp: 3;
-  -webkit-box-orient: vertical;
+  white-space: nowrap;
   overflow: hidden;
   animation: dl-reveal-in 0.75s cubic-bezier(0.2, 0.8, 0.2, 1) calc(var(--dl-reveal-at) + 0.25s) both;
 }
@@ -694,7 +693,7 @@
   flex-wrap: wrap;
   align-items: baseline;
   gap: 0.2em 0.6em;
-  font-size: clamp(14px, 1.3vw, 24px);
+  font-size: clamp(20px, 1.95vw, 36px); /* +50%; wraps to a 2nd line on small screens */
   font-weight: 600;
   color: rgba(255, 255, 255, 0.94);
   text-shadow: 0 1px 10px rgba(0, 0, 0, 0.8);
@@ -729,7 +728,7 @@
   border-radius: 999px;
   font-family: var(--dl-font-display);
   font-weight: 800;
-  font-size: clamp(14px, 1.05vw, 19px);
+  font-size: clamp(17px, 1.26vw, 23px); /* +20% */
   letter-spacing: 0.22em;
   color: #1a1204;
   background: linear-gradient(180deg, #f7e3a1 0%, #d4af37 100%);

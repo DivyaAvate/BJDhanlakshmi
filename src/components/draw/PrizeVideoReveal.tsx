@@ -47,7 +47,35 @@ const nameScale = (name: string): number => {
   return n <= 14 ? 1 : n <= 20 ? 0.86 : n <= 28 ? 0.74 : n <= 38 ? 0.62 : 0.52;
 };
 
+/**
+ * Keeps the name on ONE line: if it is still wider than the lower-third at the chosen size, shrink it
+ * just enough (--dl-reveal-name-fit, re-measured on resize and once the fonts have loaded).
+ */
+function useNameFit(name: string) {
+  const boxRef = React.useRef<HTMLHeadingElement>(null);
+  const textRef = React.useRef<HTMLSpanElement>(null);
+  React.useLayoutEffect(() => {
+    const box = boxRef.current, text = textRef.current;
+    if (!box || !text) return;
+    let raf = 0;
+    const fit = () => {
+      box.style.setProperty('--dl-reveal-name-fit', '1');
+      const avail = box.clientWidth, need = text.offsetWidth;
+      const f = need > avail && avail > 0 ? Math.max(0.3, (avail / need) * 0.98) : 1;
+      box.style.setProperty('--dl-reveal-name-fit', String(f));
+    };
+    const schedule = () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(fit); };
+    fit();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(schedule) : null;
+    ro?.observe(box.parentElement || box);
+    (document as any).fonts?.ready?.then(schedule).catch(() => {});
+    return () => { cancelAnimationFrame(raf); ro?.disconnect(); };
+  }, [name]);
+  return { boxRef, textRef };
+}
+
 export default function PrizeVideoReveal(props: PrizeVideoRevealProps) {
+  const { boxRef, textRef } = useNameFit(props.customerName);
   const details = [
     props.loanNumber ? `Loan No. ${props.loanNumber}` : '',
     props.couponCode ? `Coupon ${props.couponCode}` : '',
@@ -66,12 +94,13 @@ export default function PrizeVideoReveal(props: PrizeVideoRevealProps) {
       <section className="dl-reveal-lower" aria-live="polite">
         <div className="dl-reveal-label">{props.label}</div>
         <h1
+          ref={boxRef}
           className="dl-reveal-name"
           data-testid="reveal-winner-name"
           title={props.customerName}
           style={{ ['--dl-reveal-name-scale' as any]: nameScale(props.customerName) }}
         >
-          <span className="dl-reveal-name-text">{props.customerName}</span>
+          <span ref={textRef} className="dl-reveal-name-text">{props.customerName}</span>
         </h1>
         {details.length > 0 && (
           <div className="dl-reveal-detail" data-testid="reveal-winner-detail">
