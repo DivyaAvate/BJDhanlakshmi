@@ -126,8 +126,9 @@ async function main() {
 
   console.log('--- 5. Spin text ---');
   {
-    assert(wheel.includes('Revealing winners in'), 'spin countdown says "Revealing winners in Xs"');
-    assert(!wheel.includes('Revealing winner in'), 'old singular text is gone');
+    // Singular / plural by the draw's gift count: "Revealing winner in Xs" (1 gift), "Revealing winners in Xs" otherwise
+    assert(wheel.includes("Revealing {pluralWord(giftCount ?? 2, 'winner', 'winners')} in"), 'spin countdown: "Revealing winner(s) in Xs" by gift count');
+    assert(!/<span>Revealing winners? in /.test(wheel), 'no hard-coded singular / plural countdown text');
   }
 
   console.log(`\nRESULTS: ${passed} passed, ${failed} failed`);

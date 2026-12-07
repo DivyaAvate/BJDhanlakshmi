@@ -30,6 +30,8 @@ import { livePrizeTitle } from '../utils/livePrizeTitle';
 import GoldenAmbientParticles from '../components/draw/GoldenAmbientParticles';
 import PrizeVideoBackdrop from '../components/draw/PrizeVideoBackdrop';
 import PrizeVideoReveal from '../components/draw/PrizeVideoReveal';
+import ThankYouScreen from '../components/draw/ThankYouScreen';
+import { liveShowsThankYou, isThankYouPreview } from '../utils/thankYou';
 import { levelLabel } from '../utils/levelLabels';
 import { prizeVideoFor, prizeRevealLabel, revealScopeText, revealHierarchyText } from '../utils/prizeVideos';
 import '../styles/draw-tokens.css';
@@ -141,6 +143,8 @@ export default function LiveScreen() {
 
   // Audio, Fullscreen & Auto-hiding Cursor
   const [isMuted, setIsMuted] = useState<boolean>(false);
+  // Every draw of the campaign is completed: the Thank You screen replaces the idle stage
+  const [campaignComplete, setCampaignComplete] = useState<boolean>(false);
   const [audioBlocked, setAudioBlocked] = useState<boolean>(false);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [cursorVisible, setCursorVisible] = useState<boolean>(true);
@@ -529,6 +533,20 @@ export default function LiveScreen() {
 
     s.emit('REQUEST_LIVE_STATE');
 
+    // Thank You screen: re-checked on (re)connect, after every finished reveal (CLEAR_LIVE_SCREEN) and revert
+    let campaignCheckSeq = 0;
+    const refreshCampaignComplete = () => {
+      const seq = ++campaignCheckSeq;
+      fetch('/api/draw/campaign-complete', { headers: { Authorization: `Bearer ${adminToken}` } })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (seq === campaignCheckSeq && data?.success) setCampaignComplete(Boolean(data.allCompleted));
+        })
+        .catch(() => {});
+    };
+    refreshCampaignComplete();
+    s.on('connect', refreshCampaignComplete);
+
     s.on('SERVER_TIME', (data) => {
       updateClockOffset(data?.serverTime);
     });
@@ -576,9 +594,12 @@ export default function LiveScreen() {
       setIsBatchCompleted(false);
       pendingWinnersRef.current = null;
       stopAudio(tickAudioRef.current);
+      refreshCampaignComplete();
     });
 
     s.on('BATCH_DRAW_REVERTED', (data) => {
+      setCampaignComplete(false);
+      refreshCampaignComplete();
       console.log('[LiveScreen] Batch draw reverted:', data);
       lastSpinKeyRef.current = '';
       setSpinStartedAtLocalMs(null);
@@ -872,6 +893,8 @@ export default function LiveScreen() {
     return null;
   }, [spotlightWinner, displaySegments, effectiveWinningIndex]);
 
+  const previewThankYou = typeof window !== 'undefined' && isThankYouPreview(window.location.search);
+
   // Auth Status Fallbacks
   if (authStatus === 'CHECKING') {
     return (
@@ -967,6 +990,12 @@ export default function LiveScreen() {
           'radial-gradient(ellipse 90% 60% at 50% 0%, #1a2846 0%, #0b1222 42%, #070b16 80%, #04060c 100%)',
       }}
     >
+      {/* Every draw completed (or ?preview=thankyou): Thank You screen over the idle stage, no buttons */}
+      {(previewThankYou ||
+        liveShowsThankYou({ campaignComplete, batchId, isSpinning, countdown, hasWheel: Boolean(wheelData) })) && (
+        <ThankYouScreen soundOn={!isMuted} />
+      )}
+
       {/* Hidden Audio Elements */}
       <audio ref={tickAudioRef} src="/assets/tick-tack.mp3" preload="auto" loop />
       <audio ref={winAudioRef} src="/cheer.mp3" preload="auto" />

@@ -1994,6 +1994,12 @@ import { initReactI18next } from 'react-i18next';
 const resources = {
   "en": {
     "translation": {
+      "thankYou": {
+        "heading": "Thank You",
+        "eventName": "B.J. Dhanlakshmi Mahaevents · Lucky Draw",
+        "message": "Thank you to all our customers, retailers and partners for being part of Dhanlakshmi Mahaevents. Congratulations to every winner!",
+        "contactNote": "Winners will be contacted by our team."
+      },
       "documents": {
         "title": "Our Legal Documents",
         "subtitle": "BJ Dhanlakshmi Events is a registered and compliant organization.",
@@ -3012,6 +3018,12 @@ const resources = {
   },
   "hi": {
     "translation": {
+      "thankYou": {
+        "heading": "धन्यवाद",
+        "eventName": "बी.जे. धनलक्ष्मी महाइवेंट्स · लकी ड्रॉ",
+        "message": "धनलक्ष्मी महाइवेंट्स का हिस्सा बनने के लिए हमारे सभी ग्राहकों, रिटेलर्स और पार्टनर्स का धन्यवाद। सभी विजेताओं को हार्दिक बधाई!",
+        "contactNote": "विजेताओं से हमारी टीम संपर्क करेगी।"
+      },
       "documents": {
         "title": "हमारे कानूनी दस्तावेज़",
         "subtitle": "बीजे धनलक्ष्मी इवेंट्स एक पंजीकृत और अनुपालन संगठन है।",
@@ -3993,6 +4005,12 @@ const resources = {
   },
   "mr": {
     "translation": {
+      "thankYou": {
+        "heading": "धन्यवाद",
+        "eventName": "बी.जे. धनलक्ष्मी महाइव्हेंट्स · लकी ड्रॉ",
+        "message": "धनलक्ष्मी महाइव्हेंट्सचा भाग झाल्याबद्दल आमच्या सर्व ग्राहकांचे, रिटेलर्सचे आणि भागीदारांचे मनःपूर्वक आभार. सर्व विजेत्यांचे हार्दिक अभिनंदन!",
+        "contactNote": "विजेत्यांशी आमची टीम संपर्क साधेल."
+      },
       "documents": {
         "title": "आमची कायदेशीर कागदपत्रे",
         "subtitle": "बीजे धनलक्ष्मी इव्हेंट्स ही एक नोंदणीकृत आणि मान्यताप्राप्त संस्था आहे.",

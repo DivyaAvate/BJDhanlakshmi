@@ -2932,6 +2932,18 @@ async function startServer() {
     }
   });
 
+  // Thank You screen (live screen / synced devices): true when every draw of the campaign is completed
+  // (the same allLevelsCompleted as the operator's level progress). A yes/no only: no counts.
+  app.get("/api/draw/campaign-complete", authenticateDrawWorkflowToken, async (_req, res) => {
+    try {
+      const result = await getWorkflowStatus(pool, {}, { source: 'snapshot' });
+      res.json({ success: true, allCompleted: Boolean(result.allLevelsCompleted) });
+    } catch (err: any) {
+      console.error("GET /api/draw/campaign-complete error:", err);
+      res.status(500).json({ success: false, allCompleted: false });
+    }
+  });
+
   app.get("/api/draw/workflow/status", authenticateDrawWorkflowToken, async (req, res) => {
     try {
       const operatorId = req.query.operatorId ? Number(req.query.operatorId) : undefined;

@@ -137,6 +137,30 @@ export async function authenticateWorkflowOperator(
 }
 
 /**
+ * Level done = nothing pending in any ZSM (BSM/ZSM also need >= 1 completed; with the order off, every
+ * level does). With the level order enforced a level is only done when it is unlocked and the previous
+ * one is done. Every draw of the campaign is completed (Thank You screen) when all four are done; the
+ * Diamond level includes both 116-prize draws and both Thar draws (each is a ZSM scope).
+ */
+export function computeLevelCompletion(
+  progress: Record<DrawLevel, Pick<CampaignLevelProgress, 'pending' | 'completed'>>,
+  orderEnforced: boolean,
+  lockReason: (level: DrawLevel) => string | null
+): Record<DrawLevel, boolean> {
+  const BSM = progress.BSM.pending === 0 && progress.BSM.completed > 0;
+  const ASM = orderEnforced
+    ? BSM && lockReason('ASM') === null && progress.ASM.pending === 0
+    : progress.ASM.pending === 0 && progress.ASM.completed > 0;
+  const RSM = orderEnforced
+    ? ASM && lockReason('RSM') === null && progress.RSM.pending === 0
+    : progress.RSM.pending === 0 && progress.RSM.completed > 0;
+  const ZSM = orderEnforced
+    ? RSM && lockReason('ZSM') === null && progress.ZSM.pending === 0 && progress.ZSM.completed > 0
+    : progress.ZSM.pending === 0 && progress.ZSM.completed > 0;
+  return { BSM, ASM, RSM, ZSM };
+}
+
+/**
  * Campaign-wide workflow status across ALL active ZSMs: BSM -> ASM -> RSM -> ZSM.
  * Every list holds the scopes of every ZSM (each item carries zsm_id / zsm_name), and a level unlocks
  * only when every eligible scope of the previous level(s) in every ZSM is completed
@@ -277,16 +301,12 @@ export async function getWorkflowStatus(
   // Level done = nothing pending in any ZSM (BSM/ZSM also need >= 1 completed). With the level order
   // enforced (DRAW_ENFORCE_LEVEL_ORDER=true) a level is only done when it is unlocked and the previous one is done.
   const orderEnforced = isLevelOrderEnforced();
-  const isBsmLevelCompleted = progress.BSM.pending === 0 && progress.BSM.completed > 0;
-  const isAsmLevelCompleted = orderEnforced
-    ? isBsmLevelCompleted && lockReason('ASM') === null && progress.ASM.pending === 0
-    : progress.ASM.pending === 0 && progress.ASM.completed > 0;
-  const isRsmLevelCompleted = orderEnforced
-    ? isAsmLevelCompleted && lockReason('RSM') === null && progress.RSM.pending === 0
-    : progress.RSM.pending === 0 && progress.RSM.completed > 0;
-  const isZsmLevelCompleted = orderEnforced
-    ? isRsmLevelCompleted && lockReason('ZSM') === null && progress.ZSM.pending === 0 && progress.ZSM.completed > 0
-    : progress.ZSM.pending === 0 && progress.ZSM.completed > 0;
+  const {
+    BSM: isBsmLevelCompleted,
+    ASM: isAsmLevelCompleted,
+    RSM: isRsmLevelCompleted,
+    ZSM: isZsmLevelCompleted,
+  } = computeLevelCompletion(progress, orderEnforced, lockReason);
 
   let currentActiveLevel: DrawLevel = 'BSM';
   if (!isBsmLevelCompleted) currentActiveLevel = 'BSM';

@@ -30,6 +30,8 @@ import '../../styles/draw-tokens.css';
 import Confetti from '../../components/draw/Confetti';
 import PrizeVideoBackdrop from '../../components/draw/PrizeVideoBackdrop';
 import PrizeVideoReveal from '../../components/draw/PrizeVideoReveal';
+import ThankYouScreen from '../../components/draw/ThankYouScreen';
+import { operatorShowsThankYou, isThankYouPreview } from '../../utils/thankYou';
 import { firstVideoWinner, prizeVideoFor, prizeRevealLabel, revealScopeText, revealHierarchyText } from '../../utils/prizeVideos';
 import { levelLabel, levelPluralLabel } from '../../utils/levelLabels';
 import { isJwtExpired, DRAW_OPERATOR_SESSION_KEYS } from '../../utils/authSession';
@@ -1696,6 +1698,56 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
     void fetchStatus(true);
   };
 
+  // --- THANK YOU: every draw of the campaign is completed (or the admin preview ?preview=thankyou) ---
+  const previewThankYou = typeof window !== 'undefined' && isThankYouPreview(window.location.search);
+  const thankYouActions = (
+    <>
+      <a href="/admin/winners" className="dl-thankyou-link" data-testid="thank-you-view-winners">
+        <Trophy className="w-4 h-4" />
+        <span>View winners</span>
+      </a>
+      <button
+        type="button"
+        onClick={() => setIsMuted(!isMuted)}
+        className="dl-icon-btn cursor-pointer"
+        title={isMuted ? 'Unmute Sound' : 'Mute Sound'}
+      >
+        {isMuted ? <VolumeX className="w-5 h-5" style={{ color: 'var(--dl-danger)' }} /> : <Volume2 className="w-5 h-5" style={{ color: 'var(--dl-gold-300)' }} />}
+      </button>
+      <button
+        type="button"
+        onClick={toggleFullscreen}
+        className="dl-icon-btn cursor-pointer"
+        title={isFullscreen ? 'Exit full screen' : 'Full screen'}
+        aria-label={isFullscreen ? 'Exit full screen' : 'Full screen'}
+      >
+        {isFullscreen ? <Minimize2 className="w-5 h-5" /> : <Maximize2 className="w-5 h-5" />}
+      </button>
+      <button
+        type="button"
+        onClick={() => (operator && !previewThankYou ? handleExitDraw() : window.location.assign('/admin/draws'))}
+        className="dl-icon-btn cursor-pointer"
+        title={previewThankYou ? 'Close preview' : 'Lock Draw Screen'}
+      >
+        <LogOut className="w-5 h-5" />
+      </button>
+    </>
+  );
+  if (previewThankYou) {
+    return (
+      <div className="dl-stage fixed inset-0" data-level="ZSM">
+        <ThankYouScreen soundOn={!isMuted} actions={thankYouActions} />
+      </div>
+    );
+  }
+  // Shown on the list screen only (never over a draw or a reveal); a revert brings the list back.
+  const showThankYou = operatorShowsThankYou({
+    allLevelsCompleted: status?.allLevelsCompleted,
+    stage,
+    hasActiveBatch: Boolean(activeBatch),
+    hasRemoteDraw: Boolean(activeRemoteDraw),
+  });
+
   // --- RENDER 1: SIMPLE ACCESS SCREEN ONLY (START123) ---
   if (!operator) {
     return (
@@ -2233,7 +2285,9 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
       ) : null}
 
       {/* --- LOCATION / LEVEL SELECTION POPUP MODAL --- */}
-      {showLocationPopup && (
+      {showThankYou && <ThankYouScreen soundOn={!isMuted} actions={thankYouActions} />}
+
+      {showLocationPopup && !showThankYou && (
         <div className="fixed inset-0 z-50 bg-[rgba(4,6,12,0.84)] backdrop-blur-md flex items-center justify-center p-3 sm:p-4">
           <div className="dl-modal dl-modal-fit dl-enter w-full max-w-2xl p-6 sm:p-8">
 
