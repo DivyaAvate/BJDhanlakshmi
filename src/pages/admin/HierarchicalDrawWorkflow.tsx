@@ -2226,6 +2226,7 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
               variant="broadcast"
               layout={wheelLayout}
               showSlotMachine={isTharPrize}
+              showFullLoanNumbers={isTharPrize}
               winningLoanNumber={
                 isTharPrize
                   ? activeBatch?.currentWinner?.loan_number || activeBatch?.currentWinner?.coupon_id || null

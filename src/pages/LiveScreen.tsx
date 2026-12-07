@@ -1227,6 +1227,11 @@ export default function LiveScreen() {
               spinStartedAtLocalMs={spinStartedAtLocalMs}
               showSpinButton={false}
               showSlotMachine={true}
+              showFullLoanNumbers={
+                // Thar draw only (the server unmasks only the Thar wheel)
+                String(drawLevel || '').toUpperCase() === 'ZSM' &&
+                /thar/i.test(String(currentPrize?.name || spotlightWinner?.prize_name || ''))
+              }
               winningLoanNumber={winningLoanNumber}
               candidateLoanNumbers={candidateLoanNumbers}
               winnerCustomerName={spotlightWinner?.customer_name || null}

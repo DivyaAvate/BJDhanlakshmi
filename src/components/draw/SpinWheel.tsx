@@ -43,6 +43,8 @@ export interface SpinWheelProps {
 
   // Slot-Machine Loan Number Display Props:
   showSlotMachine?: boolean;
+  /** Thar draw only: the slider shows the full loan numbers (see LoanNumberSlotMachine). */
+  showFullLoanNumbers?: boolean;
   winningLoanNumber?: string | null;
   candidateLoanNumbers?: string[];
   winnerCustomerName?: string | null;
@@ -95,6 +97,7 @@ export default function SpinWheel({
   preparingText = 'PREPARING DRAW...',
   hideWinnerCallout = false,
   showSlotMachine = true,
+  showFullLoanNumbers = false,
   winningLoanNumber: propWinningLoanNumber,
   candidateLoanNumbers: propCandidateLoanNumbers,
   winnerCustomerName: propWinnerCustomerName,
@@ -657,6 +660,7 @@ export default function SpinWheel({
             winnerCustomerName={effectiveWinnerCustomerName}
             idleMessage={slotMachineIdleMessage}
             variant={variant === 'broadcast' ? 'broadcast' : 'default'}
+            showFullLoanNumbers={showFullLoanNumbers}
           />
         </div>
       )}

@@ -42,6 +42,12 @@ function FitIdleText({ text, className }: { text: string; className: string }) {
   );
 }
 
+/** True when the wheel's loan numbers came unmasked (Thar draw only): none ends in the XXXX mask. */
+export function isFullLoanList(list: unknown[] | null | undefined): boolean {
+  const vals = (list || []).map((v) => String(v ?? '').trim()).filter(Boolean);
+  return vals.length > 0 && vals.every((v) => v.length > 4 && !/X{4}$/i.test(v));
+}
+
 export interface LoanNumberSlotMachineProps {
   /**
    * The authoritative loan number of the winner selected and persisted by the backend.
@@ -54,6 +60,13 @@ export interface LoanNumberSlotMachineProps {
    * Derived strictly from eligible draw segments/participants.
    */
   candidateLoanNumbers?: string[];
+
+  /**
+   * Thar draw only: show FULL loan numbers (the caller knows it is the Thar draw). Takes effect only
+   * when every candidate really arrived unmasked (the server unmasks only the Thar wheel); otherwise
+   * everything stays masked.
+   */
+  showFullLoanNumbers?: boolean;
 
   /**
    * Whether the lucky draw spin animation is currently active.
@@ -164,13 +177,18 @@ export default function LoanNumberSlotMachine({
   idleMessage = 'READY FOR THE REVEAL',
   className = '',
   emptyMessage = 'NO ELIGIBLE LOAN NUMBER',
-  variant = 'default'
+  variant = 'default',
+  showFullLoanNumbers = false
 }: LoanNumberSlotMachineProps) {
-  // Loan numbers are only ever shown MASKED (last 4 hidden); masking an already masked value is a no-op
-  const cleanWinner = winningLoanNumber && String(winningLoanNumber).trim() ? maskLoanNumber(winningLoanNumber) : null;
+  // Loan numbers are shown MASKED (last 4 hidden; masking twice is a no-op), except in the Thar draw:
+  // the caller opts in AND the wheel arrived with full loan numbers (server: revealTharLoans, Thar only),
+  // so the reel rolls and stops on the full numbers. Any masked candidate -> everything masked.
+  const showFull = useMemo(() => showFullLoanNumbers && isFullLoanList(candidateLoanNumbers), [showFullLoanNumbers, candidateLoanNumbers]);
+  const shown = (v: unknown) => (showFull ? String(v ?? '').trim() : maskLoanNumber(v));
+  const cleanWinner = winningLoanNumber && String(winningLoanNumber).trim() ? shown(winningLoanNumber) : null;
   const maskedCandidates = useMemo(
-    () => (candidateLoanNumbers || []).map((c) => maskLoanNumber(c)).filter(Boolean),
-    [candidateLoanNumbers]
+    () => (candidateLoanNumbers || []).map((c) => (showFull ? String(c ?? '').trim() : maskLoanNumber(c))).filter(Boolean),
+    [candidateLoanNumbers, showFull]
   );
   const durationMs = typeof spinDurationMs === 'number' && spinDurationMs > 0 ? spinDurationMs : 25000;
 

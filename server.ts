@@ -71,6 +71,7 @@ import {
 } from "./src/server/luckyDrawService";
 import { maskMobile, maskPhonesDeep } from "./src/utils/maskMobile";
 import { attachRevealInfo } from "./src/server/revealWinnerInfo";
+import { revealTharLoans } from "./src/server/tharLoanReveal";
 import { maskWheelSegments } from "./src/utils/maskLoanNumber";
 import {
   authenticateWorkflowOperator,
@@ -713,7 +714,7 @@ async function migrateDB() {
 
 async function startServer() {
   const app = express();
-  const PORT = process.env.PORT || 3000;
+  const PORT = process.env.PORT || 5012;
 
   const server = http.createServer(app);
   const io = new SocketIOServer(server, {
@@ -2034,6 +2035,7 @@ async function startServer() {
           subDraw: req.body.subDraw ? String(req.body.subDraw) : null
         });
         await attachRevealInfo(pool, completeResult.winners, (completeResult as any).featured_winner, (completeResult as any).current_winner);
+        await revealTharLoans(pool, completeResult.batch_id, completeResult); // Thar only: full loan numbers in the slider
         // Emit complete draw event with all winners and grouped prizes (phones masked)
         io.emit('BATCH_DRAW_COMPLETED', maskPhonesDeep({
           batchId: completeResult.batch_id,
@@ -2071,6 +2073,7 @@ async function startServer() {
         adminUserId,
         subDraw: req.body.subDraw ? String(req.body.subDraw) : null
       });
+      await revealTharLoans(pool, result.batch_id, result); // Thar only: full loan numbers in the slider
 
       // Emit socket event for live screen synchronization (phones masked)
       if (result.current_winner) {
@@ -2151,6 +2154,7 @@ async function startServer() {
         subDraw: req.body.subDraw ? String(req.body.subDraw) : null
       });
       await attachRevealInfo(pool, result.winners, (result as any).featured_winner, (result as any).current_winner);
+      await revealTharLoans(pool, result.batch_id, result); // Thar only
 
       // Emit complete draw event with all winners and grouped prizes (phones masked)
       io.emit('BATCH_DRAW_COMPLETED', maskPhonesDeep({
@@ -2202,6 +2206,7 @@ async function startServer() {
         winnerId: Number(winnerId)
       });
       await attachRevealInfo(pool, result.current_winner, result.revealed_winners);
+      await revealTharLoans(pool, batchId, result); // Thar only
 
       // Emit socket event for live screen synchronization (phones masked)
       io.emit('BATCH_WINNER_REVEALED', maskPhonesDeep({
@@ -2259,6 +2264,7 @@ async function startServer() {
     const { batchId, scopeName, scopeId, totalWinnersCount, winningIndex, featuredWinner } = req.body;
     // Segments are relayed from the operator screen: re-mask loan numbers before any broadcast.
     const wheelSegments = maskWheelSegments(req.body.wheelSegments);
+    await revealTharLoans(pool, batchId, wheelSegments); // Thar only: full loan numbers, from the DB
     await attachRevealInfo(pool, featuredWinner);
     const maskedFeatured = featuredWinner ? maskPhonesDeep(featuredWinner) : featuredWinner;
     // Draw level drives the per-level spin duration on the LiveScreen (SPIN_DURATION_MS_BY_LEVEL).
@@ -2338,6 +2344,7 @@ async function startServer() {
     const { batchId, scopeName, scopeId, totalWinnersCount, winners, featuredWinner, winningIndex } = req.body;
     // Wheel segments are relayed from the operator screen: re-mask loan numbers (winner cards keep the full number).
     const wheelSegments = maskWheelSegments(req.body.wheelSegments);
+    await revealTharLoans(pool, batchId, wheelSegments); // Thar only: full loan numbers, from the DB
     // Winner cards show the drawn loan number: fill any missing loan_number from winners.loan_number
     const needsLoan = (w: any) => w && !(w.loan_number && String(w.loan_number).trim());
     if (batchId && ((Array.isArray(winners) && winners.some(needsLoan)) || needsLoan(featuredWinner))) {
@@ -2450,6 +2457,7 @@ async function startServer() {
         : batchDetails?.status === 'IN_PROGRESS'
           ? await generateInProgressWheel(pool, batchDetails, topWinner, winners)
           : generateWheelSegments(topWinner, winners);
+      await revealTharLoans(pool, batchId, wheelData); // Thar only
       res.json({
         success: true,
         batchId,
@@ -2518,6 +2526,7 @@ async function startServer() {
       });
       const ab: any = activeBatch;
       if (ab) await attachRevealInfo(pool, ab.winners, ab.revealed_winners, ab.revealedWinners, ab.current_winner, ab.featured_winner);
+      if (ab) await revealTharLoans(pool, ab.batch_id, ab); // Thar only
 
       res.json({ success: true, activeBatch });
     } catch (err: any) {
