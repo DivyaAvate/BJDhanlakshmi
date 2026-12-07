@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { PlayCircle, RotateCw } from 'lucide-react';
 import LoanNumberSlotMachine from './LoanNumberSlotMachine';
-import { maskLoanNumber } from '../../utils/maskLoanNumber';
 import { fitWheelLabel, pickVisibleSegments, WHEEL_HUB_GAP, WHEEL_RIM_GAP } from './wheelLabels';
 // Broadcast-variant styles (draw-tokens.css) are imported by the pages that render it.
 
@@ -54,6 +53,9 @@ export interface SpinWheelProps {
   layout?: 'stack' | 'side';
   sideContent?: React.ReactNode;
 }
+
+/** Text shown on every wheel segment (auto-fitted between the hub and the rim). */
+export const WHEEL_SEGMENT_TEXT = 'Dhanlakshmi Mahaevents';
 
 const DEFAULT_SEGMENTS: WheelSegment[] = [
   { id: '1', couponId: 'LUCKY-01', customerName: 'Dhanlakshmi', color: '#b91c1c' },
@@ -497,14 +499,12 @@ export default function SpinWheel({
               const isWinnerSegment = hasLanded && i === winningIndex;
               const midAngle = i * sliceAngle + sliceAngle / 2;
 
-              // Segments show the MASKED loan number (server already masks; masking again is a no-op).
-              // Placeholder segments without a loan number fall back to their label.
-              const segmentLabel = segment.loanNumber && String(segment.loanNumber).trim()
-                ? maskLoanNumber(segment.loanNumber)
-                : segment.couponId;
+              // Every segment shows the organiser's name (display only: which segment wins and where the
+              // wheel stops are unchanged). Loan numbers roll in the slot panel instead.
+              const segmentLabel = WHEEL_SEGMENT_TEXT;
               const fit = fitWheelLabel({
                 label: segmentLabel,
-                name: segment.customerName,
+                name: null,
                 sliceDeg: sliceAngle,
                 rInner: hubRadiusUnits + WHEEL_HUB_GAP,
                 rOuter: radius - WHEEL_RIM_GAP,

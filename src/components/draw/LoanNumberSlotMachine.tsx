@@ -1,5 +1,46 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { ShieldCheck, Sparkles, CheckCircle2, RotateCw, AlertCircle } from 'lucide-react';
+import { maskLoanNumber } from '../../utils/maskLoanNumber';
+
+/**
+ * Idle text that always fits its row: shown at its normal size, and scaled down only when it would
+ * otherwise be cut off (e.g. "READY FOR THE REVEAL" in a narrow panel).
+ */
+function FitIdleText({ text, className }: { text: string; className: string }) {
+  const boxRef = useRef<HTMLDivElement | null>(null);
+  const textRef = useRef<HTMLSpanElement | null>(null);
+  const [scale, setScale] = useState(1);
+  useEffect(() => {
+    const box = boxRef.current;
+    const el = textRef.current;
+    if (!box || !el) return;
+    const fit = () => {
+      const avail = box.clientWidth;
+      const need = el.scrollWidth;
+      setScale(need > 0 && avail > 0 && need > avail ? Math.max(0.5, avail / need) : 1);
+    };
+    fit();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(fit) : null;
+    ro?.observe(box);
+    window.addEventListener('resize', fit);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', fit);
+    };
+  }, [text]);
+  return (
+    <div ref={boxRef} className="w-full min-w-0 flex items-center justify-center overflow-hidden">
+      <span
+        ref={textRef}
+        data-testid="slot-idle-text"
+        className={`${className} whitespace-nowrap inline-block`}
+        style={scale < 1 ? { transform: `scale(${scale})`, transformOrigin: 'center' } : undefined}
+      >
+        {text}
+      </span>
+    </div>
+  );
+}
 
 export interface LoanNumberSlotMachineProps {
   /**
@@ -125,7 +166,12 @@ export default function LoanNumberSlotMachine({
   emptyMessage = 'NO ELIGIBLE LOAN NUMBER',
   variant = 'default'
 }: LoanNumberSlotMachineProps) {
-  const cleanWinner = winningLoanNumber && String(winningLoanNumber).trim() ? String(winningLoanNumber).trim() : null;
+  // Loan numbers are only ever shown MASKED (last 4 hidden); masking an already masked value is a no-op
+  const cleanWinner = winningLoanNumber && String(winningLoanNumber).trim() ? maskLoanNumber(winningLoanNumber) : null;
+  const maskedCandidates = useMemo(
+    () => (candidateLoanNumbers || []).map((c) => maskLoanNumber(c)).filter(Boolean),
+    [candidateLoanNumbers]
+  );
   const durationMs = typeof spinDurationMs === 'number' && spinDurationMs > 0 ? spinDurationMs : 25000;
 
   // Reduced motion preference check
@@ -135,10 +181,10 @@ export default function LoanNumberSlotMachine({
 
   // Construct the reel items strip
   const reelItems = useMemo(() => {
-    return generateReelStrip(cleanWinner, candidateLoanNumbers, idleMessage, emptyMessage, 54);
-  }, [cleanWinner, candidateLoanNumbers, idleMessage, emptyMessage]);
+    return generateReelStrip(cleanWinner, maskedCandidates, idleMessage, emptyMessage, 54);
+  }, [cleanWinner, maskedCandidates, idleMessage, emptyMessage]);
 
-  const isEmpty = !cleanWinner && candidateLoanNumbers.length === 0;
+  const isEmpty = !cleanWinner && maskedCandidates.length === 0;
 
   // Track target index on the strip (0 is idleMessage, reelItems.length - 1 is the winning item)
   const [targetIndex, setTargetIndex] = useState<number>(() => {
@@ -217,16 +263,15 @@ export default function LoanNumberSlotMachine({
     }
 
     prevSpinningRef.current = isSpinning;
-
-    return () => {
-      if (spinTimerRef.current) {
-        clearTimeout(spinTimerRef.current);
-      }
-      if (rafRef.current) {
-        cancelAnimationFrame(rafRef.current);
-      }
-    };
+    // No cleanup here: this effect also re-runs mid-spin (e.g. the remaining duration is recomputed right
+    // after the spin starts), and cancelling the pending frame then left the reel on its idle text.
   }, [isSpinning, durationMs, reelItems.length, prefersReducedMotion]);
+
+  // Timers end with the component only
+  useEffect(() => () => {
+    if (spinTimerRef.current) clearTimeout(spinTimerRef.current);
+    if (rafRef.current) cancelAnimationFrame(rafRef.current);
+  }, []);
 
   // Calculate translation percentage: -( (targetIndex / reelItems.length) * 100 )%
   const totalItems = reelItems.length;
@@ -282,7 +327,7 @@ export default function LoanNumberSlotMachine({
             />
             <span className="text-[10px] sm:text-xs xl:text-sm font-black tracking-[0.2em] xl:tracking-[0.12em] whitespace-nowrap uppercase text-[#F5D77F]/90">
               {isSpinning
-                ? 'SCANNING LOAN ACCOUNTS...'
+                ? ''
                 : isLandedFinal
                 ? 'OFFICIAL WINNING LOAN ACCOUNT'
                 : 'OFFICIAL LOAN NUMBER REVEAL'}
@@ -359,6 +404,12 @@ export default function LoanNumberSlotMachine({
                       key={`reel-item-${idx}-${loanNum}`}
                       className="h-12 sm:h-14 flex items-center justify-center shrink-0 px-4 sm:px-8 text-center"
                     >
+                      {isIdleSlot ? (
+                        <FitIdleText
+                          text={loanNum}
+                          className="font-sans font-black tracking-widest text-xs sm:text-sm xl:text-base uppercase text-[#F5D77F] drop-shadow-[0_0_8px_rgba(245,215,127,0.4)]"
+                        />
+                      ) : (
                       <span
                         className={`transition-colors duration-300 truncate max-w-full ${
                           isIdleSlot
@@ -372,6 +423,7 @@ export default function LoanNumberSlotMachine({
                       >
                         {loanNum}
                       </span>
+                      )}
                     </div>
                   );
                 })}

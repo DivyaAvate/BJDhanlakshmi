@@ -123,7 +123,7 @@ function runSlotMachineTests() {
     assert(slotIdx !== -1, 'SpinWheel renders Slot Machine (#loan-number-slot-window)');
     assert(slotIdx > btnIdx, 'Slot Machine is rendered directly below the Spin button inside SpinWheel');
     assert(nativeWheelHtml.includes('READY FOR THE REVEAL'), 'Slot Machine displays "READY FOR THE REVEAL" in idle state');
-    assert(nativeWheelHtml.includes('LN-2026-1003'), 'Slot Machine contains authoritative winning loan number');
+    assert(nativeWheelHtml.includes('LN-2026-XXXX') && !nativeWheelHtml.includes('LN-2026-1003'), 'Slot Machine contains the winning loan number, masked (last 4 hidden)');
   }
 
   // ---------------------------------------------------------------------------
@@ -180,7 +180,7 @@ function runSlotMachineTests() {
       />
     );
 
-    assert(spinningHtml.includes('SCANNING LOAN ACCOUNTS...'), 'Displays scanning/spinning marquee when isSpinning=true');
+    assert(!spinningHtml.includes('SCANNING LOAN ACCOUNTS') && spinningHtml.includes('SYNCED'), 'While spinning: no "SCANNING LOAN ACCOUNTS" label, SYNCED badge kept');
     assert(spinningHtml.includes('Synchronized with Live Wheel'), 'Displays synchronized with live wheel status badge');
     assert(spinningHtml.includes('data-testid="loan-number-reel-strip"'), 'Reel strip is mounted for vertical scrolling');
   }
@@ -201,7 +201,7 @@ function runSlotMachineTests() {
       />
     );
 
-    assert(landedHtml.includes(targetWinnerLoan), 'Reel strip contains the authoritative backend winner loan number');
+    assert(landedHtml.includes(`${targetWinnerLoan.slice(0, -4)}XXXX`) && !landedHtml.includes(targetWinnerLoan), 'Reel strip ends on the backend winner loan number, masked');
     assert(landedHtml.includes('WINNER LOAN ACCOUNT'), 'Header changes to WINNER LOAN ACCOUNT after landing');
     assert(landedHtml.includes('Verified Winner Loan Account (Sandip Karale)'), 'Footer confirms database-verified winner and customer name');
     assert(landedHtml.includes('text-[#FDE047]'), 'Winner number receives highlighted golden celebration styling');
@@ -247,7 +247,7 @@ function runSlotMachineTests() {
       />
     );
 
-    assert(reconnectedHtml.includes('LN-RELOAD-555'), 'Preserves verified winner loan number on reload/reconnect');
+    assert(reconnectedHtml.includes('LN-RELOADXXXX') && !reconnectedHtml.includes('LN-RELOAD-555'), 'Preserves the (masked) winner loan number on reload/reconnect');
     assert(!reconnectedHtml.includes('SCANNING LOAN ACCOUNTS...'), 'Does not trigger spin animation on page reload');
     assert(reconnectedHtml.includes('Verified Winner Loan Account'), 'Immediately shows verified status badge');
   }
