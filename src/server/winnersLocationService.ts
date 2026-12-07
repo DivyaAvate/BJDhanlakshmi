@@ -462,3 +462,63 @@ export async function streamLocationPdf(
   });
   return { pages: pageNo, expectedPages: totalPages };
 }
+
+/**
+ * One winner's details as a one-page A4 PDF (admin Winners drawer: "Export this winner (PDF)").
+ * Full mobile number (admin only). Same fonts and logo as the location PDFs.
+ */
+export async function streamWinnerPdf(out: NodeJS.WritableStream, w: any) {
+  const doc = new PDFDocument({ size: 'A4', margin: 0, info: { Title: `Winner — ${w.customer_name || ''}`, Author: 'B.J. Dhanlakshmi Mahaevents' } });
+  const regular = findAsset('fonts/NotoSansDevanagariPDF-Regular.ttf');
+  const bold = findAsset('fonts/NotoSansDevanagariPDF-Bold.ttf');
+  let R = 'Helvetica', B = 'Helvetica-Bold';
+  try {
+    if (regular) { doc.registerFont('DL-Regular', regular); R = 'DL-Regular'; }
+    if (bold) { doc.registerFont('DL-Bold', bold); B = 'DL-Bold'; }
+  } catch (e) { console.warn('[winner PDF] font registration failed, using Helvetica:', e); }
+  const logo = findAsset('logo2.png');
+  doc.pipe(out as any);
+
+  const W = doc.page.width, M = 48, CW = W - M * 2;
+  doc.rect(0, 0, W, 110).fill('#0B1F3A');
+  if (logo) { try { doc.image(logo, M, 24, { height: 62 }); } catch { /* logo optional */ } }
+  doc.fillColor('#F5D77F').font(B).fontSize(11).text(EVENT_TITLE.toUpperCase(), M + 80, 34, { width: CW - 80, characterSpacing: 1 });
+  doc.fillColor('#FFFFFF').font(B).fontSize(22).text('Winner details', M + 80, 54, { width: CW - 80 });
+
+  let y = 140;
+  doc.fillColor('#0B1F3A').font(B).fontSize(24).text(String(w.customer_name || '—'), M, y, { width: CW });
+  y = doc.y + 4;
+  doc.fillColor('#555555').font(R).fontSize(12).text(`Mobile: ${w.customer_mobile || '—'}`, M, y, { width: CW });
+  y = doc.y + 6;
+  const pill = `${levelLabel(w.draw_level)} · ${w.prize_name || ''}`;
+  doc.font(B).fontSize(11);
+  const pw = Math.min(CW, doc.widthOfString(pill) + 24);
+  doc.roundedRect(M, y, pw, 22, 11).fill('#FBF1D6');
+  doc.fillColor('#7A5A12').font(B).fontSize(11).text(pill, M + 12, y + 5, { width: pw - 24, lineBreak: false, ellipsis: true });
+  y += 40;
+
+  const row = (label: string, value: string) => {
+    doc.moveTo(M, y).lineTo(M + CW, y).lineWidth(0.5).strokeColor('#E5E7EB').stroke();
+    y += 9;
+    doc.fillColor('#6B7280').font(R).fontSize(10).text(label.toUpperCase(), M, y, { width: 150, characterSpacing: 0.5 });
+    doc.fillColor('#111827').font(B).fontSize(12).text(value || '—', M + 160, y - 1, { width: CW - 160 });
+    y = Math.max(doc.y, y + 14) + 9;
+  };
+  row('Loan No.', String(w.loan_number || ''));
+  row('Coupon', String(w.coupon_code || ''));
+  row('Prize', String(w.prize_name || ''));
+  row('Draw level', levelLabel(w.draw_level));
+  row('Location', String(w.location_name || ''));
+  row('Shop', String(w.shop_name || ''));
+  row(levelLabel('BSM'), String(w.silver_name || ''));
+  row(levelLabel('ASM'), String(w.gold_name || ''));
+  row(levelLabel('RSM'), String(w.platinum_name || ''));
+  row(levelLabel('ZSM'), String(w.diamond_name || ''));
+  row('Batch ID', String(w.batch_id || ''));
+  row('Declared', String(w.declared_at_ist || ''));
+  doc.moveTo(M, y).lineTo(M + CW, y).lineWidth(0.5).strokeColor('#E5E7EB').stroke();
+
+  doc.fillColor('#9CA3AF').font(R).fontSize(9).text(`Exported ${formatISTDateTime(new Date())} IST · Confidential: contains the winner's full mobile number`, M, doc.page.height - 40, { width: CW, align: 'center', lineBreak: false });
+  doc.end();
+  await new Promise<void>((resolve, reject) => { out.on('finish', () => resolve()); out.on('close', () => resolve()); doc.on('error', reject); });
+}

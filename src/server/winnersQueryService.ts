@@ -235,7 +235,11 @@ async function summary(pool: any, from: string, params: any[]) {
     params
   );
   const prizeCounts = rows.map((r: any) => ({ ...r, prize_id: Number(r.prize_id), count: Number(r.count) }));
-  return { total_winners: prizeCounts.reduce((a: number, r: any) => a + r.count, 0), prize_counts: prizeCounts };
+  // Winners per draw level (admin KPI cards), same filters
+  const [lv]: any = await pool.query(`SELECT db.draw_level, COUNT(*) AS count ${from} GROUP BY db.draw_level`, params);
+  const levelCounts: Record<string, number> = { BSM: 0, ASM: 0, RSM: 0, ZSM: 0 };
+  for (const r of lv || []) levelCounts[String(r.draw_level)] = Number(r.count);
+  return { total_winners: prizeCounts.reduce((a: number, r: any) => a + r.count, 0), prize_counts: prizeCounts, level_counts: levelCounts };
 }
 
 export async function listWinners(
@@ -294,6 +298,13 @@ export async function listWinnerShops(
 }
 
 /** Filter choices: only values that occur among the caller's declared winners. */
+/** One declared winner (admin), with hierarchy names; null when not found / reverted. */
+export async function getAdminWinner(pool: any, id: number) {
+  const { from, params } = buildBase({ kind: 'admin' }, {} as WinnersFilters, { withFilters: false, withHierarchy: true });
+  const [rows]: any = await pool.query(`SELECT ${SELECT_COLUMNS}${HIERARCHY_COLUMNS} ${from} AND w.id = ? LIMIT 1`, [...params, id]);
+  return rows?.[0] ? mapRow(rows[0], false) : null;
+}
+
 export async function getWinnerFilterOptions(pool: any, scope: WinnersScope) {
   const { from, params } = buildBase(scope, {}, { withFilters: false });
   const [prizes]: any = await pool.query(`SELECT DISTINCT p.id, p.name, p.tier ${from} ORDER BY p.tier ASC, p.name ASC`, params);

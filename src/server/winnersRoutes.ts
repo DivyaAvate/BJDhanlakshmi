@@ -19,6 +19,7 @@ import { authenticateHierarchyToken } from './hierarchy/hierarchyAuth';
 import {
   WinnersScope,
   exportWinnersWorkbook,
+  getAdminWinner,
   getWinnerFilterOptions,
   listWinnerShops,
   listWinners,
@@ -26,7 +27,7 @@ import {
 } from './winnersQueryService';
 import { levelLabel } from '../utils/levelLabels';
 import { diamondDisplayName } from '../utils/diamondName';
-import { exportFilename, loadLocationGroups, locationOverview, streamLocationPdf, streamLocationWorkbook } from './winnersLocationService';
+import { exportFilename, loadLocationGroups, locationOverview, streamLocationPdf, streamLocationWorkbook, streamWinnerPdf } from './winnersLocationService';
 
 const HIERARCHY_ROLES = ['ZSM', 'RSM', 'ASM', 'BSM'];
 
@@ -116,6 +117,24 @@ export function registerWinnersRoutes(app: any, pool: any) {
   });
 
   app.get('/api/admin/winners/locations/export', authenticateToken, (req: any, res: any) => handleLocationExport(pool, req, res));
+
+  // One winner as a PDF (Winners drawer). Admin only, like the rest of /api/admin/winners.
+  app.get('/api/admin/winners/:id/pdf', authenticateToken, async (req: any, res: any) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ success: false, message: 'Invalid winner id' });
+    try {
+      const w = await getAdminWinner(pool, id);
+      if (!w) return res.status(404).json({ success: false, message: 'Winner not found' });
+      const safe = String(w.customer_name || 'winner').replace(/[^A-Za-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 40) || 'winner';
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', `attachment; filename="winner_${id}_${safe}.pdf"`);
+      res.setHeader('Cache-Control', 'no-store');
+      await streamWinnerPdf(res, w);
+    } catch (err: any) {
+      if (res.headersSent) { console.error('winner PDF error:', err); res.destroy?.(err); return; }
+      fail(res, err, 'export winner PDF');
+    }
+  });
 
   app.get('/api/admin/winners/export', authenticateToken, async (req: any, res: any) => {
     try {

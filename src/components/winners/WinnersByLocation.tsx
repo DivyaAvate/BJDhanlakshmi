@@ -12,8 +12,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next';
 import { ArrowLeft, ChevronDown, FileSpreadsheet, FileText, MapPin, RefreshCw, Trophy, X } from 'lucide-react';
 import { levelLabel } from '../../utils/levelLabels';
-import { RetailerPager, RetailerSearchBar, RetailerSearchEmpty, useRetailerListSearch } from '../retailer/RetailerListSearch';
-import { LEVEL_BADGE, splitDateTime } from './AdminWinnersTable';
+import { RetailerSearchBar, RetailerSearchEmpty, useRetailerListSearch } from '../retailer/RetailerListSearch';
+import AdminWinnersTable, { WinnersPager, splitDateTime } from './AdminWinnersTable';
 import type { WinnerRow } from './WinnersExplorer';
 
 interface LocationRow {
@@ -35,7 +35,6 @@ interface Options {
 type Fmt = 'pdf' | 'xlsx';
 
 const PAGE_SIZE = 25;
-const badgeCls = (level: string) => LEVEL_BADGE[String(level || '').toUpperCase()] || 'bg-gray-100 text-gray-700 border-gray-200';
 const prizesText = (l: LocationRow) => l.prize_counts.map((p) => `${p.prize_name} ${p.count}`).join(' · ');
 
 export default function WinnersByLocation(props: { getToken: () => string }) {
@@ -194,6 +193,7 @@ export default function WinnersByLocation(props: { getToken: () => string }) {
           locationId={locationId}
           filterParams={filterParams}
           authFetch={authFetch}
+          getToken={props.getToken}
           exporting={exporting}
           onExport={(fmt, search) => doExport(fmt, locationId, search)}
           onBack={() => setLocationId(null)}
@@ -401,6 +401,7 @@ function LocationView(props: {
   locationId: number;
   filterParams: (extra?: Record<string, string | number | undefined>) => URLSearchParams;
   authFetch: (url: string) => Promise<Response>;
+  getToken: () => string;
   exporting: string | null;
   onExport: (fmt: Fmt, search: string) => void;
   onBack: () => void;
@@ -413,7 +414,8 @@ function LocationView(props: {
   const [totalPages, setTotalPages] = useState(1);
   const [loading, setLoading] = useState(true);
   const reqId = useRef(0);
-  const qs = props.filterParams({ location_id: props.locationId, search: search.activeSearch || undefined, page, limit: PAGE_SIZE }).toString();
+  const [pageSize, setPageSize] = useState<number>(PAGE_SIZE);
+  const qs = props.filterParams({ location_id: props.locationId, search: search.activeSearch || undefined, page, limit: pageSize }).toString();
   useEffect(() => { setPage(1); }, [props.locationId]);
   useEffect(() => {
     const id = ++reqId.current;
@@ -432,8 +434,6 @@ function LocationView(props: {
   }, [qs]);
 
   const l = props.location;
-  const th = 'sticky top-0 z-20 bg-slate-100 px-3 py-3 text-left text-xs font-bold uppercase tracking-wide text-slate-600 border-b border-slate-200 whitespace-nowrap';
-  const td = 'px-3 py-2.5 align-top border-b border-slate-100';
   const busy = (fmt: Fmt) => props.exporting === `${fmt}:${props.locationId}`;
   const kv = (k: string, v: string[] | string) => (
     <div className="min-w-0">
@@ -497,65 +497,10 @@ function LocationView(props: {
           <div className="py-14 px-6 text-center text-gray-500"><Trophy className="w-8 h-8 mx-auto text-gray-300 mb-3" /><p className="font-semibold">{t('winnersExplorer.noMatch')}</p></div>
         ) : (
           <>
-            <div className="hidden md:block overflow-auto max-h-[72vh]" data-testid="loc-winners-scroll">
-              <table className="w-full border-separate border-spacing-0 text-sm text-gray-800">
-                <thead>
-                  <tr>
-                    <th className={`${th} text-right`}>#</th>
-                    <th className={th}>{t('winnersExplorer.colName')}</th>
-                    <th className={th}>{t('winnersExplorer.colMobile')}</th>
-                    <th className={th}>{t('winnersExplorer.colLoan')}</th>
-                    <th className={th}>{t('winnersExplorer.colCoupon')}</th>
-                    <th className={th}>{t('winnersExplorer.colPrize')}</th>
-                    <th className={th}>{t('winnersExplorer.colLevel')}</th>
-                    <th className={th}>{t('winnersExplorer.colShop')}</th>
-                    <th className={`${th} text-right`}>{t('winnersExplorer.colDate')}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {rows.map((w, i) => {
-                    const bg = `${i % 2 ? 'bg-slate-50' : 'bg-white'} group-hover:bg-blue-50`;
-                    const [date, time] = splitDateTime(w.declared_at_ist);
-                    return (
-                      <tr key={w.id} className="group" data-testid="loc-winner-row">
-                        <td className={`${td} ${bg} text-right text-gray-500 tabular-nums`}>{(page - 1) * PAGE_SIZE + i + 1}</td>
-                        <td className={`${td} ${bg} font-semibold text-gray-900`}><div className="line-clamp-2 max-w-[15rem] min-w-[9rem]" title={w.customer_name}>{w.customer_name}</div></td>
-                        <td className={`${td} ${bg} font-mono text-xs text-gray-700 whitespace-nowrap`}>{w.customer_mobile}</td>
-                        <td className={`${td} ${bg} font-mono font-semibold text-[#1557B0] whitespace-nowrap`} data-testid="loc-winner-loan">{w.loan_number || '—'}</td>
-                        <td className={`${td} ${bg} font-mono text-xs text-gray-600 whitespace-nowrap`}>{w.coupon_code || '—'}</td>
-                        <td className={`${td} ${bg} font-semibold`}><span className="block truncate max-w-[11rem]" title={w.prize_name}>{w.prize_name}</span></td>
-                        <td className={`${td} ${bg} whitespace-nowrap`}><span className={`px-2 py-0.5 rounded-full border text-[11px] font-bold ${badgeCls(w.draw_level)}`}>{levelLabel(w.draw_level)}</span></td>
-                        <td className={`${td} ${bg}`}><span className="block truncate max-w-[13rem] min-w-[6rem]" title={w.shop_name}>{w.shop_name || '—'}</span></td>
-                        <td className={`${td} ${bg} text-right whitespace-nowrap`}><div>{date}</div>{time && <div className="text-xs text-gray-500">{time}</div>}</td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-            <ul className="md:hidden divide-y divide-gray-100">
-              {rows.map((w, i) => (
-                <li key={w.id} className="p-4 text-sm" data-testid="loc-winner-card">
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0">
-                      <div className="font-bold text-gray-900 break-words"><span className="text-gray-400 font-normal mr-1">{(page - 1) * PAGE_SIZE + i + 1}.</span>{w.customer_name}</div>
-                      <div className="text-xs text-gray-500 font-mono mt-0.5">{w.customer_mobile}</div>
-                    </div>
-                    <span className={`shrink-0 px-2 py-0.5 rounded-full border text-[11px] font-bold ${badgeCls(w.draw_level)}`}>{levelLabel(w.draw_level)}</span>
-                  </div>
-                  <div className="mt-1.5 font-semibold text-[#1557B0] break-words">{w.prize_name}</div>
-                  <dl className="mt-2 grid grid-cols-[6.5rem_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs">
-                    <dt className="text-gray-500">{t('winnersExplorer.colLoan')}</dt><dd className="font-mono font-semibold whitespace-nowrap">{w.loan_number || '—'}</dd>
-                    <dt className="text-gray-500">{t('winnersExplorer.colCoupon')}</dt><dd className="font-mono whitespace-nowrap">{w.coupon_code || '—'}</dd>
-                    <dt className="text-gray-500">{t('winnersExplorer.colShop')}</dt><dd className="truncate">{w.shop_name || '—'}</dd>
-                    <dt className="text-gray-500">{t('winnersExplorer.colDate')}</dt><dd>{w.declared_at_ist}</dd>
-                  </dl>
-                </li>
-              ))}
-            </ul>
+            <AdminWinnersTable rows={rows} getToken={props.getToken} toolbarLeft={t('winnersExplorer.winnersCount', { count: total })} />
           </>
         )}
-        <RetailerPager page={page} totalPages={totalPages} onPage={setPage} />
+        <WinnersPager page={page} totalPages={totalPages} total={total} pageSize={pageSize} onPage={setPage} onPageSize={(n) => { setPageSize(n); setPage(1); }} />
       </div>
     </div>
   );

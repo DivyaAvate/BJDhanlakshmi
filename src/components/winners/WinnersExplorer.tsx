@@ -336,7 +336,7 @@ export default function WinnersExplorer(props: WinnersExplorerProps) {
             <ShopWinners key={shopId} apiBase={props.apiBase} authFetch={authFetch} params={buildParams({ ...filters, shopId: String(shopId) }, search.activeSearch, {})} />
           )} />
         ) : (
-          props.adminTable ? <AdminWinnersTable rows={rows} /> : <WinnersTable rows={rows} showDiamond={props.showZsmFilter} />
+          props.adminTable ? <AdminWinnersTable rows={rows} getToken={props.getToken} /> : <WinnersTable rows={rows} showDiamond={props.showZsmFilter} />
         )}
 
         <RetailerPager page={page} totalPages={totalPages} onPage={setPage} />
@@ -350,7 +350,7 @@ export default function WinnersExplorer(props: WinnersExplorerProps) {
   );
 }
 
-function PrizeMultiSelect(props: { prizes: { id: number; name: string }[]; selected: number[]; onChange: (ids: number[]) => void }) {
+export function PrizeMultiSelect(props: { prizes: { id: number; name: string }[]; selected: number[]; onChange: (ids: number[]) => void; compact?: boolean }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const boxRef = useRef<HTMLDivElement>(null);
@@ -369,12 +369,14 @@ function PrizeMultiSelect(props: { prizes: { id: number; name: string }[]; selec
     props.onChange(props.selected.includes(id) ? props.selected.filter((x) => x !== id) : [...props.selected, id]);
   return (
     <div className="block text-xs font-semibold text-gray-600 relative" ref={boxRef}>
-      {t('winnersExplorer.prize')}
+      {props.compact ? <span className="sr-only">{t('winnersExplorer.prize')}</span> : t('winnersExplorer.prize')}
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
-        className="mt-1 w-full px-3 py-2 text-sm bg-white border border-gray-200 rounded-xl flex items-center justify-between gap-2 text-left font-normal text-gray-800 cursor-pointer"
+        className={props.compact
+          ? 'w-full h-9 px-3 text-sm bg-white border border-slate-200 rounded-lg flex items-center justify-between gap-2 text-left font-normal text-slate-700 cursor-pointer'
+          : 'mt-1 w-full px-3 py-2 text-sm bg-white border border-gray-200 rounded-xl flex items-center justify-between gap-2 text-left font-normal text-gray-800 cursor-pointer'}
       >
         <span className="truncate">{label}</span>
         <ChevronDown className="w-4 h-4 text-gray-400 shrink-0" />
