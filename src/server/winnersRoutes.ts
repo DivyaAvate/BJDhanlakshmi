@@ -1,7 +1,7 @@
 /**
  * Winners endpoints for the hierarchy portals and the admin Winners page (see winnersQueryService.ts).
  *
- * Hierarchy (Silver / Gold / Platinum / Diamond users): scope from the token only, mobile masked.
+ * Hierarchy (Silver / Gold / Platinum / Diamond users): scope from the token only (own tree), full mobile.
  *   GET /api/hierarchy/winners           flat list (page, limit, filters, search) + per-prize summary
  *   GET /api/hierarchy/winners/shops     winners grouped by shop (page, limit, same filters)
  *   GET /api/hierarchy/winners/options   filter choices inside the caller's scope
@@ -71,7 +71,7 @@ export function registerWinnersRoutes(app: any, pool: any) {
   app.get('/api/hierarchy/winners', ...hierarchyAuth, async (req: any, res: any) => {
     try {
       const data = await listWinners(pool, hierarchyScope(req), parseWinnersFilters(req.query, { allowZsm: false }), {
-        page: req.query.page, limit: req.query.limit, maskMobiles: true,
+        page: req.query.page, limit: req.query.limit, maskMobiles: false,
       });
       res.json({ success: true, ...data });
     } catch (err) { fail(res, err, 'load winners'); }
@@ -96,7 +96,7 @@ export function registerWinnersRoutes(app: any, pool: any) {
     try {
       const u = req.hierarchyUser;
       const out = await exportWinnersWorkbook(pool, hierarchyScope(req), parseWinnersFilters(req.query, { allowZsm: false }), {
-        maskMobiles: true,
+        maskMobiles: false,
         title: `Lucky Draw Winners — ${levelLabel(u.role)}: ${u.full_name || u.name || ''}`.trim(),
       });
       sendWorkbook(res, out);

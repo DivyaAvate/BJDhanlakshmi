@@ -3398,7 +3398,7 @@ export function AdminDrawsDashboard() {
                                     {p.customer_name}
                                   </td>
                                   <td className="py-3 px-4 font-mono text-[#6b7280]">
-                                    {p.masked_mobile || p.customer_mobile || '—'}
+                                    {p.customer_mobile || p.masked_mobile || '—'}
                                   </td>
                                   <td className="py-3 px-4 text-center">
                                     <span className="font-mono font-bold px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 text-[11px]">

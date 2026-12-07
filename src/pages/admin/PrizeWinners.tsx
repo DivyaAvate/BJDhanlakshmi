@@ -205,7 +205,7 @@ export function PrizeWinners() {
                   <td className="py-4 px-5">
                     <div className="font-bold text-[#0B1F3A] text-sm">{w.customer_name || 'Customer'}</div>
                     <div className="text-xs text-slate-500 font-mono">
-                      {w.customer_mobile ? `+91 XXXXX X${String(w.customer_mobile).slice(-4)}` : 'Mobile Protected'}
+                      {w.customer_mobile ? `+91 ${w.customer_mobile}` : '—'}
                     </div>
                   </td>
                   <td className="py-4 px-5 bg-[#F7F8FA]/60 group-hover:bg-[#F7F8FA]">

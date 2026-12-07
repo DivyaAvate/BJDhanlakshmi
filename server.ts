@@ -69,7 +69,7 @@ import {
   getBsmLocationEligibility,
   resolveScopeZsmId
 } from "./src/server/luckyDrawService";
-import { maskPhonesDeep } from "./src/utils/maskMobile";
+import { maskMobile, maskPhonesDeep } from "./src/utils/maskMobile";
 import { maskWheelSegments } from "./src/utils/maskLoanNumber";
 import {
   authenticateWorkflowOperator,
@@ -4921,7 +4921,14 @@ WHERE status = 'Generated'
         return res.status(404).json({ error: 'Customer not found.' });
       }
 
-      res.json(rows[0]);
+      // No login: masked like 98XXXXXX21 (a logged-in panel token gets the full number)
+      let loggedIn = false;
+      try {
+        const tok = String(req.headers['authorization'] || '').split(' ')[1] || '';
+        const u: any = tok ? jwt.verify(tok, JWT_SECRET) : null;
+        loggedIn = Boolean(u && ['admin', 'retailer', 'zsm', 'rsm', 'asm', 'bsm'].includes(String(u.role || '').toLowerCase()));
+      } catch { loggedIn = false; }
+      res.json(loggedIn ? rows[0] : { ...rows[0], mobile: maskMobile(rows[0].mobile) });
     } catch (error) {
       console.error("Error fetching customer:", error);
       res.status(500).json({ error: "Failed to fetch customer" });
@@ -5587,7 +5594,8 @@ WHERE status = 'Generated'
           owner_name: coupon.owner_name,
           shop_city: coupon.shop_city,
           customer_name: coupon.customer_name || null,
-          customer_mobile: coupon.customer_mobile || null,
+          // public (no login): masked like 98XXXXXX21
+          customer_mobile: coupon.customer_mobile ? maskMobile(coupon.customer_mobile) : null,
           loan_number: coupon.loan_number || null,
           sale_amount: coupon.sale_amount != null ? Number(coupon.sale_amount).toFixed(2) : null,
           assigned_at: coupon.assigned_at || null,

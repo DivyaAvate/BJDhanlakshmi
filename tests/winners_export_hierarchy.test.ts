@@ -11,7 +11,7 @@
  *  3. Names come from the draw-time SNAPSHOT: after the shop is re-mapped to another branch, the
  *     export still shows where the customer won.
  *  4. An old winner without a snapshot falls back to the shop's current mapping, marked "(current)".
- *  5. Filters + search are applied; hierarchy portal export: same columns, own tree only, mobile masked.
+ *  5. Filters + search are applied; hierarchy portal export: same columns, own tree only, full mobile.
  *  6. The admin list rows carry diamond_name (the on-screen Diamond column).
  */
 import 'dotenv/config';
@@ -19,7 +19,7 @@ import fs from 'fs';
 import path from 'path';
 import mysql from 'mysql2/promise';
 import ExcelJS from 'exceljs';
-import { exportWinnersWorkbook, listWinners, WINNERS_EXPORT_HEADERS, maskMobile } from '../src/server/winnersQueryService';
+import { exportWinnersWorkbook, listWinners, WINNERS_EXPORT_HEADERS } from '../src/server/winnersQueryService';
 import { diamondDisplayName } from '../src/utils/diamondName';
 
 const REQUIRED_DB = 'dhanlakshmi_local_test';
@@ -186,12 +186,12 @@ async function main() {
     check('level filter applied to the export', lvlRows.length === 1 && lvlRows[0]['Draw Level'] === 'Platinum', String(lvlRows.length));
 
     // ---------------------------------------------------------------- hierarchy portal export
-    const hx = await exportWinnersWorkbook(pool, { kind: 'hierarchy', role: 'ZSM', userId: z2.id, path: z2.path }, { search: tag }, { maskMobiles: true, title: 'Test' });
+    const hx = await exportWinnersWorkbook(pool, { kind: 'hierarchy', role: 'ZSM', userId: z2.id, path: z2.path }, { search: tag }, { maskMobiles: false, title: 'Test' });
     const h = await readSheet(hx.buffer);
     check('portal export: same columns', JSON.stringify(h.header) === JSON.stringify(EXPECTED_HEADERS));
     check('portal export: own tree only (the shop now belongs to Diamond 2)', h.rows.length === 5);
-    check('portal export: mobiles masked', h.rows.every((row) => !Object.values(W).some((w) => row['Mobile'] === w.mobile)) && h.rows.some((row) => row['Mobile'] === maskMobile(W.Silver.mobile)));
-    const hOther = await exportWinnersWorkbook(pool, { kind: 'hierarchy', role: 'ZSM', userId: z.id, path: z.path }, { search: tag }, { maskMobiles: true, title: 'Test' });
+    check('portal export: full mobiles', h.rows.some((row) => row['Mobile'] === W.Silver.mobile) && h.rows.every((row) => /^\d{10}$/.test(String(row['Mobile']))));
+    const hOther = await exportWinnersWorkbook(pool, { kind: 'hierarchy', role: 'ZSM', userId: z.id, path: z.path }, { search: tag }, { maskMobiles: false, title: 'Test' });
     check('portal export: another tree sees none of them', (await readSheet(hOther.buffer)).rows.length === 0);
 
     // ---------------------------------------------------------------- admin list (on-screen Diamond column)

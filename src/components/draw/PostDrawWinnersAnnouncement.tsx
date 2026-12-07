@@ -26,7 +26,6 @@ import {
 } from 'lucide-react';
 import Confetti from './Confetti';
 import { exportToExcel, buildExportFilename } from '../../utils/excelExport';
-import { maskMobile } from '../../utils/maskMobile';
 import { levelLabel } from '../../utils/levelLabels';
 import { countNoun } from '../../utils/plural';
 
@@ -467,7 +466,7 @@ export default function PostDrawWinnersAnnouncement({
                   </h2>
                   {grandPrizeWinner.customer_mobile && (
                     <p className="text-xs text-slate-500 font-mono mt-1">
-                      Registered Mobile: {maskMobile(grandPrizeWinner.customer_mobile)}
+                      Registered Mobile: {grandPrizeWinner.customer_mobile}
                     </p>
                   )}
                 </div>
@@ -768,7 +767,7 @@ export default function PostDrawWinnersAnnouncement({
                             <div>{w.customer_name}</div>
                             {w.customer_mobile && (
                               <span className="text-[11px] font-mono text-slate-400 font-normal">
-                                {maskMobile(w.customer_mobile)}
+                                {w.customer_mobile}
                               </span>
                             )}
                           </td>
@@ -911,7 +910,7 @@ export default function PostDrawWinnersAnnouncement({
                       {w.customer_name}
                       {w.customer_mobile ? (
                         <span className="block text-[10px] text-slate-500 font-normal font-mono">
-                          {maskMobile(w.customer_mobile)}
+                          {w.customer_mobile}
                         </span>
                       ) : null}
                     </td>
@@ -1030,7 +1029,7 @@ export function WinnerCard({
           </h4>
           {winner.customer_mobile && (
             <p className="text-[11px] font-mono text-slate-400 font-medium">
-              {maskMobile(winner.customer_mobile)}
+              {winner.customer_mobile}
             </p>
           )}
         </div>

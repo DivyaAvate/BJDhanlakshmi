@@ -6,7 +6,7 @@
  *     never another branch's, even with forged shop_id / zsm_id / bsm_id params
  *  2. Only declared winners: IN_PROGRESS, REVERTED and unannounced rows are hidden
  *  3. Filters (prize multi, draw level, location, shop, date range) + search combine; summary follows
- *  4. Mobile masked for hierarchy users, full for admin; loan number on every row and in both exports
+ *  4. Full mobile for hierarchy users (own tree only) and admin; loan number on every row and in both exports
  *  5. Shop-wise grouping + filter options stay inside the scope
  *  6. /api/retailers/:id/customers and /api/customers?retailer_id=: no token 401, other shop 403,
  *     own shop / subtree / admin 200
@@ -217,10 +217,10 @@ async function run() {
     const adminAll = await get(`/api/admin/winners?page=1&limit=100&search=${tag}`, adminToken);
     check('admin paged: our 5 declared winners, hidden ones excluded', same(codes(adminAll), want(...declaredKeys)), JSON.stringify(codes(adminAll)));
 
-    console.log('4. masking + loan number');
+    console.log('4. full mobile + loan number');
     const masked = all1.data.winners;
-    check('hierarchy: mobile masked like 98XXXXXX21', masked.every((w) => /^\d{2}X+\d{2}$/.test(w.customer_mobile) && w.customer_mobile.length === 10));
-    check('hierarchy: no full mobile in the response', !JSON.stringify(all1.data).includes(W.s1a.mobile));
+    check('hierarchy: full 10-digit mobile', masked.every((w) => /^\d{10}$/.test(w.customer_mobile)));
+    check('hierarchy: own-tree full mobile present, other tree absent', JSON.stringify(all1.data).includes(W.s1a.mobile) && !JSON.stringify(all1.data).includes(W.s4a.mobile));
     check('hierarchy: loan number on every row', masked.every((w) => w.loan_number && w.loan_number.startsWith(tag)));
     check('admin: full mobile', adminAll.data.winners.every((w) => /^\d{10}$/.test(w.customer_mobile)));
     check('admin: loan number on every row', adminAll.data.winners.every((w) => w.loan_number && w.loan_number.startsWith(tag)));
@@ -245,7 +245,7 @@ async function run() {
     r = await H(`search=${encodeURIComponent('cust s1')}`, z1);
     check('search by name (partial, any case)', same(codes(r), want('s1a', 's1b')));
     r = await H(`search=${W.s2a.mobile.slice(-6)}`, z1);
-    check('search by mobile digits (full number never returned)', same(codes(r), want('s2a')) && !JSON.stringify(r.data).includes(W.s2a.mobile));
+    check('search by mobile digits (full number returned)', same(codes(r), want('s2a')) && JSON.stringify(r.data).includes(W.s2a.mobile));
     r = await H(`search=${W.s3a.loan.toLowerCase()}`, z1);
     check('search by loan number', same(codes(r), want('s3a')));
     r = await H(`search=${W.s1b.code.slice(-4)}`, b1);
@@ -276,9 +276,9 @@ async function run() {
     console.log('7. exports');
     const hx = await get(`/api/hierarchy/winners/export?prize_ids=${P1}`, z1.token, true);
     const hText = await sheetText(hx.buffer);
-    check('hierarchy export: filtered rows, loan numbers, masked mobiles, no other branch',
+    check('hierarchy export: filtered rows, loan numbers, full mobiles, no other branch',
       hx.status === 200 && hText.includes(W.s1a.loan) && hText.includes(W.s2a.loan) && !hText.includes(W.s1b.loan) && !hText.includes(W.s4a.loan)
-      && !hText.includes(W.s1a.mobile) && hText.includes(W.s1a.mobile.slice(0, 2) + 'XXXXXX' + W.s1a.mobile.slice(-2)));
+      && hText.includes(W.s1a.mobile) && !hText.includes(W.s4a.mobile));
     const ax = await get(`/api/admin/winners/export?zsm_id=${z2.id}`, adminToken, true);
     const aText = await sheetText(ax.buffer);
     check('admin export follows the Diamond filter, full mobile + loan number',
