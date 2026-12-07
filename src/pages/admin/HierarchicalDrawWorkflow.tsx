@@ -30,7 +30,7 @@ import '../../styles/draw-tokens.css';
 import Confetti from '../../components/draw/Confetti';
 import PrizeVideoBackdrop from '../../components/draw/PrizeVideoBackdrop';
 import PrizeVideoReveal from '../../components/draw/PrizeVideoReveal';
-import { firstVideoWinner, prizeVideoFor, prizeRevealLabel, revealScopeText } from '../../utils/prizeVideos';
+import { firstVideoWinner, prizeVideoFor, prizeRevealLabel, revealScopeText, revealHierarchyText } from '../../utils/prizeVideos';
 import { levelLabel, levelPluralLabel } from '../../utils/levelLabels';
 import { isJwtExpired, DRAW_OPERATOR_SESSION_KEYS } from '../../utils/authSession';
 import { countNoun } from '../../utils/plural';
@@ -1979,11 +1979,13 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
               prizeRevealLabel(winnersVideo.winner.prize_name, winnersVideo.winner.prize_id) === 'GRAND PRIZE WINNER' ? ' · GRAND PRIZE' : ''
             }`}
             scopeText={revealScopeText(activeScope?.scopeName) || activeScope?.bsmName || null}
+            hierarchyText={revealHierarchyText(winnersVideo.winner as any) || null}
             label={prizeRevealLabel(winnersVideo.winner.prize_name, winnersVideo.winner.prize_id)}
             customerName={winnersVideo.winner.customer_name || 'Dhanlakshmi Customer'}
             loanNumber={getWinnerLoanNumber(winnersVideo.winner) || null}
             couponCode={winnersVideo.winner.coupon_id || null}
             shopName={winnersVideo.winner.shop_name || null}
+            locationName={(winnersVideo.winner as any).reveal_location_name || null}
             headerRight={headerIconButtons}
             action={
               <button

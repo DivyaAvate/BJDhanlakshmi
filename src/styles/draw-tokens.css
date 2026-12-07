@@ -634,6 +634,19 @@
   text-overflow: ellipsis;
   max-width: 60vw;
 }
+/* the winner's Platinum / Gold / Silver names: same style as the scope line, a touch smaller;
+   wraps to a 2nd line rather than running under the header icons */
+.dl-reveal-hier {
+  margin-top: 4px;
+  font-family: var(--dl-font-display);
+  font-weight: 700;
+  font-size: clamp(15px, 1.3vw, 26px);
+  line-height: 1.25;
+  color: rgba(255, 255, 255, 0.92);
+  text-shadow: 0 1px 12px rgba(0, 0, 0, 0.75);
+  max-width: 60vw;
+  overflow-wrap: anywhere;
+}
 .dl-reveal-lower {
   position: absolute;
   left: var(--dl-safe-x);

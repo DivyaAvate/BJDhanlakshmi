@@ -7,7 +7,7 @@ import React from 'react';
  * (full-bleed, only a soft gradient at the top and the bottom third). This layer adds:
  *  - a minimal transparent header: level label + Diamond / scope name on the left, `headerRight` on the right;
  *  - a lower-third anchored bottom-left inside 5% safe margins: gold label, the customer's name (large,
- *    with a light sweep), one detail line (loan no. · coupon · shop) and a thin gold rule;
+ *    with a light sweep), one detail line (loan no. · coupon · shop · location) and a thin gold rule;
  *  - `action` (NEXT pill) bottom-right, never over the name;
  *  - a subtle gold burst, once.
  * Sequence (CSS, see draw-tokens.css): video plays at once; ~1.5 s later the label, then the name, then
@@ -18,12 +18,16 @@ export interface PrizeVideoRevealProps {
   levelText: string;
   /** e.g. "Diamond — Sandip Karale" (or the scope name) */
   scopeText?: string | null;
+  /** The winner's own hierarchy, under scopeText: "Platinum: … · Gold: … · Silver: …" */
+  hierarchyText?: string | null;
   /** e.g. "GRAND PRIZE WINNER", "WINNER — HONDA ACTIVA" */
   label: string;
   customerName: string;
   loanNumber?: string | null;
   couponCode?: string | null;
   shopName?: string | null;
+  /** Where the winning coupon was issued; shown after the shop name */
+  locationName?: string | null;
   headerRight?: React.ReactNode;
   action?: React.ReactNode;
   className?: string;
@@ -80,6 +84,7 @@ export default function PrizeVideoReveal(props: PrizeVideoRevealProps) {
     props.loanNumber ? `Loan No. ${props.loanNumber}` : '',
     props.couponCode ? `Coupon ${props.couponCode}` : '',
     props.shopName || '',
+    props.locationName || '',
   ].filter(Boolean);
   return (
     <div className={`dl-reveal ${props.className || 'absolute inset-0'}`} data-testid="prize-video-reveal">
@@ -87,6 +92,9 @@ export default function PrizeVideoReveal(props: PrizeVideoRevealProps) {
         <div className="min-w-0">
           <div className="dl-reveal-level">{props.levelText}</div>
           {props.scopeText && <div className="dl-reveal-scope" title={props.scopeText}>{props.scopeText}</div>}
+          {props.hierarchyText && (
+            <div className="dl-reveal-hier" data-testid="reveal-winner-hierarchy" title={props.hierarchyText}>{props.hierarchyText}</div>
+          )}
         </div>
         {props.headerRight && <div className="flex items-center gap-2 shrink-0">{props.headerRight}</div>}
       </header>

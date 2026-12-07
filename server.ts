@@ -70,6 +70,7 @@ import {
   resolveScopeZsmId
 } from "./src/server/luckyDrawService";
 import { maskMobile, maskPhonesDeep } from "./src/utils/maskMobile";
+import { attachRevealInfo } from "./src/server/revealWinnerInfo";
 import { maskWheelSegments } from "./src/utils/maskLoanNumber";
 import {
   authenticateWorkflowOperator,
@@ -2032,6 +2033,7 @@ async function startServer() {
           adminUserId,
           subDraw: req.body.subDraw ? String(req.body.subDraw) : null
         });
+        await attachRevealInfo(pool, completeResult.winners, (completeResult as any).featured_winner, (completeResult as any).current_winner);
         // Emit complete draw event with all winners and grouped prizes (phones masked)
         io.emit('BATCH_DRAW_COMPLETED', maskPhonesDeep({
           batchId: completeResult.batch_id,
@@ -2148,6 +2150,7 @@ async function startServer() {
         adminUserId,
         subDraw: req.body.subDraw ? String(req.body.subDraw) : null
       });
+      await attachRevealInfo(pool, result.winners, (result as any).featured_winner, (result as any).current_winner);
 
       // Emit complete draw event with all winners and grouped prizes (phones masked)
       io.emit('BATCH_DRAW_COMPLETED', maskPhonesDeep({
@@ -2198,6 +2201,7 @@ async function startServer() {
         batchId,
         winnerId: Number(winnerId)
       });
+      await attachRevealInfo(pool, result.current_winner, result.revealed_winners);
 
       // Emit socket event for live screen synchronization (phones masked)
       io.emit('BATCH_WINNER_REVEALED', maskPhonesDeep({
@@ -2228,6 +2232,7 @@ async function startServer() {
       }
 
       const result = await completeBatchAllWinners(pool, batchId);
+      await attachRevealInfo(pool, (result as any).current_winner, (result as any).revealed_winners, (result as any).winners);
 
       // Emit socket event for live screen synchronization (phones masked)
       io.emit('BATCH_WINNER_REVEALED', maskPhonesDeep({
@@ -2254,6 +2259,7 @@ async function startServer() {
     const { batchId, scopeName, scopeId, totalWinnersCount, winningIndex, featuredWinner } = req.body;
     // Segments are relayed from the operator screen: re-mask loan numbers before any broadcast.
     const wheelSegments = maskWheelSegments(req.body.wheelSegments);
+    await attachRevealInfo(pool, featuredWinner);
     const maskedFeatured = featuredWinner ? maskPhonesDeep(featuredWinner) : featuredWinner;
     // Draw level drives the per-level spin duration on the LiveScreen (SPIN_DURATION_MS_BY_LEVEL).
     const LEVELS = ['BSM', 'ASM', 'RSM', 'ZSM'];
@@ -2355,6 +2361,7 @@ async function startServer() {
         console.error("POST /api/draw/batch/completed loan_number lookup failed:", err?.message || err);
       }
     }
+    await attachRevealInfo(pool, winners, featuredWinner);
     const resolvedWinners = maskPhonesDeep(winners || (featuredWinner ? [featuredWinner] : []));
     const maskedFeatured = featuredWinner ? maskPhonesDeep(featuredWinner) : (resolvedWinners[0] || null);
     const now = Date.now();
@@ -2431,6 +2438,7 @@ async function startServer() {
         getBatchWinners(pool, batchId),
         getBatchProofSummary(pool, batchId)
       ]);
+      await attachRevealInfo(pool, winners);
       const [[batchDetails]]: any = await pool.query(
         'SELECT batch_id, draw_level, zsm_id, scope_id, scope_name, total_coupons, eligible_customers_count, total_winners_count, revealed_winners_count, status, completed_at, reverted_at, reverted_by_admin_id, revert_reason, created_at FROM draw_batches WHERE batch_id = ?',
         [batchId]
@@ -2508,6 +2516,8 @@ async function startServer() {
         scopeId,
         subDraw: (req.query.subDraw as string) || null
       });
+      const ab: any = activeBatch;
+      if (ab) await attachRevealInfo(pool, ab.winners, ab.revealed_winners, ab.revealedWinners, ab.current_winner, ab.featured_winner);
 
       res.json({ success: true, activeBatch });
     } catch (err: any) {

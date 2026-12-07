@@ -65,3 +65,15 @@ export function prizeRevealLabel(prizeName?: unknown, prizeId?: unknown): string
 export function revealScopeText(scopeName?: unknown): string {
   return String(scopeName || '').split(':')[0].trim();
 }
+
+/** The winner's own hierarchy for the reveal header: "Platinum: … · Gold: … · Silver: …" (server adds reveal_*_name). */
+export function revealHierarchyText(w?: {
+  reveal_platinum_name?: unknown; reveal_gold_name?: unknown; reveal_silver_name?: unknown;
+} | null): string {
+  if (!w) return '';
+  return ([['Platinum', w.reveal_platinum_name], ['Gold', w.reveal_gold_name], ['Silver', w.reveal_silver_name]] as const)
+    .map(([label, name]) => [label, String(name ?? '').trim()])
+    .filter(([, name]) => name)
+    .map(([label, name]) => `${label}: ${name}`)
+    .join(' · ');
+}

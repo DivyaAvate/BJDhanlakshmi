@@ -31,7 +31,7 @@ import GoldenAmbientParticles from '../components/draw/GoldenAmbientParticles';
 import PrizeVideoBackdrop from '../components/draw/PrizeVideoBackdrop';
 import PrizeVideoReveal from '../components/draw/PrizeVideoReveal';
 import { levelLabel } from '../utils/levelLabels';
-import { prizeVideoFor, prizeRevealLabel, revealScopeText } from '../utils/prizeVideos';
+import { prizeVideoFor, prizeRevealLabel, revealScopeText, revealHierarchyText } from '../utils/prizeVideos';
 import '../styles/draw-tokens.css';
 import { maskMobile } from '../utils/maskMobile';
 import { countNoun } from '../utils/plural';
@@ -997,11 +997,13 @@ export default function LiveScreen() {
                 prizeRevealLabel(spotlightWinner.prize_name, spotlightWinner.prize_id) === 'GRAND PRIZE WINNER' ? ' · GRAND PRIZE' : ''
               }`}
               scopeText={revealScopeText(scopeName) || null}
+              hierarchyText={revealHierarchyText(spotlightWinner as any) || null}
               label={prizeRevealLabel(spotlightWinner.prize_name, spotlightWinner.prize_id)}
               customerName={spotlightWinner.customer_name || 'Valued Customer'}
               loanNumber={spotlightWinner.loan_number ? String(spotlightWinner.loan_number).trim() : null}
               couponCode={spotlightWinner.coupon_id || null}
               shopName={spotlightWinner.shop_name || null}
+              locationName={(spotlightWinner as any).reveal_location_name || null}
               headerRight={
                 <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-red-600/90 text-white text-xs font-black tracking-widest shadow-lg">
                   <span className="w-2 h-2 rounded-full bg-white animate-pulse" />
