@@ -32,7 +32,7 @@ export const AdminWinnersListing: React.FC = () => {
           <p className="text-sm text-slate-300 max-w-2xl leading-relaxed">{t('winnersExplorer.subtitleAdmin')}</p>
         </div>
       </div>
-      <WinnersExplorer apiBase="/api/admin/winners" getToken={getToken} showZsmFilter />
+      <WinnersExplorer apiBase="/api/admin/winners" getToken={getToken} showZsmFilter adminTable />
     </div>
   );
 };

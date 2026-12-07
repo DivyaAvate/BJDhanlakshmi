@@ -2947,7 +2947,11 @@ const resources = {
         "colLocation": "Location",
         "colDiamond": "Diamond",
         "colShop": "Shop",
-        "colDate": "Declared"
+        "colDate": "Declared",
+        "colWinner": "Winner",
+        "colLocationShop": "Location / Shop",
+        "colHierarchy": "Hierarchy",
+        "columns": "Columns"
       },
       "retailerSearch": {
         "placeholder": "Search by name, mobile, loan no. or coupon code",
@@ -3910,7 +3914,11 @@ const resources = {
         "colLocation": "स्थान",
         "colDiamond": "डायमंड",
         "colShop": "दुकान",
-        "colDate": "घोषित"
+        "colDate": "घोषित",
+        "colWinner": "विजेता",
+        "colLocationShop": "स्थान / दुकान",
+        "colHierarchy": "पदानुक्रम",
+        "columns": "कॉलम"
       },
       "retailerSearch": {
         "placeholder": "नाम, मोबाइल, लोन नंबर या कूपन कोड से खोजें",
@@ -4873,7 +4881,11 @@ const resources = {
         "colLocation": "ठिकाण",
         "colDiamond": "डायमंड",
         "colShop": "दुकान",
-        "colDate": "घोषित"
+        "colDate": "घोषित",
+        "colWinner": "विजेता",
+        "colLocationShop": "ठिकाण / दुकान",
+        "colHierarchy": "पदानुक्रम",
+        "columns": "स्तंभ"
       },
       "retailerSearch": {
         "placeholder": "नाव, मोबाईल, कर्ज क्रमांक किंवा कूपन कोडने शोधा",

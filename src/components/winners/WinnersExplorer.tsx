@@ -10,6 +10,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next';
 import { ChevronDown, ChevronRight, Download, Filter, List, RefreshCw, Store, Trophy, X } from 'lucide-react';
 import { levelLabel } from '../../utils/levelLabels';
+import AdminWinnersTable from './AdminWinnersTable';
 import { RetailerPager, RetailerSearchBar, RetailerSearchEmpty, useRetailerListSearch } from '../retailer/RetailerListSearch';
 
 export interface WinnerRow {
@@ -57,6 +58,8 @@ export interface WinnersExplorerProps {
   allowShopView?: boolean;
   /** Diamond filter (admin). */
   showZsmFilter?: boolean;
+  /** Admin Winners page: data table with hierarchy names + Columns menu (cards under 1024 px). */
+  adminTable?: boolean;
   /** Called on 401 (session expired). */
   onUnauthorized?: () => void;
 }
@@ -204,9 +207,11 @@ export default function WinnersExplorer(props: WinnersExplorerProps) {
         {prizeCounts.length > 0 && (
           <div className="mt-4 flex flex-wrap gap-2">
             {prizeCounts.map((p) => (
-              <span key={p.prize_id} className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-gray-50 border border-gray-200 text-xs sm:text-sm">
+              <span key={p.prize_id} data-testid="winners-prize-count" className={props.adminTable
+                ? 'inline-flex items-center gap-2 pl-3 pr-1.5 py-1 rounded-lg bg-slate-50 border border-slate-200 text-sm'
+                : 'inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-gray-50 border border-gray-200 text-xs sm:text-sm'}>
                 <span className="font-semibold text-gray-800 truncate max-w-[12rem]" title={p.prize_name}>{p.prize_name}</span>
-                <span className="px-2 py-0.5 rounded-full bg-[#1557B0] text-white font-bold text-xs">{p.count}</span>
+                <span className={`px-2 py-0.5 rounded-full bg-[#1557B0] text-white font-bold text-xs${props.adminTable ? ' tabular-nums min-w-[1.75rem] text-center' : ''}`}>{p.count}</span>
               </span>
             ))}
           </div>
@@ -331,7 +336,7 @@ export default function WinnersExplorer(props: WinnersExplorerProps) {
             <ShopWinners key={shopId} apiBase={props.apiBase} authFetch={authFetch} params={buildParams({ ...filters, shopId: String(shopId) }, search.activeSearch, {})} />
           )} />
         ) : (
-          <WinnersTable rows={rows} showDiamond={props.showZsmFilter} />
+          props.adminTable ? <AdminWinnersTable rows={rows} /> : <WinnersTable rows={rows} showDiamond={props.showZsmFilter} />
         )}
 
         <RetailerPager page={page} totalPages={totalPages} onPage={setPage} />
