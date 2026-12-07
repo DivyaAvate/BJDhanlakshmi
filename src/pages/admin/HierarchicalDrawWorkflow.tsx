@@ -209,13 +209,46 @@ const clearDrawOperatorSession = () => {
   for (const k of DRAW_OPERATOR_SESSION_KEYS) sessionStorage.removeItem(k);
 };
 
+/** A list item that can be drawn now: not completed and not locked (an in-progress draw always counts). */
+const isDrawableItem = (item: any): boolean =>
+  Boolean(item) && (Boolean(item.active_batch) || (!item.is_completed && !item.is_locked));
+
+/**
+ * List order of a draw item: 0 = drawable (the 116-prize / main draws before separate draws such as Thar),
+ * 1 = locked (e.g. Thar waiting for both 116-prize draws), 2 = completed.
+ */
+const drawItemRank = (item: any): number => {
+  if (isDrawableItem(item)) return String(item?.sub_draw || 'MAIN').toUpperCase() === 'MAIN' ? 0 : 1;
+  return item?.is_completed ? 3 : 2;
+};
+
+/** Drawable first, then locked, then completed; the server order is kept within each group. */
+const sortDrawItems = <T,>(items: T[]): T[] =>
+  items
+    .map((item, idx) => ({ item, idx }))
+    .sort((a, b) => drawItemRank(a.item) - drawItemRank(b.item) || a.idx - b.idx)
+    .map((x) => x.item);
+
+/** Pending items of a level, drawable first (locked separate draws after them). */
 const getPendingForLevel = (wf: WorkflowStatus | null, level: DrawLevel): any[] => {
   if (!wf) return [];
-  if (level === 'BSM') return wf.bsm?.pendingLocations || [];
-  if (level === 'ASM') return wf.asm?.pendingScopes || [];
-  if (level === 'RSM') return wf.rsm?.pendingScopes || [];
-  return wf.zsm?.pendingScopes || [];
+  if (level === 'BSM') return sortDrawItems(wf.bsm?.pendingLocations || []);
+  if (level === 'ASM') return sortDrawItems(wf.asm?.pendingScopes || []);
+  if (level === 'RSM') return sortDrawItems(wf.rsm?.pendingScopes || []);
+  return sortDrawItems(wf.zsm?.pendingScopes || []);
 };
+
+/** List key of the first drawable item of a level (never a locked one); null when none can be drawn. */
+const firstDrawableId = (wf: WorkflowStatus | null, level: DrawLevel): string | null => {
+  const first = getPendingForLevel(wf, level).find(isDrawableItem);
+  return first ? getIdForLevelItem(first, level) : null;
+};
+
+/** Short dropdown note of a locked item. */
+const lockedOptionNote = (item: any): string =>
+  String(item?.sub_draw || 'MAIN').toUpperCase() === 'MAIN'
+    ? `(${item?.lock_reason || 'locked'})`
+    : '(opens after both 116-prize draws)';
 
 /**
  * List key of one draw: the location id (Silver) or scope id, plus ":<SUB_DRAW>" for a separate
@@ -651,11 +684,14 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
           }
 
           const targetPending = getPendingForLevel(data, targetLevel);
-          const firstId = targetPending.length > 0 ? getIdForLevelItem(targetPending[0], targetLevel) : null;
+          const firstId = firstDrawableId(data, targetLevel);
           if (background && !shouldSync) {
-            // Keep the operator's current choice if it is still pending
+            // Keep the operator's current choice if it can still be drawn (never keep a locked item)
             setSelectedScopeId((prev) =>
-              prev !== null && targetPending.some((it) => getIdForLevelItem(it, targetLevel) === prev) ? prev : firstId
+              prev !== null &&
+              targetPending.some((it) => getIdForLevelItem(it, targetLevel) === prev && isDrawableItem(it))
+                ? prev
+                : firstId
             );
           } else {
             setSelectedScopeId(firstId);
@@ -1564,8 +1600,7 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
     if (status && drawnScopeId) {
       const local = markScopeCompletedLocally(status, drawnLevel, drawnScopeId);
       setStatus(local);
-      const pending = getPendingForLevel(local, drawnLevel);
-      setSelectedScopeId(pending.length > 0 ? getIdForLevelItem(pending[0], drawnLevel) : null);
+      setSelectedScopeId(firstDrawableId(local, drawnLevel));
       setStatusRefreshing(true);
       setShowLocationPopup(true);
       void fetchStatus(true, false, true);
@@ -1638,7 +1673,8 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
 
   // Pending & dropdown items for active level (BSM shows all eligible locations including completed)
   const pendingItems: any[] = getPendingForLevel(status, activeLevel);
-  const dropdownItems: any[] =
+  // Every level: drawable first (Diamond: the 116-prize draws), then locked (Thar), then completed
+  const dropdownItems: any[] = sortDrawItems<any>(
     activeLevel === 'BSM'
       ? (status?.bsm?.eligibleLocations && status.bsm.eligibleLocations.length > 0
           ? status.bsm.eligibleLocations
@@ -1646,9 +1682,13 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
       : // Gold / Platinum / Diamond: like Silver, every pending and completed draw of both Diamonds
         ((activeLevel === 'ASM' ? status?.asm?.scopes : activeLevel === 'RSM' ? status?.rsm?.scopes : status?.zsm?.scopes) || [])
           .filter((s: any) => s.is_eligible || s.is_completed)
-          .sort((a: any, b: any) => Number(Boolean(a.is_completed)) - Number(Boolean(b.is_completed)));
+  );
+  // The operator's choice, else the first drawable item (never falls back to a locked one)
   const selectedItem =
-    pendingItems.find((item) => getIdForLevelItem(item, activeLevel) === selectedScopeId) || pendingItems[0] || null;
+    pendingItems.find((item) => getIdForLevelItem(item, activeLevel) === selectedScopeId) ||
+    pendingItems.find(isDrawableItem) ||
+    null;
+  const selectedIsLocked = Boolean(selectedItem && !isDrawableItem(selectedItem));
 
   const isCurrentLevelCompleted =
     (activeLevel === 'BSM' && status?.bsm.isCompleted) ||
@@ -2189,12 +2229,7 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                   onClick={() => {
                     if (isLevelOrderLocked(status, nextSequentialLevel)) return;
                     setActiveLevel(nextSequentialLevel);
-                    const nextPending = getPendingForLevel(status, nextSequentialLevel);
-                    if (nextPending.length > 0) {
-                      setSelectedScopeId(getIdForLevelItem(nextPending[0], nextSequentialLevel));
-                    } else {
-                      setSelectedScopeId(null);
-                    }
+                    setSelectedScopeId(firstDrawableId(status, nextSequentialLevel));
                   }}
                   className="dl-btn-gold w-full py-4 px-6 flex items-center justify-center gap-2 cursor-pointer"
                   style={{ fontSize: 'var(--dl-fs-sm)' }}
@@ -2235,9 +2270,7 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                             if (lvlLocked || isCurr) return;
                             setActiveLevel(lvl);
                             setErrorMessage('');
-                            const lvlPending = getPendingForLevel(status, lvl);
-                            const firstOpen = lvlPending.find((it: any) => !it.is_completed) || lvlPending[0];
-                            setSelectedScopeId(firstOpen ? getIdForLevelItem(firstOpen, lvl) : null);
+                            setSelectedScopeId(firstDrawableId(status, lvl));
                           }}
                         >
                           {lvlLocked && <Lock className="w-3 h-3 shrink-0" />}
@@ -2337,13 +2370,14 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                             : `Available ${levelLabel(activeLevel)} Draw Scopes`}
                         </label>
                       <select
-                        value={selectedScopeId || getIdForLevelItem(pendingItems[0], activeLevel)}
+                        value={selectedItem ? getIdForLevelItem(selectedItem, activeLevel) : ''}
                         onChange={(e) => {
                           setSelectedScopeId(e.target.value);
                           setErrorMessage('');
                         }}
                         className="dl-select"
                       >
+                        {!selectedItem && <option value="" disabled>Select a draw…</option>}
                         {dropdownItems.map((item) => {
                           const id = getIdForLevelItem(item, activeLevel);
                           const name = getNameForLevelItem(item, activeLevel);
@@ -2351,16 +2385,16 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                           const zsmTag = item.zsm_name && activeLevel !== 'ZSM' ? ` — ${item.zsm_name}` : '';
                           const bsmTag = activeLevel === 'BSM' && item.bsm_name ? ` — ${levelLabel('BSM')}: ${item.bsm_name}` : '';
                           const allocTag = !item.is_completed && item.allocation_missing ? ' — allocation missing' : '';
-                          const lockTag = !item.is_completed && item.is_locked
-                            ? ` — 🔒 ${item.lock_reason || 'Locked'}`
-                            : '';
+                          const locked = !item.is_completed && !isDrawableItem(item);
+                          const lockTag = locked ? ` ${lockedOptionNote(item)}` : '';
                           const prog = item.is_completed
                             ? ` — Completed (${item.total_gifts} Gifts)`
                             : item.active_batch
                               ? ` [In Progress: ${item.active_batch.revealed_winners_count}/${item.active_batch.total_winners_count} Declared]`
                               : ` — ${item.total_gifts} Gifts`;
                           return (
-                            <option key={id} value={id} disabled={Boolean(item.is_completed)}>
+                            <option key={id} value={id} disabled={Boolean(item.is_completed) || locked}>
+                              {locked ? '🔒 ' : ''}
                               {name}
                               {zsmTag}
                               {bsmTag} — {item.customer_assigned_coupons} Coupons
@@ -2390,14 +2424,17 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                           </div>
                         </div>
 
-                        {!selectedItem.is_completed && selectedItem.is_locked && (
+                        {selectedIsLocked && (
                           <div
                             data-testid="selected-draw-locked"
-                            className="flex items-start gap-2 rounded-lg px-3 py-2 font-semibold"
+                            role="status"
+                            className="flex items-start gap-2 rounded-lg px-3 py-2 font-semibold w-full min-w-0"
                             style={{ fontSize: 'var(--dl-fs-sm)', color: 'var(--dl-gold-200)', border: '1px solid var(--dl-line-strong)', background: 'rgba(212,175,55,0.10)' }}
                           >
                             <Lock className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
-                            <span>{selectedItem.lock_reason || 'Locked'}</span>
+                            <span className="min-w-0 flex-1" style={{ whiteSpace: 'normal', overflowWrap: 'anywhere', lineHeight: 1.4 }}>
+                              {selectedItem.lock_reason || 'Locked: opens after both 116-prize draws are completed.'}
+                            </span>
                           </div>
                         )}
 
@@ -2490,15 +2527,17 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                     )}
                     </div>
 
+                    {/* START is hidden (not dimmed) for a locked item, and when nothing can be drawn yet */}
+                    {selectedItem && !selectedIsLocked ? (
                     <button
                       type="button"
                       onClick={handleStartSelectedDraw}
-                      disabled={startingBatch || statusRefreshing || !selectedItem || Boolean(selectedItem?.is_locked) || Boolean(allocationError) || Boolean(isRemoteDrawRunning)}
+                      disabled={startingBatch || statusRefreshing || Boolean(allocationError) || Boolean(isRemoteDrawRunning)}
+                      data-testid="start-selected-draw"
                       title={
                         isRemoteDrawRunning
                           ? `Draw in progress — ${activeRemoteDraw?.scopeName}`
-                          : (selectedItem?.is_locked ? selectedItem.lock_reason || 'Locked' : allocationError) ||
-                            (statusRefreshing ? 'Refreshing the list…' : undefined)
+                          : allocationError || (statusRefreshing ? 'Refreshing the list…' : undefined)
                       }
                       className="dl-btn-gold w-full py-4 px-6 shrink-0 cursor-pointer flex items-center justify-center gap-3 disabled:opacity-50 disabled:cursor-not-allowed"
                       style={{ fontSize: 'var(--dl-fs-md)' }}
@@ -2517,6 +2556,18 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                         </>
                       )}
                     </button>
+                    ) : !selectedItem ? (
+                      <div
+                        data-testid="no-drawable-scope"
+                        className="dl-alert dl-alert-warning shrink-0 flex items-start gap-2"
+                        style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}
+                      >
+                        <Lock className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                        <span className="min-w-0 flex-1">
+                          No {levelLabel(activeLevel)} draw can be started yet.{activeLevel === 'ZSM' ? ' Locked draws open after both 116-prize draws are completed.' : ''}
+                        </span>
+                      </div>
+                    ) : null}
                   </>
                 ) : (
                   <div className="dl-alert dl-alert-warning justify-center text-center">
