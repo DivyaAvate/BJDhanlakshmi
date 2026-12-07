@@ -279,6 +279,16 @@ const getWinnerLoanNumber = (w: any): string => {
 const getZsmIdForLevelItem = (item: any): number | null =>
   item?.zsm_id !== undefined && item?.zsm_id !== null ? Number(item.zsm_id) : null;
 
+/** Visible name of a draw for button / status text: "Silver", "Gold", "Platinum", "Diamond", or "Thar". */
+const drawKindLabel = (level: DrawLevel, subDraw?: string | null): string => {
+  const sub = String(subDraw || 'MAIN').toUpperCase();
+  if (sub === 'MAIN') return levelLabel(level);
+  return sub.charAt(0) + sub.slice(1).toLowerCase();
+};
+
+/** START waits this long for the server before offering Retry (the draw is never created twice). */
+const START_SLOW_AFTER_MS = 30000;
+
 const getNameForLevelItem = (item: any, level: DrawLevel): string =>
   level === 'BSM' ? item?.location_name || 'Location' : item?.scope_name || 'Scope';
 
@@ -370,6 +380,9 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
   const [selectedScopeId, setSelectedScopeId] = useState<string | null>(null);
   const [popupPrizesPreview, setPopupPrizesPreview] = useState<any[]>([]);
   const [startingBatch, setStartingBatch] = useState<boolean>(false);
+  // Draw being prepared by START ("Preparing Gold draw…") and whether it is taking longer than usual
+  const [startingKind, setStartingKind] = useState<string>('');
+  const [startSlow, setStartSlow] = useState<boolean>(false);
 
   // --- ACTIVE LOCATION / BATCH DRAW STATE ---
   const [activeScope, setActiveScope] = useState<{
@@ -404,6 +417,16 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
   // Duplicate-execution / double-click mutexes
   const drawExecutionLockRef = useRef<boolean>(false);
   const startBatchLockRef = useRef<boolean>(false);
+  // Latest START attempt: a Retry supersedes a slow attempt, whose late answer is then ignored
+  const startAttemptRef = useRef<number>(0);
+  // One START press and its Retries: the first answer that succeeds is used (a slow first request may
+  // still finish after Retry); an error is shown only when no request of this START is still open.
+  const startSessionRef = useRef<{ id: number; open: number; done: boolean; level?: DrawLevel; scopeId?: number; subDraw?: string }>({
+    id: 0,
+    open: 0,
+    done: true
+  });
+  const lastStartRef = useRef<{ level: DrawLevel; key: string } | null>(null);
 
   // Multi-device live synchronization (controller vs follower + server-time spin catch-up)
   const socketRef = useRef<Socket | null>(null);
@@ -1121,6 +1144,16 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
       if (data.batchId && data.batchId === controllerBatchIdRef.current) {
         return;
       }
+      // The draw this tab is starting itself (its own START answer is slow or lost): it is ours, so this
+      // tab drives it (DRAW enabled), instead of showing it as another device's draw.
+      const own = startSessionRef.current;
+      const ownMatch = new RegExp(`^BATCH_${resolvedLevel}_${scopeId}_(?:([A-Z]+)_)?\\d+$`).exec(String(data.batchId || ''));
+      const isOwnStart =
+        !own.done &&
+        own.level === resolvedLevel &&
+        own.scopeId === scopeId &&
+        Boolean(ownMatch) &&
+        String(ownMatch?.[1] || 'MAIN') === String(own.subDraw || 'MAIN');
 
       lastSpinKeyRef.current = '';
       pendingRemoteCompletedRef.current = null;
@@ -1148,6 +1181,17 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
       if (Array.isArray(data.wheelSegments) && data.wheelSegments.length > 0) {
         setWheelSegments(data.wheelSegments);
         setWinningIndex(typeof data.winningIndex === 'number' ? data.winningIndex : 0);
+      }
+      if (isOwnStart) {
+        setControllerOwner(data.batchId);
+        setActiveScope({
+          drawLevel: resolvedLevel,
+          scopeId,
+          subDraw: own.subDraw || 'MAIN',
+          scopeName,
+          bsmName: data.bsmName || null
+        });
+        setStartSlow(false);
       }
       setStage('WHEEL_READY');
     });
@@ -1257,18 +1301,37 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
   const initializeScopeDraw = async (
     targetLevel: DrawLevel,
     targetKey: string,
-    workflowSnapshot?: WorkflowStatus | null
+    workflowSnapshot?: WorkflowStatus | null,
+    isRetry = false
   ) => {
     const { scopeId: targetScopeId, subDraw: targetSubDraw } = parseDrawKey(targetKey);
     if (!operator || !targetScopeId) {
-      setErrorMessage('Please select an eligible location or scope before starting the draw.');
+      setErrorMessage('Please select a draw before pressing START.');
       return;
     }
-    if (startBatchLockRef.current || startingBatch) return;
+    // A Retry runs while the slow attempt is still open; otherwise one START at a time
+    if (!isRetry && (startBatchLockRef.current || startingBatch)) return;
+    const attempt = ++startAttemptRef.current;
+    if (!isRetry) {
+      startSessionRef.current = { id: attempt, open: 0, done: false, level: targetLevel, scopeId: targetScopeId, subDraw: targetSubDraw };
+    }
+    const session = startSessionRef.current;
+    session.open += 1;
+    // This request may still change the screen: its START is not finished yet
+    const stillWanted = () => startSessionRef.current === session && !session.done;
+    lastStartRef.current = { level: targetLevel, key: targetKey };
+    const isLatest = () => startAttemptRef.current === attempt;
     startBatchLockRef.current = true;
     setStartingBatch(true);
+    setStartingKind(drawKindLabel(targetLevel, targetSubDraw));
+    setStartSlow(false);
     setErrorMessage('');
     drawExecutionLockRef.current = false;
+    // No answer after 30 s: offer Retry. Retry asks the server again for this scope's batch: the server
+    // returns the draw already created (IN_PROGRESS) under a per-scope lock, so nothing is created twice.
+    const slowTimer = window.setTimeout(() => {
+      if (isLatest() && stillWanted()) setStartSlow(true);
+    }, START_SLOW_AFTER_MS);
 
     try {
       // Client-side progression guard (backed up by backend assertLevelUnlocked)
@@ -1308,19 +1371,14 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
       const scopeName = matchedItem ? getNameForLevelItem(matchedItem, targetLevel) : `Scope #${targetScopeId}`;
       const bsmName = targetLevel === 'BSM' ? matchedItem?.bsm_name || null : null;
 
-      // 1. Fetch allocated prizes for this location/scope (needed to detect Thar exception and prizes)
-      const prizesRes = await fetch(
+      // 1 + 2 together: the allocated prizes of this draw (wheel labels, Thar detection) and the
+      // draw batch itself (created, or the IN_PROGRESS one recovered). Neither waits for the other.
+      const prizesPromise = fetch(
         `/api/draw/prizes?drawLevel=${targetLevel}${zsmParam}&scopeId=${targetScopeId}${targetSubDraw !== 'MAIN' ? `&subDraw=${encodeURIComponent(targetSubDraw)}` : ''}`,
         { headers }
-      );
-      const prizesData = await prizesRes.json();
-      if (prizesData?.success && Array.isArray(prizesData.prizes)) {
-        setPrizesList(prizesData.prizes);
-      } else {
-        setPrizesList([]);
-      }
-
-      // 2. Create or Recover IN_PROGRESS preassigned draw batch
+      )
+        .then((r) => r.json())
+        .catch(() => null);
       const batchRes = await fetch('/api/draw/batch/create', {
         method: 'POST',
         headers,
@@ -1334,8 +1392,17 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
         })
       });
       const batchData = await batchRes.json();
+      if (!stillWanted()) return; // another request of this START already answered
       if (!batchRes.ok || !batchData.success) {
-        throw new Error(batchData.message || 'Failed to initialize draw batch for this location.');
+        throw new Error(batchData.message || `Could not prepare the ${drawKindLabel(targetLevel, targetSubDraw)} draw.`);
+      }
+      const prizesData = await prizesPromise;
+      if (!stillWanted()) return;
+      session.done = true;
+      if (prizesData?.success && Array.isArray(prizesData.prizes)) {
+        setPrizesList(prizesData.prizes);
+      } else {
+        setPrizesList([]);
       }
 
       const revealed = Array.isArray(batchData.revealed_winners) ? batchData.revealed_winners : [];
@@ -1376,21 +1443,37 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
       setShowLocationPopup(false);
       setStage(isDone ? 'WINNERS_SCREEN' : 'WHEEL_READY');
     } catch (err: any) {
-      setErrorMessage(err?.message || 'Unable to initialize location draw.');
+      // Another request of this START is still open (e.g. the slow first one): wait for it instead
+      if (!stillWanted() || session.open > 1) return;
+      session.done = true;
+      setErrorMessage(err?.message || `Could not prepare the ${drawKindLabel(targetLevel, targetSubDraw)} draw.`);
       if (String(err?.message || '').includes('Progression Blocked')) {
         await fetchStatus(true, true);
       }
     } finally {
-      startBatchLockRef.current = false;
-      setStartingBatch(false);
+      window.clearTimeout(slowTimer);
+      session.open -= 1;
+      if (startSessionRef.current === session && (session.done || session.open === 0)) {
+        session.done = true;
+        startBatchLockRef.current = false;
+        setStartingBatch(false);
+        setStartSlow(false);
+      }
     }
+  };
+
+  // "Taking longer than usual — Retry": ask the server again for the same draw (recovers, never duplicates)
+  const handleRetryStart = () => {
+    const last = lastStartRef.current;
+    if (!last) return;
+    void initializeScopeDraw(last.level, last.key, null, true);
   };
 
   // --- START SELECTED LOCATION / SCOPE FROM POPUP ---
   const handleStartSelectedDraw = async () => {
     const targetId = selectedScopeId || (selectedItem ? getIdForLevelItem(selectedItem, activeLevel) : null);
     if (!targetId) {
-      setErrorMessage('Please select an eligible pending location or scope to start the draw.');
+      setErrorMessage('Please select a draw before pressing START.');
       return;
     }
     await initializeScopeDraw(activeLevel, targetId);
@@ -1500,7 +1583,7 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
       });
       const data = await res.json();
       if (!res.ok || !data.success) {
-        throw new Error(data.message || 'Failed to declare all location gifts.');
+        throw new Error(data.message || 'Could not declare the winners of this draw.');
       }
 
       const allDeclaredWinners = Array.isArray(data.revealed_winners) ? data.revealed_winners : [];
@@ -2531,9 +2614,10 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                     {selectedItem && !selectedIsLocked ? (
                     <button
                       type="button"
-                      onClick={handleStartSelectedDraw}
-                      disabled={startingBatch || statusRefreshing || Boolean(allocationError) || Boolean(isRemoteDrawRunning)}
+                      onClick={startingBatch && startSlow ? handleRetryStart : handleStartSelectedDraw}
+                      disabled={(startingBatch && !startSlow) || statusRefreshing || Boolean(allocationError) || Boolean(isRemoteDrawRunning)}
                       data-testid="start-selected-draw"
+                      data-state={startingBatch ? (startSlow ? 'slow' : 'preparing') : 'ready'}
                       title={
                         isRemoteDrawRunning
                           ? `Draw in progress — ${activeRemoteDraw?.scopeName}`
@@ -2542,10 +2626,15 @@ export default function HierarchicalDrawWorkflow(_props: HierarchicalDrawWorkflo
                       className="dl-btn-gold w-full py-4 px-6 shrink-0 cursor-pointer flex items-center justify-center gap-3 disabled:opacity-50 disabled:cursor-not-allowed"
                       style={{ fontSize: 'var(--dl-fs-md)' }}
                     >
-                      {startingBatch ? (
+                      {startingBatch && startSlow ? (
+                        <>
+                          <RotateCw className="w-6 h-6" />
+                          <span>Taking longer than usual — Retry</span>
+                        </>
+                      ) : startingBatch ? (
                         <>
                           <RotateCw className="w-6 h-6 animate-spin" />
-                          <span>LOADING LOCATION DRAW...</span>
+                          <span>Preparing {startingKind || drawKindLabel(activeLevel, selectedItem?.sub_draw)} draw…</span>
                         </>
                       ) : (
                         <>

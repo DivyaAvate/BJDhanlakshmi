@@ -151,8 +151,10 @@ function partB() {
   check(/sub !== 'MAIN' \? `\$\{id\}:\$\{sub\}` : id/.test(ui), 'UI keys a Diamond separate draw as "<id>:<SUB>"');
   check(/subDraw: targetSubDraw/.test(ui) && /&subDraw=\$\{encodeURIComponent\(targetSubDraw\)\}/.test(ui), 'UI sends subDraw to batch/create and /api/draw/prizes');
   check(/featured-winner-card/.test(ui) && /winners-card-grid--featured/.test(read('src/index.css')), 'Thar winners screen: one featured winner card');
-  check(/Boolean\(selectedItem\?\.is_locked\)/.test(ui), 'START is disabled for a locked Thar, with its lock reason');
-  check(/data-testid="selected-draw-locked"/.test(ui) && /item\.lock_reason \|\| 'Locked'/.test(ui), 'locked Thar shown with its message (dropdown + selected panel)');
+  check(/\{selectedItem && !selectedIsLocked \? \(\s*<button/.test(ui), 'START is hidden (not dimmed) for a locked Thar');
+  check(/data-testid="selected-draw-locked"/.test(ui) && /selectedItem\.lock_reason \|\|/.test(ui) && /\(opens after both 116-prize draws\)/.test(ui) &&
+    /disabled=\{Boolean\(item\.is_completed\) \|\| locked\}/.test(ui),
+    'locked Thar: disabled 🔒 option "(opens after both 116-prize draws)", full lock message in the selected panel');
   const exec = svc.slice(svc.indexOf('async function executePoolSelectionAndInsert('), svc.indexOf('async function executePoolSelectionAndInsert(') + 12000);
   check(/separateDrawLockReason\([^)]*await loadDiamondMainProgress\(connection\)\)/.test(exec), 'draw re-checks the Thar lock inside the transaction (after the global lock)');
   const up = read('migrations/20261204_001_zsm_separate_sub_draw.up.sql');

@@ -4143,6 +4143,93 @@ export async function getDrawBatchesHistory(
  * If scopeId is omitted (general catalog view):
  * - Returns all configured tier rules and the catalog.
  */
+/**
+ * The one-win-per-customer rule as constant lists, loaded ONCE per call: the winners' customer ids,
+ * coupon ids and every excluded loan (EXCLUDED_WINNER_LOANS_SQL). Used instead of the per-row
+ * NOT IN (<subquery>) (a DEPENDENT SUBQUERY: the excluded-loan union was rebuilt for every row).
+ * MySQL still does every comparison and DISTINCT (same collation), so results are identical.
+ */
+async function loadPreviousWinnerLists(pool: Pool): Promise<{ customerIds: number[]; couponIds: string[]; loans: string[] }> {
+  const [[customers], [coupons], [loans]]: any = await Promise.all([
+    pool.query('SELECT DISTINCT customer_id FROM winners WHERE customer_id IS NOT NULL'),
+    pool.query('SELECT DISTINCT coupon_id FROM winners WHERE coupon_id IS NOT NULL'),
+    pool.query(`SELECT DISTINCT l.loan FROM (${EXCLUDED_WINNER_LOANS_SQL.replace('SELECT UPPER(ex_l.loan)', 'SELECT UPPER(ex_l.loan) AS loan')}) l`),
+  ]);
+  return {
+    customerIds: (customers || []).map((r: any) => r.customer_id),
+    couponIds: (coupons || []).map((r: any) => r.coupon_id),
+    loans: (loans || []).map((r: any) => r.loan),
+  };
+}
+
+/** notPreviousWinnerSql() with constant lists (an empty list is "NOT IN (empty)" = TRUE, as before). */
+function notPreviousWinnerListSql(lists: { customerIds: number[]; couponIds: string[]; loans: string[] }): { sql: string; params: any[] } {
+  const parts: string[] = [];
+  const params: any[] = [];
+  const notIn = (expr: string, values: any[]) => {
+    if (values.length === 0) { parts.push('TRUE'); return; }
+    parts.push(`${expr} NOT IN (?)`);
+    params.push(values);
+  };
+  notIn('c.id', lists.customerIds);
+  notIn('cc.coupon_id', lists.couponIds);
+  notIn(`UPPER(COALESCE(NULLIF(TRIM(c.loan_number), ''), ''))`, lists.loans);
+  notIn(`UPPER(COALESCE(NULLIF(TRIM(cc.loan_number), ''), ''))`, lists.loans);
+  return { sql: `(${parts.join(' AND ')})`, params };
+}
+
+/**
+ * Counts of one draw scope for getScopePrizes(): the same SQL as before, with the previous-winner
+ * rule as constant lists (loaded once) instead of per-row subqueries.
+ *  - eligible_unique_customers: distinct loans of non-previous-winner rows
+ *  - previously_excluded_loans: distinct loans of previous-winner rows (Diamond)
+ *  - previously_excluded_customers: distinct customers of previous-winner rows (Silver)
+ */
+async function countScopeForPrizes(
+  pool: Pool,
+  scopeCond: { joinSql: string; whereSql: string; params: any[] }
+): Promise<{
+  issued_coupons: number;
+  total_retailer_coupons: number;
+  eligible_unique_customers: number;
+  previously_excluded_loans: number;
+  previously_excluded_customers: number;
+}> {
+  const notPrev = notPreviousWinnerListSql(await loadPreviousWinnerLists(pool));
+  const loanExpr = loanKeySql('cc', 'c');
+  const [[counts]]: any = await pool.query(
+    `SELECT
+       COUNT(DISTINCT CASE WHEN c.id IS NOT NULL THEN cc.coupon_id ELSE NULL END) AS issued_coupons,
+       COUNT(DISTINCT cou.id) AS total_retailer_coupons,
+       COUNT(DISTINCT CASE
+         WHEN c.id IS NOT NULL AND ${loanExpr} IS NOT NULL AND ${notPrev.sql}
+         THEN ${loanExpr} ELSE NULL
+       END) AS eligible_unique_customers,
+       COUNT(DISTINCT CASE
+         WHEN c.id IS NOT NULL AND ${loanExpr} IS NOT NULL AND (NOT ${notPrev.sql})
+         THEN ${loanExpr} ELSE NULL
+       END) AS previously_excluded_loans,
+       COUNT(DISTINCT CASE
+         WHEN c.id IS NOT NULL AND (NOT ${notPrev.sql})
+         THEN c.id ELSE NULL
+       END) AS previously_excluded_customers
+     FROM coupons cou
+     JOIN retailers r ON cou.retailer_id = r.id
+     ${scopeCond.joinSql}
+     LEFT JOIN customer_coupons cc ON cc.coupon_id = cou.id
+     LEFT JOIN customers c ON cc.customer_id = c.id AND c.is_disqualified = FALSE
+     WHERE ${scopeCond.whereSql}`,
+    [...notPrev.params, ...notPrev.params, ...notPrev.params, ...scopeCond.params]
+  );
+  return {
+    issued_coupons: Number(counts?.issued_coupons || 0),
+    total_retailer_coupons: Number(counts?.total_retailer_coupons || 0),
+    eligible_unique_customers: Number(counts?.eligible_unique_customers || 0),
+    previously_excluded_loans: Number(counts?.previously_excluded_loans || 0),
+    previously_excluded_customers: Number(counts?.previously_excluded_customers || 0),
+  };
+}
+
 export async function getScopePrizes(
   pool: Pool,
   drawLevel: DrawLevel,
@@ -4253,32 +4340,14 @@ export async function getScopePrizes(
 
       // Calculate customer-assigned coupons and eligible customers using unified scoping
       const scopeCond = buildScopeCondition('BSM', scopeId, effectiveZsmId);
-      const loanExpr = loanKeySql('cc', 'c');
-      const [[counts]]: any = await pool.query(
-        `SELECT 
-           COUNT(DISTINCT CASE WHEN c.id IS NOT NULL THEN cc.coupon_id ELSE NULL END) AS issued_coupons,
-           COUNT(DISTINCT CASE WHEN c.id IS NOT NULL THEN cc.coupon_id ELSE NULL END) AS customer_assigned_coupons,
-           COUNT(DISTINCT cou.id) AS total_retailer_coupons,
-           COUNT(DISTINCT CASE 
-             WHEN c.id IS NOT NULL
-               AND ${loanExpr} IS NOT NULL
-               AND ${NOT_PREVIOUS_WINNER_SQL}
-             THEN ${loanExpr}
-             ELSE NULL 
-           END) AS eligible_unique_customers,
-           COUNT(DISTINCT CASE 
-             WHEN c.id IS NOT NULL AND ${IS_PREVIOUS_WINNER_SQL}
-             THEN c.id
-             ELSE NULL 
-           END) AS previously_excluded_winners
-         FROM coupons cou
-         JOIN retailers r ON cou.retailer_id = r.id
-         ${scopeCond.joinSql}
-         LEFT JOIN customer_coupons cc ON cc.coupon_id = cou.id
-         LEFT JOIN customers c ON cc.customer_id = c.id AND c.is_disqualified = FALSE
-         WHERE ${scopeCond.whereSql}`,
-        scopeCond.params
-      );
+      const scopeCounts = await countScopeForPrizes(pool, scopeCond);
+      const counts = {
+        issued_coupons: scopeCounts.issued_coupons,
+        customer_assigned_coupons: scopeCounts.issued_coupons,
+        total_retailer_coupons: scopeCounts.total_retailer_coupons,
+        eligible_unique_customers: scopeCounts.eligible_unique_customers,
+        previously_excluded_winners: scopeCounts.previously_excluded_customers
+      };
 
       const issuedCoupons = Number(counts?.issued_coupons || 0);
       const eligibleUniqueCustomers = Number(counts?.eligible_unique_customers || 0);
@@ -4446,25 +4515,7 @@ export async function getScopePrizes(
       isCompleted = Boolean(completedBatch);
 
       const scopeCond = buildScopeCondition('ASM', scopeId, effectiveZsmId);
-      const loanExpr = loanKeySql('cc', 'c');
-      const [[counts]]: any = await pool.query(
-        `SELECT 
-           COUNT(DISTINCT CASE WHEN c.id IS NOT NULL THEN cc.coupon_id ELSE NULL END) AS issued_coupons,
-           COUNT(DISTINCT CASE 
-             WHEN c.id IS NOT NULL
-               AND ${loanExpr} IS NOT NULL
-               AND ${NOT_PREVIOUS_WINNER_SQL}
-             THEN ${loanExpr}
-             ELSE NULL 
-           END) AS eligible_unique_customers
-         FROM coupons cou
-         JOIN retailers r ON cou.retailer_id = r.id
-         ${scopeCond.joinSql}
-         LEFT JOIN customer_coupons cc ON cc.coupon_id = cou.id
-         LEFT JOIN customers c ON cc.customer_id = c.id AND c.is_disqualified = FALSE
-         WHERE ${scopeCond.whereSql}`,
-        scopeCond.params
-      );
+      const counts = await countScopeForPrizes(pool, scopeCond);
       issuedCoupons = Number(counts?.issued_coupons || 0);
       eligibleUniqueCustomers = Number(counts?.eligible_unique_customers || 0);
     }
@@ -4549,25 +4600,7 @@ export async function getScopePrizes(
       isCompleted = Boolean(completedBatch);
 
       const scopeCond = buildScopeCondition('RSM', scopeId, effectiveZsmId);
-      const loanExpr = loanKeySql('cc', 'c');
-      const [[counts]]: any = await pool.query(
-        `SELECT 
-           COUNT(DISTINCT CASE WHEN c.id IS NOT NULL THEN cc.coupon_id ELSE NULL END) AS issued_coupons,
-           COUNT(DISTINCT CASE 
-             WHEN c.id IS NOT NULL
-               AND ${loanExpr} IS NOT NULL
-               AND ${NOT_PREVIOUS_WINNER_SQL}
-             THEN ${loanExpr}
-             ELSE NULL 
-           END) AS eligible_unique_customers
-         FROM coupons cou
-         JOIN retailers r ON cou.retailer_id = r.id
-         ${scopeCond.joinSql}
-         LEFT JOIN customer_coupons cc ON cc.coupon_id = cou.id
-         LEFT JOIN customers c ON cc.customer_id = c.id AND c.is_disqualified = FALSE
-         WHERE ${scopeCond.whereSql}`,
-        scopeCond.params
-      );
+      const counts = await countScopeForPrizes(pool, scopeCond);
       issuedCoupons = Number(counts?.issued_coupons || 0);
       eligibleUniqueCustomers = Number(counts?.eligible_unique_customers || 0);
     }
@@ -4657,34 +4690,14 @@ export async function getScopePrizes(
   let isCompleted = Boolean(completedBatch);
 
   const scopeCond = buildScopeCondition('ZSM', zsmId, zsmId);
-  const zsmLoanExpr = loanKeySql('cc', 'c');
-  const [[counts]]: any = await pool.query(
-    `SELECT 
-       COUNT(DISTINCT CASE WHEN c.id IS NOT NULL THEN cc.coupon_id ELSE NULL END) AS issued_coupons,
-       COUNT(DISTINCT CASE WHEN c.id IS NOT NULL THEN cc.coupon_id ELSE NULL END) AS customer_assigned_coupons,
-       COUNT(DISTINCT cou.id) AS total_retailer_coupons,
-       COUNT(DISTINCT CASE 
-         WHEN c.id IS NOT NULL 
-           AND ${zsmLoanExpr} IS NOT NULL
-           AND ${NOT_PREVIOUS_WINNER_SQL}
-         THEN ${zsmLoanExpr}
-         ELSE NULL 
-       END) AS eligible_unique_customers,
-       COUNT(DISTINCT CASE 
-         WHEN c.id IS NOT NULL 
-           AND ${zsmLoanExpr} IS NOT NULL
-           AND ${IS_PREVIOUS_WINNER_SQL}
-         THEN ${zsmLoanExpr}
-         ELSE NULL 
-       END) AS previously_excluded_winners
-     FROM coupons cou
-     JOIN retailers r ON cou.retailer_id = r.id
-     ${scopeCond.joinSql}
-     LEFT JOIN customer_coupons cc ON cc.coupon_id = cou.id
-     LEFT JOIN customers c ON cc.customer_id = c.id AND c.is_disqualified = FALSE
-     WHERE ${scopeCond.whereSql}`,
-    scopeCond.params
-  );
+  const scopeCounts = await countScopeForPrizes(pool, scopeCond);
+  const counts = {
+    issued_coupons: scopeCounts.issued_coupons,
+    customer_assigned_coupons: scopeCounts.issued_coupons,
+    total_retailer_coupons: scopeCounts.total_retailer_coupons,
+    eligible_unique_customers: scopeCounts.eligible_unique_customers,
+    previously_excluded_winners: scopeCounts.previously_excluded_loans
+  };
   const issuedCoupons = Number(counts?.issued_coupons || 0);
   const eligibleUniqueCustomers = Number(counts?.eligible_unique_customers || 0);
   const previouslyExcluded = Number(counts?.previously_excluded_winners || 0);
